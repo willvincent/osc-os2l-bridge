@@ -1,7 +1,8 @@
 //! Read-only lookup of a track's file path in djay's media library (title + artist + duration -> path).
 //! Port of tools/djay_library_dump.py; see its docstring for the reverse-engineered 'TSAF' blob format.
 //! The database is opened read-only per lookup (never written or copied), so it works while djay runs and
-//! sees rows djay adds just after a load.
+//! sees rows djay adds just after a load. Accepted side effect: a read-only open of a WAL database can create
+//! the -wal/-shm sidecar files when djay is not running (not `immutable=1`, which would hide rows djay is writing).
 //! shortcut: undocumented format, a djay update can break it (lookups then return None); first file:// URL only;
 //! the whole table is parsed per lookup (fine for a few thousand tracks, index it if that gets slow).
 

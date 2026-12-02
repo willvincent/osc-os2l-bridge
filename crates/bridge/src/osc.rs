@@ -4,7 +4,8 @@ use crate::Event;
 use rosc::{OscPacket, OscType};
 use std::net::UdpSocket;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::Sender;
+use std::sync::atomic::AtomicU64;
+use std::sync::mpsc::{SyncSender, TrySendError};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -37,8 +38,8 @@ pub fn decode(buf: &[u8]) -> Vec<(String, Vec<Arg>)> {
     out
 }
 
-/// Reads datagrams until `stop`; `t` is seconds since `start` (monotonic clock), taken on arrival.
-pub fn spawn_reader(sock: UdpSocket, tx: Sender<Event>, start: Instant, stop: Arc<AtomicBool>) -> JoinHandle<()> {
+/// Reads datagrams until `stop`, dropping (and counting) messages when `tx` is full; `t` is seconds since `start` (monotonic clock), taken on arrival.
+pub fn spawn_reader(sock: UdpSocket, tx: SyncSender<Event>, drops: Arc<AtomicU64>, start: Instant, stop: Arc<AtomicBool>) -> JoinHandle<()> {
     let _ = sock.set_read_timeout(Some(Duration::from_millis(100)));
     thread::spawn(move || {
         let mut buf = vec![0u8; 65536];
@@ -46,8 +47,12 @@ pub fn spawn_reader(sock: UdpSocket, tx: Sender<Event>, start: Instant, stop: Ar
             if let Ok(n) = sock.recv(&mut buf) {
                 let t = start.elapsed().as_secs_f64();
                 for (address, args) in decode(&buf[..n]) {
-                    if tx.send(Event { t, address, args }).is_err() {
-                        return;
+                    match tx.try_send(Event { t, address, args }) {
+                        Err(TrySendError::Disconnected(_)) => return,
+                        Err(TrySendError::Full(_)) => {
+                            drops.fetch_add(1, Ordering::Relaxed); // newest dropped; the stream is perishable
+                        }
+                        Ok(()) => {}
                     }
                 }
             }

@@ -4,7 +4,7 @@ use bridge::{osc, replay, Bridge, Event, PathResolver};
 use os2l::mock::{real_subscribe, MockSoundSwitch};
 use os2l::{Client, Config, Message, Value};
 use std::net::UdpSocket;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
@@ -31,9 +31,13 @@ impl PathResolver for Fake {
 }
 
 fn setup(resolver: Fake) -> (MockSoundSwitch, Bridge) {
+    setup_with(resolver, 4)
+}
+
+fn setup_with(resolver: impl PathResolver + 'static, decks: usize) -> (MockSoundSwitch, Bridge) {
     let mock = MockSoundSwitch::start();
     let cfg = Config { backoff_min: Duration::from_millis(20), backoff_max: Duration::from_millis(100), connect_timeout: Duration::from_secs(1) };
-    let mut b = Bridge::new(Client::connect(&mock.addr().to_string(), cfg), 4, Arc::new(resolver));
+    let mut b = Bridge::new(Client::connect(&mock.addr().to_string(), cfg), decks, Arc::new(resolver));
     b.retries = 2;
     b.retry_delay = Duration::from_millis(1);
     (mock, b)
@@ -41,7 +45,7 @@ fn setup(resolver: Fake) -> (MockSoundSwitch, Bridge) {
 
 /// Waits for the subscribe, then replays `file` instantly (inline path lookups) and returns when it is consumed.
 fn replay_file(b: &mut Bridge, file: &str) {
-    assert!(b.wait_subscribe(WAIT), "no subscribe from the mock");
+    assert!(b.wait_subscribe(WAIT, &AtomicBool::new(false)), "no subscribe from the mock");
     b.inline_resolve = true;
     let (tx, rx) = mpsc::channel();
     replay::feed(replay::load(&format!("{DATA}/osc/{file}")).unwrap(), &tx, false);
@@ -123,7 +127,7 @@ fn unresolvable_title_warns_and_sends_no_path() {
 fn reconnect_gets_a_fresh_snapshot() {
     limited(|| {
         let (mock, mut b) = setup(Fake(None));
-        assert!(b.wait_subscribe(WAIT));
+        assert!(b.wait_subscribe(WAIT, &AtomicBool::new(false)));
         let events = replay::load(&format!("{DATA}/osc/03-deck2playing.jsonl")).unwrap();
         let (tx, rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
@@ -144,6 +148,9 @@ fn reconnect_gets_a_fresh_snapshot() {
         let Message::Subscribe { trigger, .. } = real_subscribe() else { unreachable!() };
         assert!(mock.wait_for(WAIT, |m| trigger.iter().all(|t| subscribed(m, t).len() >= 2)));
         c.iter().for_each(|e| tx.send(e.clone()).unwrap());
+        // the events sent after the drop (the file's end is at 20.8 s) reach the mock on the new connection
+        let late = |m: &[Message]| subscribed(m, "deck 2 get_time elapsed absolute").iter().any(|v| matches!(v, Value::Num(n) if *n >= 20000.0));
+        assert!(mock.wait_for(WAIT, late), "events after the reconnect never arrived");
         drop(tx);
         stop.store(true, Ordering::SeqCst);
         worker.join().unwrap();
@@ -155,12 +162,12 @@ fn real_udp_packets_reach_the_mock() {
     use rosc::{encoder, OscBundle, OscMessage, OscPacket, OscType};
     limited(|| {
         let (mock, mut b) = setup(Fake(None));
-        assert!(b.wait_subscribe(WAIT));
+        assert!(b.wait_subscribe(WAIT, &AtomicBool::new(false)));
         let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
         let dest = sock.local_addr().unwrap();
-        let (tx, rx) = mpsc::channel::<Event>();
+        let (tx, rx) = mpsc::sync_channel::<Event>(64);
         let stop = Arc::new(AtomicBool::new(false));
-        let reader = osc::spawn_reader(sock, tx, Instant::now(), stop.clone());
+        let reader = osc::spawn_reader(sock, tx, Arc::new(AtomicU64::new(0)), Instant::now(), stop.clone());
         let (stop2, status) = (stop.clone(), b.status());
         let worker = std::thread::spawn(move || b.run(&rx, &stop2));
         let m = |addr: &str, args| OscPacket::Message(OscMessage { addr: addr.into(), args });
@@ -175,5 +182,105 @@ fn real_udp_packets_reach_the_mock() {
         stop.store(true, Ordering::SeqCst);
         worker.join().unwrap();
         reader.join().unwrap();
+    });
+}
+
+fn ev(t: f64, address: &str, a: translator::Arg) -> Event {
+    Event { t, address: address.into(), args: vec![a] }
+}
+
+/// djay's load sequence for `deck`: title, artist, duration, loaded = 1.0.
+fn load(deck: usize, title: &str, t: f64) -> Vec<Event> {
+    use translator::Arg::{F, S};
+    let a = |k: &str| format!("/djay/turntable{deck}/song/{k}");
+    vec![ev(t, &a("title"), S(title.into())), ev(t, &a("artist"), S("Test Artist".into())), ev(t, &a("duration"), F(245.56)), ev(t, &a("loaded"), F(1.0))]
+}
+
+fn eject(deck: usize, t: f64) -> Event {
+    ev(t, &format!("/djay/turntable{deck}/song/loaded"), translator::Arg::F(0.0))
+}
+
+/// Takes 300 ms per lookup and answers "/p/<title>".
+struct Slow(Arc<AtomicUsize>);
+
+impl PathResolver for Slow {
+    fn resolve(&self, title: &str, _: &str, _: f64) -> Option<String> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(300));
+        Some(format!("/p/{title}"))
+    }
+}
+
+/// Runs the bridge on a thread fed through the returned sender; set the flag and join to finish.
+fn spawn_run(mut b: Bridge) -> (mpsc::Sender<Event>, Arc<AtomicBool>, std::thread::JoinHandle<()>) {
+    let (tx, rx) = mpsc::channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop2 = stop.clone();
+    (tx, stop, std::thread::spawn(move || b.run(&rx, &stop2)))
+}
+
+#[test]
+fn superseded_lookup_is_dropped() {
+    limited(|| {
+        let (mock, mut b) = setup_with(Slow(Default::default()), 4);
+        assert!(b.wait_subscribe(WAIT, &AtomicBool::new(false)));
+        b.retries = 1;
+        let status = b.status();
+        let (tx, stop, worker) = spawn_run(b);
+        let paths = || subscribed(&mock.received(), "deck 1 get_filepath");
+        // reload: A's lookup finishes after B was announced, so only B may be sent
+        load(1, "A", 0.0).into_iter().chain(load(1, "B", 0.1)).for_each(|e| tx.send(e).unwrap());
+        assert!(mock.wait_for(WAIT, |m| subscribed(m, "deck 1 get_filepath").contains(&on("/p/B"))));
+        // eject during a lookup: C must never be sent
+        load(1, "C", 1.0).into_iter().chain([eject(1, 1.05)]).for_each(|e| tx.send(e).unwrap());
+        std::thread::sleep(Duration::from_millis(900));
+        assert_eq!(paths(), vec![on(""), on("/p/B"), on("")], "A and C are superseded");
+        assert_eq!(status.lock().unwrap().warning, "", "a superseded lookup is silent");
+        stop.store(true, Ordering::SeqCst);
+        worker.join().unwrap();
+    });
+}
+
+#[test]
+fn decks_above_the_limit_are_ignored() {
+    limited(|| {
+        let (mock, mut b) = setup_with(Fake(Some(("Test Track", "Test Artist", "/tmp/x.mp3"))), 2);
+        assert!(b.wait_subscribe(WAIT, &AtomicBool::new(false)));
+        b.inline_resolve = true;
+        let (tx, rx) = mpsc::channel();
+        let play = |d: usize| ev(0.0, &format!("/djay/turntable{d}/playback/playing"), translator::Arg::F(1.0));
+        for e in std::iter::once(play(3)).chain(load(3, "Test Track", 0.1)).chain([play(1)]) {
+            tx.send(e).unwrap();
+        }
+        drop(tx);
+        b.run(&rx, &AtomicBool::new(false));
+        assert!(mock.wait_for(WAIT, |m| subscribed(m, "deck 1 play").contains(&on("on"))));
+        let got = mock.received();
+        assert_eq!(subscribed(&got, "deck 3 play"), vec![on("off")], "only the snapshot");
+        assert_eq!(subscribed(&got, "deck 3 get_filepath"), vec![on("")]);
+    });
+}
+
+struct Count(Arc<AtomicUsize>);
+
+impl PathResolver for Count {
+    fn resolve(&self, _: &str, _: &str, _: f64) -> Option<String> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Some("/p".into())
+    }
+}
+
+#[test]
+fn repeated_loaded_for_the_same_track_looks_up_once() {
+    limited(|| {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (_mock, mut b) = setup_with(Count(calls.clone()), 4);
+        assert!(b.wait_subscribe(WAIT, &AtomicBool::new(false)));
+        b.inline_resolve = true;
+        let (tx, rx) = mpsc::channel();
+        load(1, "T", 0.0).into_iter().chain(load(1, "T", 0.1)).for_each(|e| tx.send(e).unwrap());
+        drop(tx);
+        b.run(&rx, &AtomicBool::new(false));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     });
 }

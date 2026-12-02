@@ -9,7 +9,7 @@
 use crate::{djaylib::PathResolver, Event};
 use os2l::{Client, Message};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use translator::{Arg, Output, Translator};
@@ -24,6 +24,10 @@ pub struct Status {
     pub beats_sent: u64,
     pub changes_sent: u64,
     pub warning: String,
+    /// `os2l::Status::last_error` (why the dial or connection failed).
+    pub os2l_error: String,
+    /// OSC messages dropped because the bridge fell behind.
+    pub osc_dropped: u64,
 }
 
 type Shared = Arc<Mutex<Status>>;
@@ -33,7 +37,7 @@ fn warn(status: &Shared, msg: String) {
     status.lock().unwrap().warning = msg;
 }
 
-#[derive(Default, Clone)]
+#[derive(Default, Clone, PartialEq)]
 struct Song {
     title: String,
     artist: String,
@@ -47,7 +51,12 @@ pub struct Bridge {
     status: Shared,
     songs: [Song; 4],
     /// Bumped on every `song/loaded` so a late lookup result for an earlier load is discarded.
-    generation: [u64; 4],
+    generation: Arc<[AtomicU64; 4]>,
+    /// The song each deck's current lookup was started for; a repeated `loaded` = 1.0 for it is ignored.
+    loaded: [Option<Song>; 4],
+    decks: usize,
+    /// Incremented by the OSC reader when its bounded queue is full.
+    pub osc_drops: Arc<AtomicU64>,
     paths_tx: Sender<(usize, u64, Option<String>)>,
     paths_rx: Receiver<(usize, u64, Option<String>)>,
     /// Lookup attempts per load and the pause between them (djay's DB rows can appear ~60 ms after the load).
@@ -67,7 +76,10 @@ impl Bridge {
             resolver,
             status: Shared::default(),
             songs: Default::default(),
-            generation: [0; 4],
+            generation: Default::default(),
+            loaded: Default::default(),
+            decks: decks.clamp(1, 4),
+            osc_drops: Default::default(),
             paths_tx,
             paths_rx,
             retries: 5,
@@ -86,20 +98,28 @@ impl Bridge {
 
     /// Blocks until SoundSwitch's `subscribe` arrives (and answers it), or `timeout`. Replays call this first so
     /// the snapshot precedes the data; the client discards anything queued before the connection is up.
-    pub fn wait_subscribe(&mut self, timeout: Duration) -> bool {
-        match self.client.incoming().recv_timeout(timeout) {
-            Ok(m) => {
+    /// Polls `stop` so Ctrl-C is prompt.
+    pub fn wait_subscribe(&mut self, timeout: Duration, stop: &AtomicBool) -> bool {
+        let end = Instant::now() + timeout;
+        while !stop.load(Ordering::SeqCst) && Instant::now() < end {
+            if let Ok(m) = self.client.incoming().recv_timeout(Duration::from_millis(50)) {
                 self.on_incoming(m);
-                true
+                return true;
             }
-            Err(_) => false,
         }
+        false
     }
 
     /// Runs until `stop` is set or the sender side of `events` is gone (end of a replay).
     pub fn run(&mut self, events: &Receiver<Event>, stop: &AtomicBool) {
         while !stop.load(Ordering::SeqCst) {
-            self.status.lock().unwrap().os2l_connected = self.client.status().connected;
+            let cs = self.client.status();
+            {
+                let mut st = self.status.lock().unwrap();
+                st.os2l_connected = cs.connected;
+                st.os2l_error = cs.last_error.unwrap_or_default();
+                st.osc_dropped = self.osc_drops.load(Ordering::Relaxed);
+            }
             while let Ok(m) = self.client.incoming().try_recv() {
                 self.on_incoming(m);
             }
@@ -124,7 +144,7 @@ impl Bridge {
     }
 
     fn on_path(&mut self, deck: usize, gen: u64, path: Option<String>) {
-        if let (Some(p), true) = (path, self.generation[deck - 1] == gen) {
+        if let (Some(p), true) = (path, deck <= self.decks && self.generation[deck - 1].load(Ordering::SeqCst) == gen) {
             let outs = self.translator.set_filepath(deck, &p);
             self.emit(outs);
         }
@@ -136,6 +156,9 @@ impl Bridge {
         let mut loaded = None;
         if let Some((deck, key)) = e.address.strip_prefix("/djay/turntable").and_then(|r| r.split_once('/')) {
             if let Some(n) = deck.parse::<usize>().ok().filter(|n| (1..=4).contains(n)) {
+                if n > self.decks {
+                    return; // not followed (--decks)
+                }
                 let song = &mut self.songs[n - 1];
                 match (key, e.args.first()) {
                     ("song/title", Some(Arg::S(s))) => song.title = s.clone(),
@@ -154,19 +177,24 @@ impl Bridge {
     }
 
     fn on_loaded(&mut self, deck: usize, loaded: bool) {
-        self.generation[deck - 1] += 1;
+        let song = self.songs[deck - 1].clone();
+        if loaded && self.loaded[deck - 1].as_ref() == Some(&song) {
+            return; // same track announced again: the lookup already ran
+        }
+        let gens = self.generation.clone();
+        let gen = gens[deck - 1].fetch_add(1, Ordering::SeqCst) + 1;
+        self.loaded[deck - 1] = loaded.then(|| song.clone());
         if !loaded {
             return; // the translator clears the path on eject
         }
-        let (gen, song) = (self.generation[deck - 1], self.songs[deck - 1].clone());
         if self.inline_resolve {
-            let path = lookup(&*self.resolver, deck, &song, self.retries, self.retry_delay, &self.status);
+            let path = lookup(&*self.resolver, deck, &song, self.retries, self.retry_delay, &self.status, &gens, gen);
             self.on_path(deck, gen, path);
         } else {
             let (resolver, status, tx) = (self.resolver.clone(), self.status.clone(), self.paths_tx.clone());
             let (tries, delay) = (self.retries, self.retry_delay);
             std::thread::spawn(move || {
-                let path = lookup(&*resolver, deck, &song, tries, delay, &status);
+                let path = lookup(&*resolver, deck, &song, tries, delay, &status, &gens, gen);
                 let _ = tx.send((deck, gen, path));
             });
         }
@@ -197,14 +225,22 @@ impl Bridge {
     }
 }
 
-fn lookup(r: &dyn PathResolver, deck: usize, s: &Song, tries: u32, delay: Duration, status: &Shared) -> Option<String> {
+#[allow(clippy::too_many_arguments)]
+fn lookup(r: &dyn PathResolver, deck: usize, s: &Song, tries: u32, delay: Duration, status: &Shared, gens: &[AtomicU64; 4], gen: u64) -> Option<String> {
+    let current = || gens[deck - 1].load(Ordering::SeqCst) == gen;
     for i in 0..tries.max(1) {
+        if !current() {
+            return None;
+        }
         if i > 0 {
             std::thread::sleep(delay);
         }
         if let Some(p) = r.resolve(&s.title, &s.artist, s.duration) {
             return Some(p);
         }
+    }
+    if !current() {
+        return None; // superseded by a reload or eject: its outcome is not news
     }
     warn(status, format!("deck {deck}: no unique file path for \"{}\" by \"{}\" ({:.1} s): ambiguous or not in the djay library", s.title, s.artist, s.duration));
     None
