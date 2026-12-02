@@ -21,3 +21,10 @@ pub enum Message {
     /// DJ side -> SoundSwitch. `pos` is a running beat count from the first downbeat (negative before it).
     Beat { change: bool, pos: i64, bpm: f64, strength: f64 },
 }
+
+pub mod client;
+pub mod codec;
+pub mod mock;
+
+pub use client::{Client, Config, Status};
+pub use codec::{encode, DecodeError, Decoder};

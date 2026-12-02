@@ -1,0 +1,182 @@
+//! OS2L TCP client (acts like VirtualDJ). Threads + std::net only.
+//!
+//! Threading: a supervisor thread dials, then writes queued messages; a reader thread per connection decodes input.
+//! Outbound queue: bounded (`QUEUE_CAP`); when full, `send` drops the NEW message and returns false (the bridge
+//! resends state on change and beats are perishable, so dropping beats blocking). Messages queued while
+//! disconnected are discarded on (re)connect, because the fresh `subscribe` must be answered with current values.
+
+use crate::{codec, Decoder, Message};
+use std::io::{Read, Write};
+use std::net::{TcpStream, ToSocketAddrs};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+const QUEUE_CAP: usize = 1024;
+const POLL: Duration = Duration::from_millis(50);
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub backoff_min: Duration,
+    pub backoff_max: Duration,
+    pub connect_timeout: Duration,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config { backoff_min: Duration::from_millis(250), backoff_max: Duration::from_secs(5), connect_timeout: Duration::from_secs(2) }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Status {
+    pub connected: bool,
+    pub last_error: Option<String>,
+    /// Successful connections after the first one.
+    pub reconnects: u32,
+    /// Objects received that could not be decoded (unknown evt, malformed).
+    pub decode_errors: u32,
+}
+
+pub struct Client {
+    out: SyncSender<Message>,
+    incoming: Receiver<Message>,
+    status: Arc<Mutex<Status>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Client {
+    /// Starts dialing `addr` ("host:port") in the background; returns immediately. Retries until dropped/shutdown.
+    pub fn connect(addr: &str, cfg: Config) -> Client {
+        let (out, out_rx) = mpsc::sync_channel(QUEUE_CAP);
+        let (in_tx, incoming) = mpsc::channel();
+        let status = Arc::new(Mutex::new(Status::default()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (a, s, st) = (addr.to_string(), status.clone(), stop.clone());
+        let thread = Some(thread::spawn(move || run(a, cfg, out_rx, in_tx, s, st)));
+        Client { out, incoming, status, stop, thread }
+    }
+
+    /// Non-blocking. Returns false if the queue is full (message dropped).
+    pub fn send(&self, msg: Message) -> bool {
+        !matches!(self.out.try_send(msg), Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)))
+    }
+
+    /// Messages from SoundSwitch (e.g. `Subscribe`, once per connection).
+    pub fn incoming(&self) -> &Receiver<Message> {
+        &self.incoming
+    }
+
+    pub fn status(&self) -> Status {
+        self.status.lock().unwrap().clone()
+    }
+
+    /// Stops all threads (takes up to ~POLL). Also run on drop.
+    pub fn shutdown(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+fn run(addr: String, cfg: Config, out_rx: Receiver<Message>, in_tx: mpsc::Sender<Message>, status: Arc<Mutex<Status>>, stop: Arc<AtomicBool>) {
+    let mut backoff = cfg.backoff_min;
+    let mut ever = false;
+    while !stop.load(Ordering::SeqCst) {
+        match dial(&addr, cfg.connect_timeout) {
+            Ok(stream) => {
+                backoff = cfg.backoff_min;
+                while out_rx.try_recv().is_ok() {} // drop stale state
+                {
+                    let mut s = status.lock().unwrap();
+                    s.connected = true;
+                    if ever {
+                        s.reconnects += 1;
+                    }
+                }
+                ever = true;
+                let err = session(stream, &out_rx, &in_tx, &status, &stop);
+                let mut s = status.lock().unwrap();
+                s.connected = false;
+                if let Some(e) = err {
+                    s.last_error = Some(e);
+                }
+            }
+            Err(e) => status.lock().unwrap().last_error = Some(e),
+        }
+        // sleep the backoff in slices so shutdown stays prompt
+        let mut left = backoff;
+        while left > Duration::ZERO && !stop.load(Ordering::SeqCst) {
+            let d = left.min(POLL);
+            thread::sleep(d);
+            left -= d;
+        }
+        backoff = (backoff * 2).min(cfg.backoff_max);
+    }
+}
+
+fn dial(addr: &str, timeout: Duration) -> Result<TcpStream, String> {
+    let sa = addr.to_socket_addrs().map_err(|e| e.to_string())?.next().ok_or("no address")?;
+    let s = TcpStream::connect_timeout(&sa, timeout).map_err(|e| e.to_string())?;
+    let _ = s.set_nodelay(true);
+    Ok(s)
+}
+
+/// Runs until the connection dies or stop is set; returns the error, if any.
+fn session(stream: TcpStream, out_rx: &Receiver<Message>, in_tx: &mpsc::Sender<Message>, status: &Arc<Mutex<Status>>, stop: &Arc<AtomicBool>) -> Option<String> {
+    let dead = Arc::new(Mutex::new(None::<String>));
+    let done = Arc::new(AtomicBool::new(false));
+    let mut rd = match stream.try_clone() {
+        Ok(s) => s,
+        Err(e) => return Some(e.to_string()),
+    };
+    let _ = rd.set_read_timeout(Some(POLL));
+    let (in_tx, status2, stop2, dead2, done2) = (in_tx.clone(), status.clone(), stop.clone(), dead.clone(), done.clone());
+    let reader = thread::spawn(move || {
+        let (mut dec, mut buf) = (Decoder::new(), [0u8; 4096]);
+        while !stop2.load(Ordering::SeqCst) && !done2.load(Ordering::SeqCst) {
+            match rd.read(&mut buf) {
+                Ok(0) => return *dead2.lock().unwrap() = Some("connection closed by peer".into()),
+                Ok(n) => {
+                    for r in dec.push(&buf[..n]) {
+                        match r {
+                            Ok(m) => {
+                                let _ = in_tx.send(m);
+                            }
+                            Err(_) => status2.lock().unwrap().decode_errors += 1,
+                        }
+                    }
+                }
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted) => {}
+                Err(e) => return *dead2.lock().unwrap() = Some(e.to_string()),
+            }
+        }
+    });
+    let mut wr = stream;
+    let mut err = None;
+    while !stop.load(Ordering::SeqCst) && !reader.is_finished() {
+        match out_rx.recv_timeout(POLL) {
+            Ok(m) => {
+                if let Err(e) = wr.write_all(&codec::encode(&m)) {
+                    err = Some(e.to_string());
+                    break;
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    done.store(true, Ordering::SeqCst);
+    let _ = reader.join();
+    err.or_else(|| dead.lock().unwrap().take())
+}
