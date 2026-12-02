@@ -183,7 +183,7 @@ impl Bridge {
             None => self.loaded[deck - 1] = None, // failed: a re-announced `loaded` may retry
         }
         if retry {
-            self.on_loaded(deck, true); // re-announced during the failed lookup
+            self.on_loaded(deck, true); // looks up the current song, not necessarily the one that failed; re-announced during the failed lookup
         }
     }
 

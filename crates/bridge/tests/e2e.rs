@@ -464,6 +464,78 @@ fn panicking_resolver_is_reported_and_the_deck_recovers() {
     });
 }
 
+#[test]
+fn panicking_resolver_on_the_inline_path_does_not_kill_the_bridge() {
+    limited(|| {
+        let (mock, mut b) = setup_with(PanicOnBoom, 4);
+        assert!(b.wait_subscribe(WAIT, &AtomicBool::new(false)));
+        b.inline_resolve = true;
+        let status = b.status();
+        let (tx, rx) = mpsc::channel();
+        load(1, "Boom", 0.0).into_iter().chain(load(1, "Fine", 1.0)).for_each(|e| tx.send(e).unwrap());
+        drop(tx);
+        b.run(&rx, &AtomicBool::new(false)); // would unwind here without the catch
+        assert!(status.lock().unwrap().warning.contains("panicked"));
+        assert!(mock.wait_for(WAIT, |m| subscribed(m, "deck 1 get_filepath") == vec![on(""), on("/p/Fine")]));
+    });
+}
+
+/// Counts calls; the first one is slow and fails, later ones succeed at once.
+struct CountSlowFirst(Arc<AtomicUsize>);
+
+impl PathResolver for CountSlowFirst {
+    fn resolve(&self, title: &str, _: &str, _: f64) -> Option<String> {
+        if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
+            std::thread::sleep(Duration::from_millis(400));
+            return None;
+        }
+        Some(format!("/p/{title}"))
+    }
+}
+
+#[test]
+fn eject_during_a_lookup_discards_the_pending_reannounce() {
+    limited(|| {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (mock, mut b) = setup_with(CountSlowFirst(calls.clone()), 4);
+        assert!(b.wait_subscribe(WAIT, &AtomicBool::new(false)));
+        b.retries = 1;
+        let (tx, stop, worker) = spawn_run(b);
+        load(1, "A", 0.0).into_iter().for_each(|e| tx.send(e).unwrap());
+        std::thread::sleep(Duration::from_millis(100));
+        load(1, "A", 0.1).into_iter().chain([eject(1, 0.2)]).for_each(|e| tx.send(e).unwrap());
+        std::thread::sleep(Duration::from_millis(700)); // A's failure arrives stale
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "no retry for an ejected load");
+        assert_eq!(subscribed(&mock.received(), "deck 1 get_filepath").last(), Some(&on("")));
+        // the same track loaded again afterwards starts a clean lookup
+        load(1, "A", 2.0).into_iter().for_each(|e| tx.send(e).unwrap());
+        assert!(mock.wait_for(WAIT, |m| subscribed(m, "deck 1 get_filepath").contains(&on("/p/A"))));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        stop.store(true, Ordering::SeqCst);
+        worker.join().unwrap();
+    });
+}
+
+#[test]
+fn reannounce_during_a_successful_lookup_does_not_look_up_again() {
+    limited(|| {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (mock, mut b) = setup_with(Slow(calls.clone()), 4);
+        assert!(b.wait_subscribe(WAIT, &AtomicBool::new(false)));
+        b.retries = 1;
+        let (tx, stop, worker) = spawn_run(b);
+        load(1, "A", 0.0).into_iter().for_each(|e| tx.send(e).unwrap());
+        std::thread::sleep(Duration::from_millis(100));
+        load(1, "A", 0.1).into_iter().for_each(|e| tx.send(e).unwrap());
+        assert!(mock.wait_for(WAIT, |m| subscribed(m, "deck 1 get_filepath").contains(&on("/p/A"))));
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(subscribed(&mock.received(), "deck 1 get_filepath"), vec![on(""), on("/p/A")]);
+        stop.store(true, Ordering::SeqCst);
+        worker.join().unwrap();
+    });
+}
+
 struct PanicOnce(AtomicUsize);
 
 impl PathResolver for PanicOnce {
