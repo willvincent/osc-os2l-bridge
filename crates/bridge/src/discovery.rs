@@ -61,7 +61,9 @@ impl Instances {
     }
 
     /// Selection: with `filter`, only instances whose name contains it (case-insensitive); otherwise names starting
-    /// with "SoundSwitch" win, and any other instance is the fallback. IPv4 beats IPv6; link-local IPv6 is skipped
+    /// with "SoundSwitch" win, and any other instance is the fallback. Address ranking: non-loopback IPv4, then
+    /// non-loopback IPv6, then loopback (127.0.0.0/8, ::1) only when nothing else exists (a host resolving to both
+    /// 127.0.0.1 and a LAN address must be dialed on the LAN one). Link-local IPv6 is skipped
     /// (shortcut: needs a zone id, which "ip:port" strings here cannot carry; upgrade if a setup needs it).
     /// Other candidates are logged once to stderr.
     pub fn pick(&mut self, filter: Option<&str>) -> Option<Pick> {
@@ -95,7 +97,7 @@ fn best_addr(addrs: &[IpAddr]) -> Option<IpAddr> {
         IpAddr::V6(v6) => (v6.segments()[0] & 0xffc0) != 0xfe80,
         IpAddr::V4(v4) => !v4.is_link_local(), // 169.254/16: self-assigned, usually the wrong NIC
     }).collect();
-    v.sort_by_key(|a| (a.is_ipv6(), **a)); // IPv4 first, deterministic
+    v.sort_by_key(|a| (a.is_loopback(), a.is_ipv6(), **a)); // non-loopback v4, non-loopback v6, then loopback; deterministic
     v.first().map(|a| **a)
 }
 
@@ -183,6 +185,22 @@ mod tests {
         assert_eq!(i.pick(None).unwrap().addr, "[fd00::1]:5000"); // IPv4 link-local is skipped like fe80::
         i.upsert("a", inst("SoundSwitch @ Mac", 5000, &["169.254.3.4"]));
         assert_eq!(i.pick(None), None);
+    }
+
+    #[test]
+    fn loopback_is_last_resort() {
+        let addr = |a: &[&str]| {
+            let mut i = Instances::default();
+            i.upsert("a", inst("SoundSwitch @ Mac", 5000, a));
+            i.pick(None).map(|p| p.addr)
+        };
+        assert_eq!(addr(&["127.0.0.1", "192.0.2.52"]).unwrap(), "192.0.2.52:5000");
+        assert_eq!(addr(&["192.0.2.52", "127.0.0.1"]).unwrap(), "192.0.2.52:5000");
+        assert_eq!(addr(&["127.0.0.1"]).unwrap(), "127.0.0.1:5000");
+        assert_eq!(addr(&["::1", "192.168.1.5"]).unwrap(), "192.168.1.5:5000");
+        assert_eq!(addr(&["::1", "2001:db8::5"]).unwrap(), "[2001:db8::5]:5000");
+        assert_eq!(addr(&["127.0.0.1", "2001:db8::5"]).unwrap(), "[2001:db8::5]:5000");
+        assert_eq!(addr(&["fe80::1"]), None);
     }
 
     #[test]
