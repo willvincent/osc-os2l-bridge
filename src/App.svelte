@@ -1,22 +1,20 @@
 <script>
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
+  import Settings from "./lib/Settings.svelte";
+  import { DEFAULTS, validate } from "./lib/validate.js";
 
-  const LABELS = {
-    stopped: "Stopped",
-    searching: "Searching for SoundSwitch",
-    connected: "Connected",
-    reconnecting: "Reconnecting",
-  };
-
-  let settings = $state({ oscPort: 8000, decks: 4, target: "auto", serviceFilter: "", manualAddr: "", dbPath: "", autoStart: false });
+  let settings = $state({ ...DEFAULTS });
   let status = $state({ state: "stopped", running: false, discovering: false, target: "", service: "", oscMsgsPerSec: 0, lastOscAgeSecs: null, decks: [], reconnects: 0, lastError: "", warning: "" });
   let formError = $state("");
   let busy = $state(false);
   let loaded = $state(false);
+  let view = $state("main");
+  let gear = $state();
+  let dismissed = $state(new Set());
 
-  const error = $derived(formError || status.lastError);
+  const invalid = $derived(Object.keys(validate(settings)).length > 0);
 
   onMount(() => {
     let gone = false;
@@ -48,128 +46,181 @@
     }
   }
 
-  async function save() {
-    formError = "";
-    try {
-      await invoke("save_settings", { settings: { ...settings, oscPort: Number(settings.oscPort), decks: Number(settings.decks) } });
-    } catch (e) {
-      formError = String(e);
-    }
+  async function closeSettings() {
+    view = "main";
+    await tick();
+    gear?.focus();
   }
 
-  function stateLabel(s) {
-    if (s.state === "searching" && !s.discovering) return s.target ? `Connecting to ${s.target}` : "Connecting";
-    return LABELS[s.state] ?? s.state;
+  function onkeydown(e) {
+    if (e.key === "Escape" && view === "settings") closeSettings();
   }
 
-  function oscText(s) {
-    if (!s.running) return "-";
-    if (s.lastOscAgeSecs == null) return "no OSC received yet";
-    const age = s.lastOscAgeSecs < 2 ? "just now" : `${Math.round(s.lastOscAgeSecs)} s ago`;
-    return `${s.oscMsgsPerSec} msg/s, last ${age}`;
+  const stateLabel = (s) => (s.state === "searching" && !s.discovering ? (s.target ? `Connecting to ${s.target}` : "Connecting") : { stopped: "Stopped", searching: "Searching for SoundSwitch", connected: "Connected", reconnecting: "Reconnecting" }[s.state] ?? s.state);
+
+  const subline = (s) => {
+    if (!s.running) return "Not sending to SoundSwitch";
+    if (s.state === "searching" && s.discovering) return "Looking on your network";
+    if (s.state === "searching") return "";
+    return [s.service, s.target].filter(Boolean).join(" ");
+  };
+
+  function ago(secs) {
+    return secs < 2 ? "just now" : secs < 90 ? `${Math.round(secs)} s ago` : `${Math.round(secs / 60)} min ago`;
   }
+
+  // Plain-language text for known problems; the raw message stays under "Details".
+  function friendly(raw, kind) {
+    if (/already in use/i.test(raw)) return `Another app is using OSC port ${settings.oscPort}. Close it or pick a different port in Settings.`;
+    if (/cannot listen/i.test(raw)) return "Couldn't listen for djay on the OSC port. Try a different port in Settings.";
+    if (/must (look like|be)|Manual target|Decks must/i.test(raw)) return "Some settings need attention.";
+    if (/cannot save settings|settings folder/i.test(raw)) return "Your settings couldn't be saved. They still apply until you quit.";
+    if (/database not found/i.test(raw)) return "djay's library database wasn't found, so track file paths can't be resolved.";
+    if (/already running/i.test(raw)) return "The bridge is already running.";
+    return kind === "error" ? "The bridge ran into a problem." : "Heads up.";
+  }
+
+  const notices = $derived.by(() => {
+    const out = [];
+    const add = (kind, raw) => raw && out.push({ kind, key: kind + raw, text: friendly(raw, kind), raw });
+    add("error", formError || status.lastError);
+    add("warn", status.warning);
+    if (status.running && status.state === "searching" && status.discovering)
+      out.push({ kind: "info", key: "waiting", text: "Waiting for SoundSwitch. Make sure it's running and configured for VirtualDJ.", fixed: true });
+    return out.filter((n) => !dismissed.has(n.key));
+  });
+
+  function dismiss(n) {
+    if (n.key.startsWith("error") && formError) formError = "";
+    dismissed = new Set(dismissed).add(n.key);
+  }
+
+  const shownDecks = $derived(status.decks.filter((d) => d.deck <= settings.decks));
+  const gotOsc = $derived(status.lastOscAgeSecs != null);
+  const pct = (l) => Math.round(Math.min(1, Math.max(0, l)) * 100);
 </script>
 
+<svelte:window {onkeydown} />
+
 <main>
-  <header class="state {status.state}">
-    <span class="dot" aria-hidden="true"></span>
-    <div aria-live="polite">
-      <h1>{stateLabel(status)}</h1>
-      {#if status.target}<p class="muted">{status.service ? `${status.service} ` : ""}{status.target}</p>{/if}
-    </div>
-    <button class="primary" onclick={toggle} disabled={busy || !loaded}>{status.running ? "Stop" : "Start"}</button>
-  </header>
+  {#if view === "settings"}
+    <Settings bind:settings running={status.running} onback={closeSettings} />
+  {:else}
+    <header class="top">
+      <div class="state {status.state}">
+        <span class="dot" aria-hidden="true"></span>
+        <div class="txt">
+          <h1 aria-live="polite">{stateLabel(status)}</h1>
+          <p class="sub">{subline(status)}</p>
+        </div>
+      </div>
+      <button class="icon ghost" bind:this={gear} onclick={() => (view = "settings")} aria-label="Settings">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" /></svg>
+      </button>
+    </header>
 
-  {#if error}<p class="msg bad" role="alert">{error}</p>{/if}
-  {#if status.warning}<p class="msg warn">{status.warning}</p>{/if}
+    <button class="primary big" class:stop={status.running} onclick={toggle} disabled={busy || !loaded || (!status.running && invalid)}>
+      {status.running ? "Stop" : "Start"}
+    </button>
+    {#if invalid && !status.running}
+      <p class="hint">Some settings need attention. <button class="link" onclick={() => (view = "settings")}>Open settings</button></p>
+    {/if}
 
-  <dl class="facts">
-    <div><dt>OSC from djay</dt><dd>{oscText(status)}</dd></div>
-    <div><dt>Reconnects</dt><dd>{status.reconnects}</dd></div>
-  </dl>
+    {#each notices as n (n.key)}
+      <div class="notice {n.kind}" role={n.kind === "error" ? "alert" : "status"}>
+        <div class="body">
+          <p>{n.text}</p>
+          {#if n.raw && n.raw !== n.text}
+            <details><summary>Details</summary><p class="raw">{n.raw}</p></details>
+          {/if}
+        </div>
+        {#if !n.fixed}<button class="ghost x" onclick={() => dismiss(n)} aria-label="Dismiss">&times;</button>{/if}
+      </div>
+    {/each}
 
-  {#if status.running}
-    <section class="decks" aria-label="Decks">
-      {#each status.decks as d (d.deck)}
-        <article class="deck" class:playing={d.playing}>
-          <h2>Deck {d.deck} <span class="tag">{d.playing ? "playing" : "paused"}</span></h2>
-          <p class="title">{d.title || "No track"}</p>
-          <p class="muted">{d.artist || " "}</p>
-          <p class="muted small">{d.bpm ? d.bpm.toFixed(1) : "-"} BPM | file path {d.pathResolved ? "found" : "not found"}</p>
-          <div class="meter" role="meter" aria-label="Deck {d.deck} level" aria-valuemin="0" aria-valuemax="1" aria-valuenow={Math.round(d.level * 100) / 100} aria-valuetext="{Math.round(d.level * 100)} percent">
-            <span style="width: {Math.round(d.level * 100)}%"></span>
-          </div>
-        </article>
-      {/each}
-    </section>
+    {#if status.running}
+      <p class="strip">
+        <span>{gotOsc ? `OSC ${status.oscMsgsPerSec} msg/s` : "No OSC yet"}</span>
+        {#if gotOsc}<span>last {ago(status.lastOscAgeSecs)}</span>{/if}
+        <span>{status.reconnects} {status.reconnects === 1 ? "reconnect" : "reconnects"}</span>
+      </p>
+    {/if}
+
+    {#if status.running && gotOsc && shownDecks.length}
+      <section class="decks" aria-label="Decks">
+        {#each shownDecks as d (d.deck)}
+          <article class="deck" class:playing={d.playing} aria-label="Deck {d.deck}">
+            <div class="row">
+              <span class="num">Deck {d.deck}</span>
+              <span class="play">{d.playing ? "Playing" : "Paused"}</span>
+            </div>
+            <p class="title" title={d.title}>{d.title || "No track"}</p>
+            <p class="artist" title={d.artist}>{d.artist || " "}</p>
+            <div class="row small">
+              <span>{d.bpm ? d.bpm.toFixed(1) : "-"} BPM</span>
+              <span class:ok={d.pathResolved}>{d.pathResolved ? "File found" : "File not found"}</span>
+            </div>
+            <div class="meter" role="meter" aria-label="Deck {d.deck} level" aria-valuemin="0" aria-valuemax="1" aria-valuenow={pct(d.level) / 100} aria-valuetext="{pct(d.level)} percent">
+              <span style="width: {pct(d.level)}%"></span>
+            </div>
+          </article>
+        {/each}
+      </section>
+    {:else}
+      <p class="empty">
+        {#if !status.running}
+          Press Start to begin. In djay, enable OSC output to port {settings.oscPort}.
+        {:else}
+          Waiting for djay: enable OSC output to port {settings.oscPort}.
+        {/if}
+      </p>
+    {/if}
   {/if}
-
-  <details class="settings">
-    <summary>Settings</summary>
-    <p class="muted small">Changes apply the next time the bridge is started.</p>
-    <label>OSC listen port
-      <input type="number" min="1" max="65535" bind:value={settings.oscPort} onchange={save} disabled={status.running} />
-    </label>
-    <label>Decks
-      <select bind:value={settings.decks} onchange={save} disabled={status.running}>
-        <option value={2}>2</option>
-        <option value={4}>4</option>
-      </select>
-    </label>
-    <fieldset disabled={status.running}>
-      <legend>SoundSwitch (OS2L)</legend>
-      <label class="inline"><input type="radio" value="auto" bind:group={settings.target} onchange={save} /> Auto-discover</label>
-      <label class="inline"><input type="radio" value="manual" bind:group={settings.target} onchange={save} /> Manual</label>
-      {#if settings.target === "auto"}
-        <label>Service name filter (optional)
-          <input bind:value={settings.serviceFilter} onchange={save} placeholder="any" />
-        </label>
-      {:else}
-        <label>HOST:PORT
-          <input bind:value={settings.manualAddr} onchange={save} placeholder="192.168.1.20:5000" />
-        </label>
-      {/if}
-    </fieldset>
-    <label>djay library database (optional)
-      <input bind:value={settings.dbPath} onchange={save} placeholder="automatic" disabled={status.running} />
-    </label>
-    <label class="inline"><input type="checkbox" bind:checked={settings.autoStart} onchange={save} /> Start the bridge when the app opens</label>
-  </details>
 </main>
 
 <style>
-  main { display: grid; gap: 12px; max-width: 520px; margin: 0 auto; }
-  h1, h2, p { margin: 0; }
-  h1 { font-size: 22px; }
-  h2 { font-size: 13px; display: flex; justify-content: space-between; color: var(--muted); font-weight: 600; }
-  .muted { color: var(--muted); }
-  .small { font-size: 12px; }
-  .state { display: flex; align-items: center; gap: 12px; padding: 14px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
-  .state > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  main { display: grid; gap: var(--s3); max-width: 520px; margin: 0 auto; }
+  h1, p { margin: 0; }
+  .top { display: flex; align-items: flex-start; gap: var(--s3); }
+  .state { flex: 1; min-width: 0; display: flex; gap: var(--s3); align-items: center; padding: var(--s2) 0; }
+  .txt { min-width: 0; overflow-wrap: anywhere; }
+  h1 { font-size: 24px; line-height: 1.2; }
+  .sub { color: var(--muted); min-height: 1.4em; }
   .dot { width: 14px; height: 14px; border-radius: 50%; background: var(--muted); flex: none; }
   .connected .dot { background: var(--ok); }
   .searching .dot, .reconnecting .dot { background: var(--warn); }
-  button { font: inherit; padding: 8px 18px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--text); cursor: pointer; }
-  button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); font-weight: 600; min-width: 80px; }
-  button:disabled { opacity: 0.5; cursor: default; }
-  .msg { padding: 8px 10px; border-radius: 8px; border: 1px solid currentColor; overflow-wrap: anywhere; }
-  .msg.bad { color: var(--bad); }
-  .msg.warn { color: var(--warn); }
-  .facts { display: flex; gap: 24px; margin: 0; }
-  .facts dt { font-size: 12px; color: var(--muted); }
-  .facts dd { margin: 0; font-weight: 600; }
-  .decks { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; }
-  .deck { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px; display: grid; gap: 3px; }
+  @media (prefers-reduced-motion: no-preference) {
+    .searching .dot, .reconnecting .dot { animation: pulse 1.6s ease-in-out infinite; }
+  }
+  @keyframes pulse { 50% { opacity: 0.35; } }
+  .big { width: 100%; padding: var(--s3) var(--s4); font-size: 16px; }
+  .primary.stop { background: var(--card); color: var(--text); border-color: var(--muted); }
+  .hint { color: var(--muted); font-size: 13px; }
+  .notice { display: flex; gap: var(--s2); align-items: flex-start; padding: var(--s2) var(--s3); border-radius: var(--r); border: 1px solid var(--line); border-left-width: 4px; background: var(--card); }
+  .notice.error { border-left-color: var(--bad); }
+  .notice.warn { border-left-color: var(--warn); }
+  .notice.info { border-left-color: var(--accent); }
+  .body { flex: 1; min-width: 0; }
+  .notice details { margin-top: var(--s1); font-size: 12px; color: var(--muted); }
+  .notice summary { cursor: pointer; }
+  .raw { overflow-wrap: anywhere; font-family: ui-monospace, monospace; margin-top: var(--s1); }
+  .x { padding: 0 var(--s2); font-size: 20px; line-height: 1.2; }
+  .strip { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s4); font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .decks { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: var(--s2); }
+  .deck { background: var(--card); border: 1px solid var(--line); border-radius: var(--r2); padding: var(--s2) var(--s3); display: grid; gap: 2px; min-width: 0; }
   .deck.playing { border-color: var(--ok); }
-  .tag { font-weight: 400; }
+  .row { display: flex; justify-content: space-between; gap: var(--s2); }
+  .num { font-size: 12px; font-weight: 600; color: var(--muted); }
+  .play { font-size: 12px; color: var(--muted); }
+  .playing .play { color: var(--ok); font-weight: 600; }
   .title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .meter { height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; margin-top: 4px; }
+  .artist { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .small { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .small .ok { color: var(--ok); }
+  .meter { height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; margin-top: var(--s1); }
   .meter span { display: block; height: 100%; background: var(--accent); }
-  .settings { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; }
-  .settings summary { cursor: pointer; font-weight: 600; }
-  .settings > * { margin-top: 10px; }
-  label { display: grid; gap: 3px; }
-  label.inline { display: flex; gap: 6px; align-items: center; }
-  input:not([type="radio"], [type="checkbox"]), select { font: inherit; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
-  fieldset { border: 1px solid var(--line); border-radius: 8px; display: grid; gap: 8px; }
+  @media (prefers-reduced-motion: no-preference) {
+    .meter span { transition: width 0.25s linear; }
+  }
+  .empty { padding: var(--s5) var(--s4); text-align: center; color: var(--muted); border: 1px dashed var(--line); border-radius: var(--r2); }
 </style>

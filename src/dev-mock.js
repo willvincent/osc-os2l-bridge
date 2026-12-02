@@ -1,0 +1,52 @@
+// Browser-only stand-in for the Tauri backend (see main.js). Query: ?decks=2 ?state=reconnecting ?error=1 ?warn=1
+const q = new URLSearchParams(location.search);
+let settings = { oscPort: 8000, decks: Number(q.get("decks")) || 4, target: "auto", serviceFilter: "", manualAddr: "", dbPath: "", autoStart: false };
+let running = q.has("running") || q.has("state");
+let t0 = Date.now();
+const listeners = new Map(); // callback id -> fn
+const cbs = new Map();
+let nextId = 1;
+
+const TRACKS = [["Test Track A", "Fake Artist One", 124.0], ["Test Track B With A Very Long Title That Must Truncate Nicely", "Fake Artist Two Featuring Someone Else", 128.5], ["Test Track C", "", 0], ["Test Track D", "Fake Artist Four", 140.2]];
+
+function snapshot() {
+  if (!running) return { state: "stopped", running: false, discovering: false, target: "", service: "", oscMsgsPerSec: 0, lastOscAgeSecs: null, decks: [], reconnects: 0, lastError: q.has("error") ? "OSC port 8000 is already in use" : "", warning: "" };
+  const t = (Date.now() - t0) / 1000;
+  const cycle = ["searching", "connected", "connected", "connected", "reconnecting"];
+  const state = q.get("state") || cycle[Math.floor(t / 4) % cycle.length];
+  const decks = TRACKS.slice(0, 4).map(([title, artist, bpm], i) => ({
+    deck: i + 1, playing: i % 2 === 0, title, artist, bpm, pathResolved: i !== 1,
+    level: i % 2 === 0 ? 0.5 + 0.4 * Math.sin(t * 3 + i) : 0.05,
+  }));
+  return {
+    state, running: true, discovering: state === "searching", target: state === "searching" ? "" : "192.168.1.20:5000",
+    service: state === "searching" ? "" : "Fake SoundSwitch", oscMsgsPerSec: q.get("state") === "idle" ? 0 : 42,
+    lastOscAgeSecs: q.get("state") === "idle" ? null : 0.3, decks, reconnects: Math.floor(t / 20),
+    lastError: "", warning: q.has("warn") ? "djay library database not found at /fake/path" : "",
+  };
+}
+
+const emit = () => listeners.forEach((fn) => fn({ event: "bridge-status", id: 0, payload: snapshot() }));
+setInterval(emit, 1000);
+
+const commands = {
+  get_settings: () => ({ ...settings }),
+  save_settings: ({ settings: s }) => {
+    if (s.oscPort < 1 || s.oscPort > 65535) throw "OSC port must be 1-65535";
+    settings = s;
+  },
+  start_bridge: ({ settings: s }) => { settings = s; running = true; t0 = Date.now(); emit(); },
+  stop_bridge: () => { running = false; emit(); },
+  get_status: () => snapshot(),
+};
+
+window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: (_e, id) => listeners.delete(id) };
+window.__TAURI_INTERNALS__ = {
+  transformCallback: (fn) => { const id = nextId++; cbs.set(id, fn); return id; },
+  invoke: async (cmd, args) => {
+    if (cmd === "plugin:event|listen") { const id = nextId++; listeners.set(id, cbs.get(args.handler)); return id; }
+    if (cmd === "plugin:event|unlisten") return;
+    if (!commands[cmd]) throw `unknown command ${cmd}`;
+    return commands[cmd](args);
+  },
+};
