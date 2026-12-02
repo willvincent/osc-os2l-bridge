@@ -6,7 +6,7 @@
 
 use crate::settings::{Settings, Target};
 use bridge::bridge::{join_threads, lock};
-use bridge::{osc, Bridge, DjayLibrary, Discovery, PathResolver, Status};
+use bridge::{osc, Bridge, Discovery, DjayLibrary, PathResolver, Status};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::net::UdpSocket;
@@ -49,7 +49,9 @@ impl Tap {
     fn observe(&mut self, address: &str, args: &[Arg]) {
         self.last_osc = Some(Instant::now());
         self.window_count += 1;
-        let Some((n, key)) = deck_key(address) else { return };
+        let Some((n, key)) = deck_key(address) else {
+            return;
+        };
         let d = &mut self.decks[n - 1];
         match (key, args.first()) {
             ("song/title", Some(Arg::S(s))) => d.title = s.clone(),
@@ -91,7 +93,11 @@ fn deck_key(address: &str) -> Option<(usize, &str)> {
         Some(m) => m.split_once('/').filter(|(_, k)| *k == "lineFader")?,
         None => rest.split_once('/')?,
     };
-    let n = deck.strip_prefix("turntable")?.parse::<usize>().ok().filter(|n| (1..=4).contains(n))?;
+    let n = deck
+        .strip_prefix("turntable")?
+        .parse::<usize>()
+        .ok()
+        .filter(|n| (1..=4).contains(n))?;
     Some((n, key))
 }
 
@@ -104,7 +110,10 @@ struct Tracked {
 impl PathResolver for Tracked {
     fn resolve(&self, title: &str, artist: &str, duration: f64) -> Option<String> {
         let r = self.inner.resolve(title, artist, duration);
-        self.results.lock().unwrap_or_else(|e| e.into_inner()).insert((title.into(), artist.into()), r.is_some());
+        self.results
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert((title.into(), artist.into()), r.is_some());
         r
     }
 }
@@ -147,12 +156,24 @@ pub struct Snapshot {
 
 impl Snapshot {
     pub fn stopped(last_error: String) -> Snapshot {
-        Snapshot { state: "stopped", running: false, discovering: false, target: String::new(), service: String::new(), osc_msgs_per_sec: 0, last_osc_age_secs: None, decks: vec![], reconnects: 0, last_error, warning: String::new() }
+        Snapshot {
+            state: "stopped",
+            running: false,
+            discovering: false,
+            target: String::new(),
+            service: String::new(),
+            osc_msgs_per_sec: 0,
+            last_osc_age_secs: None,
+            decks: vec![],
+            reconnects: 0,
+            last_error,
+            warning: String::new(),
+        }
     }
 }
 
 pub struct Engine {
-    pub(crate) stop:Arc<AtomicBool>,
+    pub(crate) stop: Arc<AtomicBool>,
     worker: JoinHandle<()>,
     reader: JoinHandle<()>,
     tap_thread: JoinHandle<()>,
@@ -174,8 +195,16 @@ impl Engine {
             std::io::ErrorKind::AddrInUse => format!("OSC port {} is already in use", s.osc_port),
             _ => format!("cannot listen on UDP port {}: {e}", s.osc_port),
         })?;
-        let db = if s.db_path.trim().is_empty() { bridge::djaylib::default_db() } else { s.db_path.trim().into() };
-        let db_warning = if db.is_file() { String::new() } else { "djay library database not found; file paths cannot be resolved".into() };
+        let db = if s.db_path.trim().is_empty() {
+            bridge::djaylib::default_db()
+        } else {
+            s.db_path.trim().into()
+        };
+        let db_warning = if db.is_file() {
+            String::new()
+        } else {
+            "djay library database not found; file paths cannot be resolved".into()
+        };
         let cfg = os2l::Config::default();
         let (disc, client) = match s.target {
             Target::Manual => (None, os2l::Client::connect(s.manual_addr.trim(), cfg)),
@@ -183,11 +212,17 @@ impl Engine {
                 let filter = Some(s.service_filter.trim().to_string()).filter(|f| !f.is_empty());
                 let d = Arc::new(Discovery::start(filter)?);
                 let d2 = d.clone();
-                (Some(d), os2l::Client::connect_with(move || d2.current(), cfg))
+                (
+                    Some(d),
+                    os2l::Client::connect_with(move || d2.current(), cfg),
+                )
             }
         };
         let decks = s.decks as usize;
-        let resolver = Arc::new(Tracked { inner: DjayLibrary::new(db), results: Default::default() });
+        let resolver = Arc::new(Tracked {
+            inner: DjayLibrary::new(db),
+            results: Default::default(),
+        });
         let mut b = Bridge::new(client, decks, resolver.clone());
         let status = b.status();
         let drops: Arc<AtomicU64> = b.osc_drops.clone();
@@ -226,7 +261,23 @@ impl Engine {
                 }
             })
         };
-        Ok(Engine { stop, worker, reader, tap_thread, status, tap, resolver, disc, decks, db_warning, manual_addr: if s.target == Target::Manual { s.manual_addr.trim().into() } else { String::new() } })
+        Ok(Engine {
+            stop,
+            worker,
+            reader,
+            tap_thread,
+            status,
+            tap,
+            resolver,
+            disc,
+            decks,
+            db_warning,
+            manual_addr: if s.target == Target::Manual {
+                s.manual_addr.trim().into()
+            } else {
+                String::new()
+            },
+        })
     }
 
     /// True once a thread has died (panic); the UI then shows the error and the engine should be stopped.
@@ -245,7 +296,13 @@ impl Engine {
         } else {
             "searching"
         };
-        let service = self.disc.as_ref().and_then(|d| d.pick()).filter(|p| p.addr == st.os2l_addr).map(|p| p.name).unwrap_or_default();
+        let service = self
+            .disc
+            .as_ref()
+            .and_then(|d| d.pick())
+            .filter(|p| p.addr == st.os2l_addr)
+            .map(|p| p.name)
+            .unwrap_or_default();
         let decks = tap.decks[..self.decks]
             .iter()
             .enumerate()
@@ -255,16 +312,28 @@ impl Engine {
                 artist: d.artist.clone(),
                 playing: d.playing,
                 bpm: d.bpm,
-                path_resolved: results.get(&(d.title.clone(), d.artist.clone())).copied().unwrap_or(false) && !d.title.is_empty(),
+                path_resolved: results
+                    .get(&(d.title.clone(), d.artist.clone()))
+                    .copied()
+                    .unwrap_or(false)
+                    && !d.title.is_empty(),
                 level: d.level,
             })
             .collect();
-        let warning = [self.db_warning.as_str(), st.warning.as_str()].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join("; ");
+        let warning = [self.db_warning.as_str(), st.warning.as_str()]
+            .into_iter()
+            .filter(|w| !w.is_empty())
+            .collect::<Vec<_>>()
+            .join("; ");
         Snapshot {
             state,
             running: true,
             discovering: self.disc.is_some(),
-            target: if st.os2l_addr.is_empty() { self.manual_addr.clone() } else { st.os2l_addr },
+            target: if st.os2l_addr.is_empty() {
+                self.manual_addr.clone()
+            } else {
+                st.os2l_addr
+            },
             service,
             osc_msgs_per_sec: tap.msgs_per_sec,
             last_osc_age_secs: tap.last_osc.map(|t| t.elapsed().as_secs_f64()),
@@ -279,7 +348,11 @@ impl Engine {
     pub fn stop(self) -> Option<String> {
         self.stop.store(true, Ordering::SeqCst);
         let r = join_threads(self.worker, self.reader).err();
-        let t = self.tap_thread.join().err().map(|_| "the OSC tap thread panicked".to_string());
+        let t = self
+            .tap_thread
+            .join()
+            .err()
+            .map(|_| "the OSC tap thread panicked".to_string());
         drop(self.disc);
         r.or(t)
     }
@@ -293,8 +366,14 @@ mod tests {
 
     #[test]
     fn deck_key_parsing() {
-        assert_eq!(deck_key("/djay/turntable2/song/title"), Some((2, "song/title")));
-        assert_eq!(deck_key("/djay/mixer/turntable3/lineFader"), Some((3, "lineFader")));
+        assert_eq!(
+            deck_key("/djay/turntable2/song/title"),
+            Some((2, "song/title"))
+        );
+        assert_eq!(
+            deck_key("/djay/mixer/turntable3/lineFader"),
+            Some((3, "lineFader"))
+        );
         assert_eq!(deck_key("/djay/mixer/crossfader"), None);
         assert_eq!(deck_key("/djay/turntable5/song/title"), None);
         assert_eq!(deck_key("/other/turntable1/x"), None);
@@ -308,7 +387,10 @@ mod tests {
         t.observe("/djay/turntable1/playback/bpm", &[Arg::F(128.0)]);
         t.observe("/djay/mixer/turntable1/lineFader", &[Arg::F(0.5)]);
         let d = &t.decks[0];
-        assert_eq!((d.title.as_str(), d.playing, d.bpm, d.level), ("T", true, 128.0, 0.5));
+        assert_eq!(
+            (d.title.as_str(), d.playing, d.bpm, d.level),
+            ("T", true, 128.0, 0.5)
+        );
         t.observe("/djay/turntable1/song/loaded", &[Arg::F(0.0)]);
         assert!(t.decks[0].title.is_empty());
         assert_eq!(t.window_count, 5);
@@ -322,7 +404,11 @@ mod tests {
         t.tick(true, "", false);
         t.tick(false, "connection reset", false);
         t.tick(true, "", true);
-        assert_eq!((t.reconnects, t.last_error.as_str()), (1, ""), "cleared once connected again");
+        assert_eq!(
+            (t.reconnects, t.last_error.as_str()),
+            (1, ""),
+            "cleared once connected again"
+        );
         t.tick(false, "connection reset", false);
         assert_eq!(t.last_error, "connection reset");
     }
@@ -331,7 +417,12 @@ mod tests {
     fn port_in_use_is_an_error_not_a_panic() {
         let held = UdpSocket::bind("0.0.0.0:0").unwrap();
         let port = held.local_addr().unwrap().port();
-        let s = Settings { osc_port: port, target: Target::Manual, manual_addr: "127.0.0.1:9".into(), ..Default::default() };
+        let s = Settings {
+            osc_port: port,
+            target: Target::Manual,
+            manual_addr: "127.0.0.1:9".into(),
+            ..Default::default()
+        };
         assert!(Engine::start(&s).err().unwrap().contains("already in use"));
     }
 
@@ -341,13 +432,30 @@ mod tests {
         let probe = UdpSocket::bind("127.0.0.1:0").unwrap();
         let port = probe.local_addr().unwrap().port();
         drop(probe);
-        let s = Settings { osc_port: port, decks: 2, target: Target::Manual, manual_addr: mock.addr().to_string(), db_path: "/nonexistent/db".into(), ..Default::default() };
+        let s = Settings {
+            osc_port: port,
+            decks: 2,
+            target: Target::Manual,
+            manual_addr: mock.addr().to_string(),
+            db_path: "/nonexistent/db".into(),
+            ..Default::default()
+        };
         let e = Engine::start(&s).unwrap();
         let send = |addr: &str, arg: OscType| {
-            let p = encoder::encode(&OscPacket::Message(OscMessage { addr: addr.into(), args: vec![arg] })).unwrap();
-            UdpSocket::bind("127.0.0.1:0").unwrap().send_to(&p, ("127.0.0.1", port)).unwrap();
+            let p = encoder::encode(&OscPacket::Message(OscMessage {
+                addr: addr.into(),
+                args: vec![arg],
+            }))
+            .unwrap();
+            UdpSocket::bind("127.0.0.1:0")
+                .unwrap()
+                .send_to(&p, ("127.0.0.1", port))
+                .unwrap();
         };
-        send("/djay/turntable1/song/title", OscType::String("Some Title".into()));
+        send(
+            "/djay/turntable1/song/title",
+            OscType::String("Some Title".into()),
+        );
         send("/djay/turntable1/playback/playing", OscType::Float(1.0));
         send("/djay/turntable4/playback/playing", OscType::Float(1.0)); // above --decks: not shown
         let end = Instant::now() + Duration::from_secs(10);
@@ -358,7 +466,14 @@ mod tests {
         }
         assert_eq!(snap.state, "connected");
         assert_eq!(snap.decks.len(), 2);
-        assert_eq!((snap.decks[0].title.as_str(), snap.decks[0].playing, snap.decks[0].path_resolved), ("Some Title", true, false));
+        assert_eq!(
+            (
+                snap.decks[0].title.as_str(),
+                snap.decks[0].playing,
+                snap.decks[0].path_resolved
+            ),
+            ("Some Title", true, false)
+        );
         assert!(snap.warning.contains("database not found"));
         assert!(snap.last_osc_age_secs.is_some());
         assert!(!e.failed());

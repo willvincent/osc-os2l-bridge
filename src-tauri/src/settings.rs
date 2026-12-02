@@ -28,7 +28,15 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { osc_port: 8000, decks: 4, target: Target::Auto, service_filter: String::new(), manual_addr: String::new(), db_path: String::new(), auto_start: false }
+        Settings {
+            osc_port: 8000,
+            decks: 4,
+            target: Target::Auto,
+            service_filter: String::new(),
+            manual_addr: String::new(),
+            db_path: String::new(),
+            auto_start: false,
+        }
     }
 }
 
@@ -49,7 +57,9 @@ impl Settings {
     /// Missing file gives the defaults. A file that does not parse is moved to `settings.json.bad` (so the next
     /// save does not destroy it) and the defaults are used; a bad file must not stop the app from opening.
     pub fn load(path: &Path) -> Settings {
-        let Ok(text) = std::fs::read_to_string(path) else { return Settings::default() };
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return Settings::default();
+        };
         serde_json::from_str(&text).unwrap_or_else(|_| {
             let mut bad = path.as_os_str().to_owned();
             bad.push(".bad");
@@ -61,12 +71,15 @@ impl Settings {
     /// Writes a temp file next to the target, then renames it over, so a crash never leaves half a file.
     pub fn save(&self, path: &Path) -> Result<(), String> {
         if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| format!("cannot create settings folder: {e}"))?;
+            std::fs::create_dir_all(dir)
+                .map_err(|e| format!("cannot create settings folder: {e}"))?;
         }
         let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
         let mut tmp = path.as_os_str().to_owned();
         tmp.push(".tmp");
-        std::fs::write(&tmp, json).and_then(|_| std::fs::rename(&tmp, path)).map_err(|e| format!("cannot save settings: {e}"))
+        std::fs::write(&tmp, json)
+            .and_then(|_| std::fs::rename(&tmp, path))
+            .map_err(|e| format!("cannot save settings: {e}"))
     }
 }
 
@@ -74,7 +87,12 @@ impl Settings {
 fn valid_addr(a: &str) -> bool {
     a.rsplit_once(':').is_some_and(|(h, p)| {
         let host_ok = match h.strip_prefix('[') {
-            Some(v6) => v6.strip_suffix(']').is_some_and(|ip| ip.parse::<std::net::Ipv6Addr>().is_ok()),
+            Some(v6) => v6.strip_suffix(']').is_some_and(|ip| {
+                ip.split_once('%')
+                    .map_or(ip, |(a, zone)| if zone.is_empty() { "" } else { a })
+                    .parse::<std::net::Ipv6Addr>()
+                    .is_ok()
+            }),
             None => !h.is_empty() && !h.contains(':'),
         };
         host_ok && p.parse::<u16>().is_ok_and(|p| p > 0)
@@ -92,43 +110,103 @@ mod tests {
     #[test]
     fn defaults() {
         let s = Settings::default();
-        assert_eq!((s.osc_port, s.decks, s.target, s.auto_start), (8000, 4, Target::Auto, false));
+        assert_eq!(
+            (s.osc_port, s.decks, s.target, s.auto_start),
+            (8000, 4, Target::Auto, false)
+        );
         assert!(s.validate().is_ok());
     }
 
     #[test]
     fn validation() {
         let ok = Settings::default();
-        assert!(Settings { osc_port: 0, ..ok.clone() }.validate().is_err());
-        for d in [0, 1, 3, 5] {
-            assert!(Settings { decks: d, ..ok.clone() }.validate().is_err(), "decks {d}");
+        assert!(Settings {
+            osc_port: 0,
+            ..ok.clone()
         }
-        assert!(Settings { decks: 2, ..ok.clone() }.validate().is_ok());
-        let manual = |a: &str| Settings { target: Target::Manual, manual_addr: a.into(), ..ok.clone() };
-        for bad in ["", "host", "host:", ":5", "host:abc", "host:70000", "host:0", "fe80::1", "fe80::1:8000", "[nothex]:5", "[::1:5"] {
+        .validate()
+        .is_err());
+        for d in [0, 1, 3, 5] {
+            assert!(
+                Settings {
+                    decks: d,
+                    ..ok.clone()
+                }
+                .validate()
+                .is_err(),
+                "decks {d}"
+            );
+        }
+        assert!(Settings {
+            decks: 2,
+            ..ok.clone()
+        }
+        .validate()
+        .is_ok());
+        let manual = |a: &str| Settings {
+            target: Target::Manual,
+            manual_addr: a.into(),
+            ..ok.clone()
+        };
+        for bad in [
+            "",
+            "host",
+            "host:",
+            ":5",
+            "host:abc",
+            "host:70000",
+            "host:0",
+            "fe80::1",
+            "fe80::1:8000",
+            "[nothex]:5",
+            "[::1:5",
+        ] {
             assert!(manual(bad).validate().is_err(), "{bad:?}");
         }
         assert!(manual("10.0.0.2:5000").validate().is_ok());
         assert!(manual(" [fd00::1]:5000 ").validate().is_ok());
         assert!(manual("[::1]:8000").validate().is_ok());
+        assert!(manual("[fe80::1%en0]:5000").validate().is_ok());
+        assert!(manual("[fe80::1%]:5000").validate().is_err());
         // an unused bad manual address does not block auto mode
-        assert!(Settings { manual_addr: "junk".into(), ..ok }.validate().is_ok());
+        assert!(Settings {
+            manual_addr: "junk".into(),
+            ..ok
+        }
+        .validate()
+        .is_ok());
     }
 
     #[test]
     fn save_load_roundtrip_and_fallbacks() {
         let p = tmp("rt").join("sub").join("settings.json");
-        let s = Settings { osc_port: 9001, decks: 2, target: Target::Manual, manual_addr: "h:1".into(), auto_start: true, ..Default::default() };
+        let s = Settings {
+            osc_port: 9001,
+            decks: 2,
+            target: Target::Manual,
+            manual_addr: "h:1".into(),
+            auto_start: true,
+            ..Default::default()
+        };
         s.save(&p).unwrap();
         assert_eq!(Settings::load(&p), s);
         assert_eq!(Settings::load(&tmp("missing")), Settings::default());
         std::fs::write(&p, "{ not json").unwrap();
         assert_eq!(Settings::load(&p), Settings::default());
         assert!(!p.exists(), "corrupt file moved aside");
-        assert_eq!(std::fs::read_to_string(p.with_file_name("settings.json.bad")).unwrap(), "{ not json");
+        assert_eq!(
+            std::fs::read_to_string(p.with_file_name("settings.json.bad")).unwrap(),
+            "{ not json"
+        );
         assert!(!p.with_file_name("settings.json.tmp").exists());
         std::fs::write(&p, r#"{"oscPort": 9100}"#).unwrap(); // partial file: other fields default
-        assert_eq!(Settings::load(&p), Settings { osc_port: 9100, ..Default::default() });
+        assert_eq!(
+            Settings::load(&p),
+            Settings {
+                osc_port: 9100,
+                ..Default::default()
+            }
+        );
         let _ = std::fs::remove_dir_all(tmp("rt"));
     }
 }

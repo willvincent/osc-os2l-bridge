@@ -4,7 +4,7 @@ mod settings;
 use engine::{Engine, Snapshot};
 use settings::Settings;
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -17,17 +17,37 @@ struct App {
     engine: Mutex<Option<Engine>>,
     /// Why the last start (or the engine itself) failed; shown while stopped.
     error: Mutex<String>,
+    /// Non-fatal problem shown beside the status (the settings could not be saved).
+    warning: Mutex<String>,
+    /// Serializes start, stop and reaping a dead engine, so a start never races a join that still holds the port.
+    /// It is held across joins, so the status path never waits for it (it only `try_lock`s to reap).
+    lifecycle: Mutex<()>,
 }
 
 fn guard<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+fn try_guard<T>(m: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
+    match m.try_lock() {
+        Ok(g) => Some(g),
+        Err(TryLockError::Poisoned(e)) => Some(e.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    }
+}
+
 impl App {
     /// Loads settings and, if `auto_start` is on, starts; a failed auto-start shows up in the status.
     fn init(settings_path: PathBuf) -> App {
         let settings = Settings::load(&settings_path);
-        let app = App { settings_path, settings: Mutex::new(settings.clone()), engine: Mutex::new(None), error: Mutex::new(String::new()) };
+        let app = App {
+            settings_path,
+            settings: Mutex::new(settings.clone()),
+            engine: Mutex::new(None),
+            error: Mutex::new(String::new()),
+            warning: Mutex::new(String::new()),
+            lifecycle: Mutex::new(()),
+        };
         if settings.auto_start {
             let _ = app.start(&settings);
         }
@@ -35,45 +55,62 @@ impl App {
     }
 
     fn snapshot(&self) -> Snapshot {
-        // join outside the lock: stopping takes a few hundred ms
-        let dead = {
-            let mut eng = guard(&self.engine);
-            if eng.as_ref().is_some_and(Engine::failed) { eng.take() } else { None }
-        };
-        if let Some(e) = dead {
-            *guard(&self.error) = e.stop().unwrap_or_else(|| "the bridge stopped unexpectedly".into());
-        }
-        match guard(&self.engine).as_ref() {
-            Some(e) => e.snapshot(),
-            None => Snapshot::stopped(guard(&self.error).clone()),
-        }
-    }
-
-    /// Validates, starts and then saves `s`. Nothing is saved if it is already running or cannot start.
-    fn start(&self, s: &Settings) -> Result<(), String> {
-        let r = self.try_start(s);
-        if let Err(e) = &r {
-            if e != ALREADY_RUNNING {
-                *guard(&self.error) = e.clone();
+        // Reap a dead engine unless a start/stop is in progress. The join runs under `lifecycle` only, never the
+        // engine mutex, so concurrent snapshots keep answering (a stopping engine already reads as stopped).
+        if let Some(_l) = try_guard(&self.lifecycle) {
+            let dead = {
+                let mut eng = guard(&self.engine);
+                if eng.as_ref().is_some_and(Engine::failed) {
+                    eng.take()
+                } else {
+                    None
+                }
+            };
+            if let Some(e) = dead {
+                *guard(&self.error) = e
+                    .stop()
+                    .unwrap_or_else(|| "the bridge stopped unexpectedly".into());
             }
         }
-        r
+        let mut snap = match guard(&self.engine).as_ref() {
+            Some(e) => e.snapshot(),
+            None => Snapshot::stopped(guard(&self.error).clone()),
+        };
+        let w = guard(&self.warning).clone();
+        if !w.is_empty() {
+            snap.warning = if snap.warning.is_empty() {
+                w
+            } else {
+                format!("{}; {w}", snap.warning)
+            };
+        }
+        snap
     }
 
-    fn try_start(&self, s: &Settings) -> Result<(), String> {
-        s.validate()?;
-        let mut eng = guard(&self.engine);
-        if eng.is_some() {
+    /// Starts and then saves `s`. Already running is refused first, before anything is validated or saved.
+    fn start(&self, s: &Settings) -> Result<(), String> {
+        let _l = guard(&self.lifecycle);
+        if guard(&self.engine).is_some() {
             return Err(ALREADY_RUNNING.into());
         }
-        *eng = Some(Engine::start(s)?);
-        drop(eng);
+        let r = s.validate().and_then(|_| Engine::start(s));
+        let engine = match r {
+            Ok(e) => e,
+            Err(msg) => {
+                *guard(&self.error) = msg.clone();
+                return Err(msg);
+            }
+        };
+        *guard(&self.engine) = Some(engine);
         guard(&self.error).clear();
+        // The bridge is running with `s`; a failed save is a warning, not a failed start.
         *guard(&self.settings) = s.clone();
-        s.save(&self.settings_path)
+        *guard(&self.warning) = s.save(&self.settings_path).err().unwrap_or_default();
+        Ok(())
     }
 
     fn stop(&self) {
+        let _l = guard(&self.lifecycle);
         let e = guard(&self.engine).take();
         if let Some(e) = e {
             *guard(&self.error) = e.stop().unwrap_or_default();
@@ -98,14 +135,14 @@ fn save_settings(state: State<App>, settings: Settings) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn start_bridge(app: AppHandle, state: State<App>, settings: Settings) -> Result<(), String> {
     let r = state.start(&settings);
     emit(&app);
     r
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn stop_bridge(app: AppHandle, state: State<App>) {
     state.stop();
     emit(&app);
@@ -129,7 +166,13 @@ pub fn run() {
             });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_settings, save_settings, start_bridge, stop_bridge, get_status])
+        .invoke_handler(tauri::generate_handler![
+            get_settings,
+            save_settings,
+            start_bridge,
+            stop_bridge,
+            get_status
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
@@ -141,7 +184,11 @@ mod tests {
     use std::net::UdpSocket;
 
     fn free_port() -> u16 {
-        UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+        UdpSocket::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
     }
 
     fn cfg(name: &str) -> PathBuf {
@@ -151,7 +198,12 @@ mod tests {
     }
 
     fn manual(port: u16) -> Settings {
-        Settings { osc_port: port, target: Target::Manual, manual_addr: "127.0.0.1:9".into(), ..Default::default() }
+        Settings {
+            osc_port: port,
+            target: Target::Manual,
+            manual_addr: "127.0.0.1:9".into(),
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -173,12 +225,97 @@ mod tests {
         let s = manual(free_port());
         app.start(&s).unwrap();
         let saved = std::fs::read_to_string(&path).unwrap();
-        let other = Settings { decks: 2, ..s.clone() };
+        let other = Settings {
+            decks: 2,
+            ..s.clone()
+        };
         assert_eq!(app.start(&other).unwrap_err(), ALREADY_RUNNING);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
         assert_eq!(guard(&app.settings).decks, 4);
-        assert!(app.snapshot().last_error.is_empty(), "a refused second start is not a failure of the running bridge");
+        assert!(
+            app.snapshot().last_error.is_empty(),
+            "a refused second start is not a failure of the running bridge"
+        );
         app.stop();
+    }
+
+    #[test]
+    fn failed_save_is_a_warning_and_the_bridge_keeps_running() {
+        let blocker = cfg("blocker").with_file_name("blocker");
+        std::fs::create_dir_all(blocker.parent().unwrap()).unwrap();
+        std::fs::write(&blocker, "a file, not a folder").unwrap();
+        let app = App::init(blocker.join("settings.json")); // cannot be created
+        let s = Settings {
+            decks: 2,
+            ..manual(free_port())
+        };
+        app.start(&s).unwrap();
+        let snap = app.snapshot();
+        assert!(snap.running);
+        assert!(snap.warning.contains("cannot"), "{}", snap.warning);
+        assert_eq!(
+            guard(&app.settings).decks,
+            2,
+            "memory matches what is running"
+        );
+        app.stop();
+        assert!(
+            app.snapshot().warning.contains("cannot"),
+            "warning outlives the run until a save works"
+        );
+    }
+
+    #[test]
+    fn refused_second_start_keeps_the_running_error_state() {
+        let app = App::init(cfg("refuse"));
+        app.start(&manual(free_port())).unwrap();
+        *guard(&app.error) = "x".into();
+        assert_eq!(
+            app.start(&Settings {
+                decks: 3,
+                ..Settings::default()
+            })
+            .unwrap_err(),
+            ALREADY_RUNNING
+        );
+        assert_eq!(*guard(&app.error), "x");
+        app.stop();
+    }
+
+    #[test]
+    fn snapshot_does_not_wait_for_a_stopping_engine() {
+        let app = std::sync::Arc::new(App::init(cfg("stopping")));
+        let s = manual(free_port());
+        for _ in 0..3 {
+            app.start(&s).unwrap();
+            let a = app.clone();
+            let h = std::thread::spawn(move || a.stop());
+            std::thread::sleep(Duration::from_millis(3));
+            let t = std::time::Instant::now();
+            let _ = app.snapshot();
+            assert!(
+                t.elapsed() < Duration::from_millis(25),
+                "snapshot blocked for {:?}",
+                t.elapsed()
+            );
+            h.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn start_waits_for_a_concurrent_stop() {
+        let app = std::sync::Arc::new(App::init(cfg("serial")));
+        let s = manual(free_port());
+        for _ in 0..3 {
+            app.start(&s).unwrap();
+            let a = app.clone();
+            let h = std::thread::spawn(move || a.stop());
+            std::thread::sleep(Duration::from_millis(3));
+            let r = app.start(&s); // must wait for the join, never fail with "address in use"
+            assert!(r.is_ok() || r == Err(ALREADY_RUNNING.into()), "{r:?}");
+            app.stop();
+            h.join().unwrap();
+        }
     }
 
     #[test]
@@ -193,7 +330,10 @@ mod tests {
     fn invalid_start_is_an_error_and_not_saved() {
         let path = cfg("invalid");
         let app = App::init(path.clone());
-        let bad = Settings { decks: 3, ..manual(free_port()) };
+        let bad = Settings {
+            decks: 3,
+            ..manual(free_port())
+        };
         assert!(app.start(&bad).is_err());
         assert!(!path.exists());
         assert!(app.snapshot().last_error.contains("Decks"));
@@ -203,14 +343,21 @@ mod tests {
     fn dead_engine_is_reported_and_cleared() {
         let app = App::init(cfg("dead"));
         app.start(&manual(free_port())).unwrap();
-        guard(&app.engine).as_ref().unwrap().stop.store(true, std::sync::atomic::Ordering::SeqCst); // threads exit by themselves
+        guard(&app.engine)
+            .as_ref()
+            .unwrap()
+            .stop
+            .store(true, std::sync::atomic::Ordering::SeqCst); // threads exit by themselves
         let end = std::time::Instant::now() + Duration::from_secs(5);
         let mut snap = app.snapshot();
         while snap.running && std::time::Instant::now() < end {
             std::thread::sleep(Duration::from_millis(50));
             snap = app.snapshot();
         }
-        assert_eq!((snap.running, snap.last_error.as_str()), (false, "the bridge stopped unexpectedly"));
+        assert_eq!(
+            (snap.running, snap.last_error.as_str()),
+            (false, "the bridge stopped unexpectedly")
+        );
         assert!(guard(&app.engine).is_none());
     }
 
@@ -219,10 +366,19 @@ mod tests {
         let held = UdpSocket::bind("0.0.0.0:0").unwrap();
         let port = held.local_addr().unwrap().port();
         let path = cfg("auto");
-        Settings { auto_start: true, ..manual(port) }.save(&path).unwrap();
+        Settings {
+            auto_start: true,
+            ..manual(port)
+        }
+        .save(&path)
+        .unwrap();
         let app = App::init(path);
         let snap = app.snapshot();
         assert!(!snap.running);
-        assert!(snap.last_error.contains("already in use"), "{}", snap.last_error);
+        assert!(
+            snap.last_error.contains("already in use"),
+            "{}",
+            snap.last_error
+        );
     }
 }
