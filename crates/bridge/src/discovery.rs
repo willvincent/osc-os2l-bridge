@@ -33,7 +33,7 @@ pub struct Pick {
 }
 
 impl Pick {
-    /// "SoundSwitch @ Mac (my-mac.local.) 192.168.1.5:59002" for the status line.
+    /// "SoundSwitch @ Mac (my-mac.local.) 192.0.2.5:59002" for the status line.
     pub fn describe(&self) -> String {
         format!("{} ({}) {}", self.name, self.host, self.addr)
     }

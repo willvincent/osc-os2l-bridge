@@ -18,15 +18,19 @@
   onDestroy(() => clearTimeout(timer));
 
   // Saves on every committed change; invalid drafts are shown inline and not sent.
+  let seq = 0;
   async function commit() {
+    const mine = ++seq; // only the newest save may update the indicator
     saveError = "";
     if (hasErrors) return (saved = false);
     try {
       await invoke("save_settings", { settings: { ...settings, oscPort: Number(settings.oscPort), decks: Number(settings.decks) } });
+      if (mine !== seq) return;
       saved = true;
       clearTimeout(timer);
       timer = setTimeout(() => (saved = false), 2000);
     } catch (e) {
+      if (mine !== seq) return;
       saved = false;
       saveError = String(e);
     }
@@ -95,7 +99,7 @@
       <p id="db-help" class="help">Override the path to djay's library file. Leave empty to find it automatically.</p>
     </div>
     <label class="check">
-      <input type="checkbox" bind:checked={settings.autoStart} onchange={commit} />
+      <input type="checkbox" bind:checked={settings.autoStart} onchange={commit} disabled={running} />
       <span>Start the bridge when the app opens</span>
     </label>
   </details>

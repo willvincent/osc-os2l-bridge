@@ -9,7 +9,7 @@ export function portError(v) {
 
 function validIPv4(s) {
   const p = s.split(".");
-  return p.length === 4 && p.every((x) => /^\d{1,3}$/.test(x) && Number(x) <= 255);
+  return p.length === 4 && p.every((x) => /^(0|[1-9]\d{0,2})$/.test(x) && Number(x) <= 255);
 }
 
 function validIPv6(s) {

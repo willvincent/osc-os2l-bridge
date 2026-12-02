@@ -4,6 +4,7 @@
   import { onMount, tick } from "svelte";
   import Settings from "./lib/Settings.svelte";
   import { DEFAULTS, validate } from "./lib/validate.js";
+  import { pruneDismissed } from "./lib/notices.js";
 
   let settings = $state({ ...DEFAULTS });
   let status = $state({ state: "stopped", running: false, discovering: false, target: "", service: "", oscMsgsPerSec: 0, lastOscAgeSecs: null, decks: [], reconnects: 0, lastError: "", warning: "" });
@@ -36,6 +37,7 @@
   async function toggle() {
     busy = true;
     formError = "";
+    dismissed = new Set(); // a new attempt may fail the same way again
     try {
       if (status.running) await invoke("stop_bridge");
       else await invoke("start_bridge", { settings: { ...settings, oscPort: Number(settings.oscPort), decks: Number(settings.decks) } });
@@ -53,7 +55,9 @@
   }
 
   function onkeydown(e) {
-    if (e.key === "Escape" && view === "settings") closeSettings();
+    if (e.key !== "Escape" || view !== "settings") return;
+    document.activeElement?.blur(); // fires the field's change event, so the draft is saved, not dropped
+    closeSettings();
   }
 
   const stateLabel = (s) => (s.state === "searching" && !s.discovering ? (s.target ? `Connecting to ${s.target}` : "Connecting") : { stopped: "Stopped", searching: "Searching for SoundSwitch", connected: "Connected", reconnecting: "Reconnecting" }[s.state] ?? s.state);
@@ -80,14 +84,20 @@
     return kind === "error" ? "The bridge ran into a problem." : "Heads up.";
   }
 
-  const notices = $derived.by(() => {
+  const allNotices = $derived.by(() => {
     const out = [];
     const add = (kind, raw) => raw && out.push({ kind, key: kind + raw, text: friendly(raw, kind), raw });
     add("error", formError || status.lastError);
     add("warn", status.warning);
     if (status.running && status.state === "searching" && status.discovering)
       out.push({ kind: "info", key: "waiting", text: "Waiting for SoundSwitch. Make sure it's running and configured for VirtualDJ.", fixed: true });
-    return out.filter((n) => !dismissed.has(n.key));
+    return out;
+  });
+  const notices = $derived(allNotices.filter((n) => !dismissed.has(n.key)));
+
+  // A notice that clears and later returns must show again.
+  $effect(() => {
+    dismissed = pruneDismissed(dismissed, allNotices.map((n) => n.key));
   });
 
   function dismiss(n) {
