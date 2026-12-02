@@ -374,3 +374,118 @@ fn repeated_loaded_for_the_same_track_looks_up_once() {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     });
 }
+
+/// First call: slow and fails; later calls succeed.
+struct SlowThenOk(AtomicUsize);
+
+impl PathResolver for SlowThenOk {
+    fn resolve(&self, title: &str, _: &str, _: f64) -> Option<String> {
+        if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
+            std::thread::sleep(Duration::from_millis(400));
+            return None;
+        }
+        Some(format!("/p/{title}"))
+    }
+}
+
+#[test]
+fn reannounce_during_a_failing_lookup_is_retried_when_it_ends() {
+    limited(|| {
+        let (mock, mut b) = setup_with(SlowThenOk(AtomicUsize::new(0)), 4);
+        assert!(b.wait_subscribe(WAIT, &AtomicBool::new(false)));
+        b.retries = 1;
+        let (tx, stop, worker) = spawn_run(b);
+        // A's lookup is in flight (and will fail) when djay announces A again: that must not be swallowed
+        load(1, "A", 0.0).into_iter().for_each(|e| tx.send(e).unwrap());
+        std::thread::sleep(Duration::from_millis(100));
+        load(1, "A", 0.1).into_iter().for_each(|e| tx.send(e).unwrap());
+        assert!(mock.wait_for(WAIT, |m| subscribed(m, "deck 1 get_filepath").contains(&on("/p/A"))), "re-announce lost");
+        stop.store(true, Ordering::SeqCst);
+        worker.join().unwrap();
+    });
+}
+
+/// "A" blocks until released.
+struct BlockA(Arc<AtomicBool>);
+
+impl PathResolver for BlockA {
+    fn resolve(&self, title: &str, _: &str, _: f64) -> Option<String> {
+        if title == "A" {
+            while !self.0.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        Some(format!("/p/{title}"))
+    }
+}
+
+#[test]
+fn newer_load_wins_over_a_blocked_older_lookup() {
+    limited(|| {
+        let release = Arc::new(AtomicBool::new(false));
+        let (mock, mut b) = setup_with(BlockA(release.clone()), 4);
+        assert!(b.wait_subscribe(WAIT, &AtomicBool::new(false)));
+        let (tx, stop, worker) = spawn_run(b);
+        load(1, "A", 0.0).into_iter().chain(load(1, "B", 0.1)).for_each(|e| tx.send(e).unwrap());
+        assert!(mock.wait_for(WAIT, |m| subscribed(m, "deck 1 get_filepath").contains(&on("/p/B"))));
+        release.store(true, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(subscribed(&mock.received(), "deck 1 get_filepath"), vec![on(""), on("/p/B")]);
+        stop.store(true, Ordering::SeqCst);
+        worker.join().unwrap();
+    });
+}
+
+/// Panics on "Boom"; answers anything else.
+struct PanicOnBoom;
+
+impl PathResolver for PanicOnBoom {
+    fn resolve(&self, title: &str, _: &str, _: f64) -> Option<String> {
+        assert_ne!(title, "Boom", "resolver exploded");
+        Some(format!("/p/{title}"))
+    }
+}
+
+#[test]
+fn panicking_resolver_is_reported_and_the_deck_recovers() {
+    limited(|| {
+        let (mock, mut b) = setup_with(PanicOnBoom, 4);
+        assert!(b.wait_subscribe(WAIT, &AtomicBool::new(false)));
+        let status = b.status();
+        let (tx, stop, worker) = spawn_run(b);
+        load(1, "Boom", 0.0).into_iter().for_each(|e| tx.send(e).unwrap());
+        assert!(wait_until(|| status.lock().unwrap().warning.contains("panicked")), "panic not surfaced");
+        assert_eq!(subscribed(&mock.received(), "deck 1 get_filepath"), vec![on("")], "path stays cleared");
+        // the loops still run: another track on the deck resolves
+        load(1, "Fine", 1.0).into_iter().for_each(|e| tx.send(e).unwrap());
+        assert!(mock.wait_for(WAIT, |m| subscribed(m, "deck 1 get_filepath").contains(&on("/p/Fine"))));
+        stop.store(true, Ordering::SeqCst);
+        worker.join().unwrap();
+    });
+}
+
+struct PanicOnce(AtomicUsize);
+
+impl PathResolver for PanicOnce {
+    fn resolve(&self, title: &str, _: &str, _: f64) -> Option<String> {
+        assert!(self.0.fetch_add(1, Ordering::SeqCst) > 0, "first call explodes");
+        Some(format!("/p/{title}"))
+    }
+}
+
+#[test]
+fn reannounce_after_a_panic_retries_the_same_track() {
+    limited(|| {
+        let (mock, mut b) = setup_with(PanicOnce(AtomicUsize::new(0)), 4);
+        assert!(b.wait_subscribe(WAIT, &AtomicBool::new(false)));
+        let status = b.status();
+        let (tx, stop, worker) = spawn_run(b);
+        load(1, "T", 0.0).into_iter().for_each(|e| tx.send(e).unwrap());
+        assert!(wait_until(|| status.lock().unwrap().warning.contains("panicked")));
+        std::thread::sleep(Duration::from_millis(100));
+        load(1, "T", 1.0).into_iter().for_each(|e| tx.send(e).unwrap());
+        assert!(mock.wait_for(WAIT, |m| subscribed(m, "deck 1 get_filepath").contains(&on("/p/T"))), "in-flight marker stuck");
+        stop.store(true, Ordering::SeqCst);
+        worker.join().unwrap();
+    });
+}

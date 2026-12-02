@@ -73,6 +73,10 @@ pub struct Bridge {
     generation: Arc<[AtomicU64; 4]>,
     /// The song each deck's current lookup was started for; a repeated `loaded` = 1.0 for it is ignored.
     loaded: [Option<Song>; 4],
+    /// A lookup for the deck's current load is running on a helper thread.
+    in_flight: [bool; 4],
+    /// The same track was announced again while its lookup ran: retry if that lookup fails.
+    reannounced: [bool; 4],
     decks: usize,
     /// Incremented by the OSC reader when its bounded queue is full.
     pub osc_drops: Arc<AtomicU64>,
@@ -97,6 +101,8 @@ impl Bridge {
             songs: Default::default(),
             generation: Default::default(),
             loaded: Default::default(),
+            in_flight: Default::default(),
+            reannounced: Default::default(),
             decks: decks.clamp(1, 4),
             osc_drops: Default::default(),
             paths_tx,
@@ -167,12 +173,17 @@ impl Bridge {
         if deck > self.decks || self.generation[deck - 1].load(Ordering::SeqCst) != gen {
             return; // superseded
         }
+        self.in_flight[deck - 1] = false;
+        let retry = std::mem::take(&mut self.reannounced[deck - 1]) && path.is_none();
         match path {
             Some(p) => {
                 let outs = self.translator.set_filepath(deck, &p);
                 self.emit(outs);
             }
             None => self.loaded[deck - 1] = None, // failed: a re-announced `loaded` may retry
+        }
+        if retry {
+            self.on_loaded(deck, true); // re-announced during the failed lookup
         }
     }
 
@@ -205,30 +216,29 @@ impl Bridge {
     fn on_loaded(&mut self, deck: usize, loaded: bool) {
         let song = self.songs[deck - 1].clone();
         if loaded && self.loaded[deck - 1].as_ref() == Some(&song) {
-            return; // same track announced again: the lookup already ran
+            self.reannounced[deck - 1] = self.in_flight[deck - 1]; // lookup still running: remember it
+            return;
         }
         let gens = self.generation.clone();
         let gen = gens[deck - 1].fetch_add(1, Ordering::SeqCst) + 1;
         self.loaded[deck - 1] = loaded.then(|| song.clone());
+        self.reannounced[deck - 1] = false;
+        self.in_flight[deck - 1] = false;
         if !loaded {
             return; // the translator clears the path on eject
         }
         // a new load without an eject must not keep telling SoundSwitch the old track's path
         let outs = self.translator.set_filepath(deck, "");
         self.emit(outs);
-        // a new load without an eject must not keep telling SoundSwitch the old track's path
         if self.inline_resolve {
-            let path = lookup(&*self.resolver, deck, &song, self.retries, self.retry_delay, &self.status, &gens, gen);
+            let path = guarded_lookup(&*self.resolver, deck, &song, self.retries, self.retry_delay, &self.status, &gens, gen);
             self.on_path(deck, gen, path);
         } else {
+            self.in_flight[deck - 1] = true;
             let (resolver, status, tx) = (self.resolver.clone(), self.status.clone(), self.paths_tx.clone());
             let (tries, delay) = (self.retries, self.retry_delay);
             std::thread::spawn(move || {
-                let run = || lookup(&*resolver, deck, &song, tries, delay, &status, &gens, gen);
-                let path = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or_else(|_| {
-                    warn(&status, format!("deck {deck}: the path lookup panicked"));
-                    None
-                });
+                let path = guarded_lookup(&*resolver, deck, &song, tries, delay, &status, &gens, gen);
                 let _ = tx.send((deck, gen, path));
             });
         }
@@ -257,6 +267,16 @@ impl Bridge {
             }
         }
     }
+}
+
+/// A panicking resolver counts as a failed lookup, so the caller always reports back (the in-flight marker clears).
+#[allow(clippy::too_many_arguments)]
+fn guarded_lookup(r: &dyn PathResolver, deck: usize, s: &Song, tries: u32, delay: Duration, status: &Shared, gens: &[AtomicU64; 4], gen: u64) -> Option<String> {
+    let run = || lookup(r, deck, s, tries, delay, status, gens, gen);
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or_else(|_| {
+        warn(status, format!("deck {deck}: the path lookup panicked"));
+        None
+    })
 }
 
 #[allow(clippy::too_many_arguments)]

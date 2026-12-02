@@ -425,8 +425,8 @@ impl Translator {
                 ("playback/bpm", Some(v)) => d.bpm = v.max(0.0),
                 ("song/bpm", Some(v)) => d.song_bpm = v.max(0.0),
                 ("song/loaded", Some(v)) => {
-                    // Path lifetime: survives a load (1.0) so a `set_filepath` made between eject and load
-                    // is kept, whichever order the bridge and djay's messages arrive in; cleared on eject (0.0).
+                    // Path lifetime: kept across a load (1.0) so a `set_filepath` that lands before this message
+                    // is not lost; cleared on eject (0.0). (The bridge itself clears it on each new load.)
                     let (line, playing, path) = (d.line, d.playing, std::mem::take(&mut d.path));
                     *d = Deck::new(line);
                     if v > 0.5 {
