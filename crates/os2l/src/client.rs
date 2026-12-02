@@ -16,6 +16,8 @@ use std::time::Duration;
 
 const QUEUE_CAP: usize = 1024;
 const POLL: Duration = Duration::from_millis(50);
+const DIAL_SLICE: Duration = Duration::from_millis(250);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -74,7 +76,8 @@ impl Client {
         self.status.lock().unwrap().clone()
     }
 
-    /// Stops all threads (takes up to ~POLL). Also run on drop.
+    /// Stops all threads. Takes up to ~1 s (write timeout) if a write is stuck on a peer that stopped reading,
+    /// otherwise ~250 ms. A write timeout is treated as a dead connection. Also run on drop.
     pub fn shutdown(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(t) = self.thread.take() {
@@ -93,9 +96,10 @@ fn run(addr: String, cfg: Config, out_rx: Receiver<Message>, in_tx: mpsc::Sender
     let mut backoff = cfg.backoff_min;
     let mut ever = false;
     while !stop.load(Ordering::SeqCst) {
-        match dial(&addr, cfg.connect_timeout) {
+        match dial(&addr, cfg.connect_timeout, &stop) {
             Ok(stream) => {
                 backoff = cfg.backoff_min;
+                status.lock().unwrap().last_error = None;
                 while out_rx.try_recv().is_ok() {} // drop stale state
                 {
                     let mut s = status.lock().unwrap();
@@ -125,11 +129,22 @@ fn run(addr: String, cfg: Config, out_rx: Receiver<Message>, in_tx: mpsc::Sender
     }
 }
 
-fn dial(addr: &str, timeout: Duration) -> Result<TcpStream, String> {
+/// Dials in short slices so `stop` is noticed within ~DIAL_SLICE (DNS resolution of a hostname can still block).
+fn dial(addr: &str, timeout: Duration, stop: &AtomicBool) -> Result<TcpStream, String> {
     let sa = addr.to_socket_addrs().map_err(|e| e.to_string())?.next().ok_or("no address")?;
-    let s = TcpStream::connect_timeout(&sa, timeout).map_err(|e| e.to_string())?;
-    let _ = s.set_nodelay(true);
-    Ok(s)
+    let start = std::time::Instant::now();
+    loop {
+        match TcpStream::connect_timeout(&sa, DIAL_SLICE.min(timeout)) {
+            Ok(s) => {
+                let _ = s.set_nodelay(true);
+                // a peer that stops reading must not wedge write_all (and so shutdown) forever
+                let _ = s.set_write_timeout(Some(WRITE_TIMEOUT));
+                return Ok(s);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::TimedOut && start.elapsed() < timeout && !stop.load(Ordering::SeqCst) => {}
+            Err(e) => return Err(e.to_string()),
+        }
+    }
 }
 
 /// Runs until the connection dies or stop is set; returns the error, if any.

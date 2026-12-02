@@ -12,6 +12,9 @@ use std::time::{Duration, Instant};
 struct Shared {
     received: Mutex<Vec<Message>>,
     connections: AtomicUsize,
+    decode_errors: AtomicUsize,
+    /// Raw bytes queued for the current connection by `send_raw`.
+    outbox: Mutex<Vec<Vec<u8>>>,
     accepting: AtomicBool,
     stop: AtomicBool,
     /// Bumped by `drop_connection`; connection threads exit when it changes.
@@ -56,6 +59,16 @@ impl MockSoundSwitch {
     /// Total connections accepted.
     pub fn connection_count(&self) -> usize {
         self.shared.connections.load(Ordering::SeqCst)
+    }
+
+    /// Objects received that failed to decode.
+    pub fn decode_errors(&self) -> usize {
+        self.shared.decode_errors.load(Ordering::SeqCst)
+    }
+
+    /// Writes raw bytes to the current connection (to test malformed input).
+    pub fn send_raw(&self, bytes: &[u8]) {
+        self.shared.outbox.lock().unwrap().push(bytes.to_vec());
     }
 
     /// Polls until `pred` holds over the received messages, or `timeout`.
@@ -108,8 +121,10 @@ fn accept_loop(addr: SocketAddr, mut listener: Option<TcpListener>, sh: Arc<Shar
             l.set_nonblocking(true).unwrap();
             if let Ok((s, _)) = l.accept() {
                 sh.connections.fetch_add(1, Ordering::SeqCst);
+                let epoch = sh.epoch.load(Ordering::SeqCst); // read here so a drop right after accept is not missed
+                sh.outbox.lock().unwrap().clear();
                 let sh2 = sh.clone();
-                conns.push(thread::spawn(move || serve(s, sh2)));
+                conns.push(thread::spawn(move || serve(s, sh2, epoch)));
             }
         }
         thread::sleep(Duration::from_millis(10));
@@ -119,18 +134,30 @@ fn accept_loop(addr: SocketAddr, mut listener: Option<TcpListener>, sh: Arc<Shar
     }
 }
 
-fn serve(mut s: TcpStream, sh: Arc<Shared>) {
+fn serve(mut s: TcpStream, sh: Arc<Shared>, epoch: u64) {
     let _ = s.set_nonblocking(false);
     let _ = s.set_read_timeout(Some(Duration::from_millis(20)));
-    let epoch = sh.epoch.load(Ordering::SeqCst);
     if s.write_all(&codec::encode(&real_subscribe())).is_err() {
         return;
     }
     let (mut dec, mut buf) = (Decoder::new(), [0u8; 4096]);
     while !sh.stop.load(Ordering::SeqCst) && sh.epoch.load(Ordering::SeqCst) == epoch {
+        let pending: Vec<Vec<u8>> = sh.outbox.lock().unwrap().drain(..).collect();
+        for b in pending {
+            let _ = s.write_all(&b);
+        }
         match s.read(&mut buf) {
             Ok(0) => return,
-            Ok(n) => sh.received.lock().unwrap().extend(dec.push(&buf[..n]).into_iter().flatten()),
+            Ok(n) => {
+                for r in dec.push(&buf[..n]) {
+                    match r {
+                        Ok(m) => sh.received.lock().unwrap().push(m),
+                        Err(_) => {
+                            sh.decode_errors.fetch_add(1, Ordering::SeqCst);
+                        }
+                    }
+                }
+            }
             Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
             Err(_) => return,
         }

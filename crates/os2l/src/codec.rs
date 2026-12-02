@@ -97,7 +97,7 @@ mod tests {
         let msgs = fixture();
         assert_eq!(msgs.len(), 166);
         for m in &msgs {
-            assert_eq!(&ok(Decoder::new().push(&encode(m))), &[m.clone()]);
+            assert_eq!(&ok(Decoder::new().push(&encode(m))), std::slice::from_ref(m));
         }
     }
 
@@ -120,5 +120,16 @@ mod tests {
         assert_eq!(got.len(), 4);
         assert!(got[..3].iter().all(|r| r.is_err()));
         assert_eq!(got[3], Ok(good)); // braces inside strings did not confuse framing
+    }
+
+    #[test]
+    fn oversized_object_reported_then_resyncs() {
+        let mut d = Decoder::new();
+        let mut got = d.push(b"{\"x\":\"");
+        got.extend(d.push(&vec![b'a'; MAX_OBJECT]));
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].as_ref().unwrap_err().reason, "object too long");
+        let m = Message::Beat { change: true, pos: 1, bpm: 120.0, strength: 0.0 };
+        assert_eq!(ok(d.push(&encode(&m))), vec![m]);
     }
 }
