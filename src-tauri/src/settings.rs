@@ -49,7 +49,7 @@ impl Settings {
             return Err("Decks must be 2 or 4".into());
         }
         if self.target == Target::Manual && !valid_addr(self.manual_addr.trim()) {
-            return Err("Manual target must look like HOST:PORT".into());
+            return Err("Manual target must look like HOST:PORT (IPv6 in brackets; a zone must be the numeric interface index, e.g. [fe80::1%4]:5000)".into());
         }
         Ok(())
     }
@@ -75,8 +75,14 @@ impl Settings {
                 .map_err(|e| format!("cannot create settings folder: {e}"))?;
         }
         let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        // unique name, so two concurrent saves never write the same temp file
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let mut tmp = path.as_os_str().to_owned();
-        tmp.push(".tmp");
+        tmp.push(format!(
+            ".{}.{}.tmp",
+            std::process::id(),
+            SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
         std::fs::write(&tmp, json)
             .and_then(|_| std::fs::rename(&tmp, path))
             .map_err(|e| format!("cannot save settings: {e}"))
@@ -88,10 +94,12 @@ fn valid_addr(a: &str) -> bool {
     a.rsplit_once(':').is_some_and(|(h, p)| {
         let host_ok = match h.strip_prefix('[') {
             Some(v6) => v6.strip_suffix(']').is_some_and(|ip| {
+                // std can only dial a numeric scope id, not an interface name
                 ip.split_once('%')
-                    .map_or(ip, |(a, zone)| if zone.is_empty() { "" } else { a })
-                    .parse::<std::net::Ipv6Addr>()
-                    .is_ok()
+                    .map_or(Some(ip), |(a, zone)| {
+                        (!zone.is_empty() && zone.bytes().all(|b| b.is_ascii_digit())).then_some(a)
+                    })
+                    .is_some_and(|a| a.parse::<std::net::Ipv6Addr>().is_ok())
             }),
             None => !h.is_empty() && !h.contains(':'),
         };
@@ -166,7 +174,11 @@ mod tests {
         assert!(manual("10.0.0.2:5000").validate().is_ok());
         assert!(manual(" [fd00::1]:5000 ").validate().is_ok());
         assert!(manual("[::1]:8000").validate().is_ok());
-        assert!(manual("[fe80::1%en0]:5000").validate().is_ok());
+        assert!(manual("[fe80::1%4]:5000").validate().is_ok());
+        assert!(manual("[fe80::1%en0]:5000")
+            .validate()
+            .unwrap_err()
+            .contains("numeric"));
         assert!(manual("[fe80::1%]:5000").validate().is_err());
         // an unused bad manual address does not block auto mode
         assert!(Settings {
@@ -198,7 +210,17 @@ mod tests {
             std::fs::read_to_string(p.with_file_name("settings.json.bad")).unwrap(),
             "{ not json"
         );
-        assert!(!p.with_file_name("settings.json.tmp").exists());
+        let leftovers = std::fs::read_dir(p.parent().unwrap())
+            .unwrap()
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .ends_with(".tmp")
+            })
+            .count();
+        assert_eq!(leftovers, 0);
         std::fs::write(&p, r#"{"oscPort": 9100}"#).unwrap(); // partial file: other fields default
         assert_eq!(
             Settings::load(&p),

@@ -185,6 +185,9 @@ pub struct Engine {
     db_warning: String,
     /// Manual mode: the fixed address, shown before the client has dialed it.
     manual_addr: String,
+    /// Tests: makes the join slow so lock behavior around it is observable.
+    #[cfg(test)]
+    pub(crate) stop_delay: Duration,
 }
 
 impl Engine {
@@ -272,6 +275,8 @@ impl Engine {
             disc,
             decks,
             db_warning,
+            #[cfg(test)]
+            stop_delay: Duration::ZERO,
             manual_addr: if s.target == Target::Manual {
                 s.manual_addr.trim().into()
             } else {
@@ -347,6 +352,8 @@ impl Engine {
     /// Stops all threads and drops the OS2L client and discovery. Returns the last error text, if a thread panicked.
     pub fn stop(self) -> Option<String> {
         self.stop.store(true, Ordering::SeqCst);
+        #[cfg(test)]
+        std::thread::sleep(self.stop_delay);
         let r = join_threads(self.worker, self.reader).err();
         let t = self
             .tap_thread

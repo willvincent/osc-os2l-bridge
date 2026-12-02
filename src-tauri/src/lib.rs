@@ -58,19 +58,7 @@ impl App {
         // Reap a dead engine unless a start/stop is in progress. The join runs under `lifecycle` only, never the
         // engine mutex, so concurrent snapshots keep answering (a stopping engine already reads as stopped).
         if let Some(_l) = try_guard(&self.lifecycle) {
-            let dead = {
-                let mut eng = guard(&self.engine);
-                if eng.as_ref().is_some_and(Engine::failed) {
-                    eng.take()
-                } else {
-                    None
-                }
-            };
-            if let Some(e) = dead {
-                *guard(&self.error) = e
-                    .stop()
-                    .unwrap_or_else(|| "the bridge stopped unexpectedly".into());
-            }
+            self.reap();
         }
         let mut snap = match guard(&self.engine).as_ref() {
             Some(e) => e.snapshot(),
@@ -87,9 +75,35 @@ impl App {
         snap
     }
 
+    /// Takes a failed engine out (engine mutex only briefly) and joins it. The caller holds `lifecycle`.
+    fn reap(&self) {
+        let dead = {
+            let mut eng = guard(&self.engine);
+            if eng.as_ref().is_some_and(Engine::failed) {
+                eng.take()
+            } else {
+                None
+            }
+        };
+        if let Some(e) = dead {
+            *guard(&self.error) = e
+                .stop()
+                .unwrap_or_else(|| "the bridge stopped unexpectedly".into());
+        }
+    }
+
+    fn save_settings(&self, s: Settings) -> Result<(), String> {
+        s.validate()?;
+        s.save(&self.settings_path)?;
+        *guard(&self.settings) = s;
+        guard(&self.warning).clear();
+        Ok(())
+    }
+
     /// Starts and then saves `s`. Already running is refused first, before anything is validated or saved.
     fn start(&self, s: &Settings) -> Result<(), String> {
         let _l = guard(&self.lifecycle);
+        self.reap(); // Start works right after a crash
         if guard(&self.engine).is_some() {
             return Err(ALREADY_RUNNING.into());
         }
@@ -129,10 +143,7 @@ fn get_settings(state: State<App>) -> Settings {
 
 #[tauri::command]
 fn save_settings(state: State<App>, settings: Settings) -> Result<(), String> {
-    settings.validate()?;
-    settings.save(&state.settings_path)?;
-    *guard(&state.settings) = settings;
-    Ok(())
+    state.save_settings(settings)
 }
 
 #[tauri::command(async)]
@@ -306,16 +317,59 @@ mod tests {
     fn start_waits_for_a_concurrent_stop() {
         let app = std::sync::Arc::new(App::init(cfg("serial")));
         let s = manual(free_port());
-        for _ in 0..3 {
-            app.start(&s).unwrap();
-            let a = app.clone();
-            let h = std::thread::spawn(move || a.stop());
-            std::thread::sleep(Duration::from_millis(3));
-            let r = app.start(&s); // must wait for the join, never fail with "address in use"
-            assert!(r.is_ok() || r == Err(ALREADY_RUNNING.into()), "{r:?}");
-            app.stop();
-            h.join().unwrap();
+        app.start(&s).unwrap();
+        guard(&app.engine).as_mut().unwrap().stop_delay = Duration::from_millis(600);
+        let a = app.clone();
+        let h = std::thread::spawn(move || a.stop());
+        std::thread::sleep(Duration::from_millis(100)); // stop now holds `lifecycle`, mid-join, port still bound
+        let t = std::time::Instant::now();
+        app.start(&s).unwrap(); // Ok (not "already running", not "address in use") ...
+        assert!(
+            t.elapsed() >= Duration::from_millis(300),
+            "... and only after the stop finished: {:?}",
+            t.elapsed()
+        );
+        assert!(app.snapshot().running);
+        h.join().unwrap();
+        app.stop();
+    }
+
+    #[test]
+    fn start_works_right_after_a_crash() {
+        let app = App::init(cfg("crash"));
+        let s = manual(free_port());
+        app.start(&s).unwrap();
+        guard(&app.engine)
+            .as_ref()
+            .unwrap()
+            .stop
+            .store(true, std::sync::atomic::Ordering::SeqCst); // threads exit
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        while !guard(&app.engine).as_ref().unwrap().failed() && std::time::Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(20));
         }
+        app.start(&s).unwrap(); // no snapshot in between: start reaps the dead engine itself
+        assert!(app.snapshot().running);
+        app.stop();
+    }
+
+    #[test]
+    fn saving_settings_clears_the_save_warning() {
+        let app = App::init(cfg("warnclear"));
+        *guard(&app.warning) = "cannot save settings: x".into();
+        assert!(app.snapshot().warning.contains("cannot save"));
+        assert!(app
+            .save_settings(Settings {
+                decks: 3,
+                ..Default::default()
+            })
+            .is_err());
+        assert!(
+            app.snapshot().warning.contains("cannot save"),
+            "a rejected save changes nothing"
+        );
+        app.save_settings(Settings::default()).unwrap();
+        assert!(app.snapshot().warning.is_empty());
     }
 
     #[test]
