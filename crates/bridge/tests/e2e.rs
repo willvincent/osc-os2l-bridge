@@ -241,6 +241,96 @@ fn superseded_lookup_is_dropped() {
     });
 }
 
+/// "A" takes 300 ms and finds nothing; every other title resolves at once.
+struct SlowNone;
+
+impl PathResolver for SlowNone {
+    fn resolve(&self, title: &str, _: &str, _: f64) -> Option<String> {
+        if title == "A" {
+            std::thread::sleep(Duration::from_millis(300));
+            return None;
+        }
+        Some(format!("/p/{title}"))
+    }
+}
+
+#[test]
+fn superseded_failed_lookup_is_silent_and_newer_state_stands() {
+    limited(|| {
+        let (mock, mut b) = setup_with(SlowNone, 4);
+        assert!(b.wait_subscribe(WAIT, &AtomicBool::new(false)));
+        b.retries = 1;
+        let status = b.status();
+        let (tx, stop, worker) = spawn_run(b);
+        // A (slow, None) is superseded by B: no warning for A, B's path stands
+        load(1, "A", 0.0).into_iter().chain(load(1, "B", 0.1)).for_each(|e| tx.send(e).unwrap());
+        assert!(mock.wait_for(WAIT, |m| subscribed(m, "deck 1 get_filepath").contains(&on("/p/B"))));
+        std::thread::sleep(Duration::from_millis(500)); // A's lookup ends now
+        assert_eq!(status.lock().unwrap().warning, "", "superseded failure must not warn");
+        assert_eq!(subscribed(&mock.received(), "deck 1 get_filepath").last(), Some(&on("/p/B")));
+        // A again, ejected mid-lookup: still silent, and the deck stays empty
+        load(1, "A", 1.0).into_iter().chain([eject(1, 1.05)]).for_each(|e| tx.send(e).unwrap());
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(status.lock().unwrap().warning, "");
+        assert_eq!(subscribed(&mock.received(), "deck 1 get_filepath").last(), Some(&on("")));
+        stop.store(true, Ordering::SeqCst);
+        worker.join().unwrap();
+    });
+}
+
+#[test]
+fn new_load_without_eject_clears_the_old_path() {
+    limited(|| {
+        let (mock, mut b) = setup(Fake(Some(("Test Track", "Test Artist", "/tmp/x.mp3"))));
+        assert!(b.wait_subscribe(WAIT, &AtomicBool::new(false)));
+        b.inline_resolve = true;
+        let (tx, rx) = mpsc::channel();
+        // the second track is not in the library: the first one's path must not linger
+        load(1, "Test Track", 0.0).into_iter().chain(load(1, "Unknown", 1.0)).for_each(|e| tx.send(e).unwrap());
+        drop(tx);
+        b.run(&rx, &AtomicBool::new(false));
+        assert!(mock.wait_for(WAIT, |m| subscribed(m, "deck 1 get_filepath") == vec![on(""), on("/tmp/x.mp3"), on("")]));
+        assert!(b.status().lock().unwrap().warning.contains("Unknown"));
+    });
+}
+
+/// Fails the first `fail` calls, then answers.
+struct Flaky(AtomicUsize, usize);
+
+impl PathResolver for Flaky {
+    fn resolve(&self, _: &str, _: &str, _: f64) -> Option<String> {
+        (self.0.fetch_add(1, Ordering::SeqCst) >= self.1).then(|| "/p/T".into())
+    }
+}
+
+#[test]
+fn failed_lookup_is_retried_on_reannounce_but_not_while_in_flight() {
+    limited(|| {
+        let (mock, mut b) = setup_with(Flaky(AtomicUsize::new(0), 2), 4); // retries = 2: the first load fails
+        assert!(b.wait_subscribe(WAIT, &AtomicBool::new(false)));
+        let status = b.status();
+        let (tx, stop, worker) = spawn_run(b);
+        load(1, "T", 0.0).into_iter().for_each(|e| tx.send(e).unwrap());
+        assert!(wait_until(|| !status.lock().unwrap().warning.is_empty()), "first lookup should fail");
+        std::thread::sleep(Duration::from_millis(100)); // the bridge thread takes the failure
+        load(1, "T", 1.0).into_iter().for_each(|e| tx.send(e).unwrap()); // djay re-announces, no eject
+        assert!(mock.wait_for(WAIT, |m| subscribed(m, "deck 1 get_filepath").contains(&on("/p/T"))), "no retry");
+        stop.store(true, Ordering::SeqCst);
+        worker.join().unwrap();
+    });
+}
+
+fn wait_until(f: impl Fn() -> bool) -> bool {
+    let end = Instant::now() + WAIT;
+    while Instant::now() < end {
+        if f() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    false
+}
+
 #[test]
 fn decks_above_the_limit_are_ignored() {
     limited(|| {

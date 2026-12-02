@@ -82,6 +82,31 @@ mod tests {
     }
 
     #[test]
+    fn full_queue_drops_and_counts() {
+        let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let dest = sock.local_addr().unwrap();
+        let (tx, rx) = std::sync::mpsc::sync_channel(2); // nobody reads: the bound is 2
+        let drops = Arc::new(AtomicU64::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let h = spawn_reader(sock, tx, drops.clone(), Instant::now(), stop.clone());
+        let pkt = encoder::encode(&msg("/a", vec![OscType::Float(1.0)])).unwrap();
+        let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let end = Instant::now() + Duration::from_secs(5);
+        let mut sent = 0;
+        while drops.load(Ordering::Relaxed) < 5 && Instant::now() < end {
+            sender.send_to(&pkt, dest).unwrap();
+            sent += 1;
+            thread::sleep(Duration::from_millis(5));
+        }
+        stop.store(true, Ordering::SeqCst);
+        h.join().unwrap();
+        let queued = rx.try_iter().count();
+        assert_eq!(queued, 2, "queue stays bounded");
+        assert!(drops.load(Ordering::Relaxed) >= 5);
+        assert!(queued as u64 + drops.load(Ordering::Relaxed) <= sent);
+    }
+
+    #[test]
     fn garbage_does_not_panic() {
         for g in [&b""[..], b"\xff\xff", b"/a\0\0,f\0\0\x00", b"#bundle\0\0\0\0\0\0\0\0\0\0\0\0\x7f"] {
             let _ = decode(g);

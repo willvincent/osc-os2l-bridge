@@ -1,5 +1,7 @@
 //! osc-os2l-bridge-cli: djay Pro 6 OSC -> SoundSwitch OS2L, headless.
 
+use bridge::bridge::{join_threads, lock};
+use bridge::discovery::Pick;
 use bridge::{osc, replay, Bridge, DjayLibrary, Discovery, Status};
 use std::net::UdpSocket;
 use std::process::exit;
@@ -84,7 +86,7 @@ fn status_line(s: &Status, disc: Option<&Discovery>) -> String {
     format!(
         "osc: {osc} ({} dropped) | os2l: {} | bpm {:.1} | section: {} | sent: {} beats, {} changes | last warning: {}",
         s.osc_dropped,
-        os2l_text(s, disc),
+        os2l_text(s, disc.is_some(), || disc.and_then(|d| d.pick())),
         s.bpm,
         if s.section.is_empty() { "-" } else { &s.section },
         s.beats_sent,
@@ -93,12 +95,12 @@ fn status_line(s: &Status, disc: Option<&Discovery>) -> String {
     )
 }
 
-fn os2l_text(s: &Status, disc: Option<&Discovery>) -> String {
-    let searching = disc.is_some() && (s.os2l_addr.is_empty() || s.os2l_error == "no OS2L service found");
+fn os2l_text(s: &Status, discovering: bool, pick: impl FnOnce() -> Option<Pick>) -> String {
+    let searching = discovering && (s.os2l_addr.is_empty() || s.os2l_error == os2l::NO_SERVICE);
     if searching {
         return "searching for SoundSwitch on the network...".into();
     }
-    let target = match disc.and_then(|d| d.pick()) {
+    let target = match pick() {
         Some(p) if p.addr == s.os2l_addr => p.describe(),
         _ => s.os2l_addr.clone(),
     };
@@ -143,7 +145,7 @@ fn main() {
             exit(1);
         });
         b.inline_resolve = !a.realtime;
-        if !b.wait_subscribe(Duration::from_secs(10), &STOP) {
+        if !b.wait_subscribe(Duration::from_secs(10), &STOP) && !STOP.load(Ordering::SeqCst) {
             eprintln!("warning: no subscribe from SoundSwitch within 10 s, replaying anyway");
         }
         let realtime = a.realtime;
@@ -151,7 +153,7 @@ fn main() {
         std::thread::spawn(move || replay::feed(events, &tx, realtime));
         b.run(&rx, &STOP);
         std::thread::sleep(Duration::from_millis(300)); // shortcut: let the client queue drain; it has no flush
-        let snapshot = status.lock().unwrap().clone();
+        let snapshot = lock(&status).clone();
         eprintln!("{}", status_line(&snapshot, disc.as_deref()));
         return;
     }
@@ -170,15 +172,42 @@ fn main() {
 
         if last.elapsed() >= Duration::from_secs(1) {
             last = Instant::now();
-            let snapshot = status.lock().unwrap().clone();
+            let snapshot = lock(&status).clone();
             eprintln!("{}", status_line(&snapshot, disc.as_deref()));
         }
     }
     stop.store(true, Ordering::SeqCst);
-    let crashed = worker.join().is_err();
-    let _ = reader.join();
-    if crashed {
-        eprintln!("error: the bridge thread panicked");
+    if let Err(e) = join_threads(worker, reader) {
+        eprintln!("error: {e}");
         exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn st(addr: &str, err: &str, connected: bool) -> Status {
+        Status { os2l_addr: addr.into(), os2l_error: err.into(), os2l_connected: connected, ..Default::default() }
+    }
+
+    #[test]
+    fn os2l_text_shows_the_error() {
+        let s = st("10.0.0.2:5000", "connection refused", false);
+        assert_eq!(os2l_text(&s, false, || None), "disconnected @ 10.0.0.2:5000 (connection refused)");
+        assert_eq!(os2l_text(&st("10.0.0.2:5000", "", true), false, || None), "connected @ 10.0.0.2:5000");
+        assert_eq!(os2l_text(&st("", "", false), false, || None), "disconnected");
+        assert!(status_line(&s, None).contains("os2l: disconnected @ 10.0.0.2:5000 (connection refused)"));
+    }
+
+    #[test]
+    fn os2l_text_searching() {
+        let searching = "searching for SoundSwitch on the network...";
+        assert_eq!(os2l_text(&st("", "", false), true, || None), searching, "nothing dialed yet");
+        assert_eq!(os2l_text(&st("1.2.3.4:5", os2l::NO_SERVICE, false), true, || None), searching, "service vanished");
+        // without discovery the same state is a plain failure
+        assert_eq!(os2l_text(&st("", "", false), false, || None), "disconnected");
+        let pick = || Some(Pick { name: "SoundSwitch @ Mac".into(), host: "h.local.".into(), addr: "1.2.3.4:5".into() });
+        assert_eq!(os2l_text(&st("1.2.3.4:5", "", true), true, pick), "connected @ SoundSwitch @ Mac (h.local.) 1.2.3.4:5");
     }
 }

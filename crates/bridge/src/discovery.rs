@@ -91,7 +91,10 @@ impl Instances {
 }
 
 fn best_addr(addrs: &[IpAddr]) -> Option<IpAddr> {
-    let mut v: Vec<&IpAddr> = addrs.iter().filter(|a| !matches!(a, IpAddr::V6(v6) if (v6.segments()[0] & 0xffc0) == 0xfe80)).collect();
+    let mut v: Vec<&IpAddr> = addrs.iter().filter(|a| match a {
+        IpAddr::V6(v6) => (v6.segments()[0] & 0xffc0) != 0xfe80,
+        IpAddr::V4(v4) => !v4.is_link_local(), // 169.254/16: self-assigned, usually the wrong NIC
+    }).collect();
     v.sort_by_key(|a| (a.is_ipv6(), **a)); // IPv4 first, deterministic
     v.first().map(|a| **a)
 }
@@ -176,6 +179,10 @@ mod tests {
         assert_eq!(i.pick(None).unwrap().addr, "[fd00::1]:5000");
         i.upsert("a", inst("SoundSwitch @ Mac", 5000, &["fe80::1"]));
         assert_eq!(i.pick(None), None); // link-local only: unusable
+        i.upsert("a", inst("SoundSwitch @ Mac", 5000, &["169.254.3.4", "fd00::1"]));
+        assert_eq!(i.pick(None).unwrap().addr, "[fd00::1]:5000"); // IPv4 link-local is skipped like fe80::
+        i.upsert("a", inst("SoundSwitch @ Mac", 5000, &["169.254.3.4"]));
+        assert_eq!(i.pick(None), None);
     }
 
     #[test]

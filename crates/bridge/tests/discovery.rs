@@ -1,7 +1,7 @@
 //! Discovery end to end: a fake `_os2l._tcp` service (registered with mdns-sd's own daemon) pointing at
 //! `MockSoundSwitch`; the bridge must find it and follow it to a new port after a "restart".
 //! The instance name is unique and the bridge filters on it, so a real SoundSwitch on the network is never touched.
-//! If mDNS multicast does not work here the test prints SKIPPED with the reason (it does not pass silently or hang).
+//! If mDNS multicast does not work here the test fails loudly; OS2L_SKIP_MDNS_TESTS=1 opts out (prints the reason).
 
 use bridge::{Bridge, DjayLibrary, Discovery};
 use mdns_sd::{ServiceDaemon, ServiceInfo};
@@ -43,8 +43,12 @@ fn bridge_discovers_and_follows_restart() {
             std::thread::sleep(Duration::from_millis(50));
         }
         if disc.current().is_none() {
-            eprintln!("SKIPPED bridge_discovers_and_follows_restart: mDNS multicast on this host did not deliver our own registration within 8 s");
-            return;
+            let why = "mDNS multicast on this host did not deliver our own registration within 8 s";
+            if std::env::var("OS2L_SKIP_MDNS_TESTS").is_ok_and(|v| v == "1") {
+                eprintln!("SKIPPED bridge_discovers_and_follows_restart (OS2L_SKIP_MDNS_TESTS=1): {why}");
+                return;
+            }
+            panic!("{why}; set OS2L_SKIP_MDNS_TESTS=1 to skip this test on hosts without multicast");
         }
         assert_eq!(disc.current().unwrap(), mock1.addr().to_string());
 

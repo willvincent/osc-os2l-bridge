@@ -329,6 +329,7 @@ fn hostile_input_is_bounded() {
         let mut feed = |tr: &mut Translator, t: f64, a: &str, args: &[Arg]| {
             let o = tr.handle(t, a, args);
             assert!(o.len() < 20, "{} -> {} outputs", a, o.len());
+            assert!(beat_count(&o) <= 4, "{} -> {} beats from one message", a, beat_count(&o));
             total += o.len();
         };
         // wrong types / counts / unknown and malformed addresses / decks out of range
@@ -352,12 +353,32 @@ fn hostile_input_is_bounded() {
             feed(&mut tr, t, "/djay/turntable1/playback/bar", &f(*bar));
             feed(&mut tr, t, "/djay/turntable1/playback/barPhase", &f(*bp));
         }
+        // crafted jumps right after a steady stream: each call stays within the cap, and a seek-sized step makes no beats
+        let mut tr2 = Translator::new(2);
+        for i in 0..6 {
+            pos(&mut tr2, i as f64 * 0.02, 10.0 + i as f32 * 0.02, 5.0 + i as f32 * 0.04);
+        }
+        for (i, g) in [1e6f32, 1e30, 50.0, 40.0, f32::MAX].into_iter().enumerate() {
+            let t = 0.2 + i as f64 * 0.02;
+            let time = 10.12 + i as f32 * 0.02;
+            let mut calls = vec![tr2.handle(t, "/djay/turntable1/playback/time", &f(time))];
+            calls.push(tr2.handle(t, "/djay/turntable1/playback/bar", &f((g / 4.0).floor() + 1.0)));
+            calls.push(tr2.handle(t, "/djay/turntable1/playback/barPhase", &f(g % 4.0)));
+            for o in &calls {
+                assert!(beat_count(o) <= 4, "jump to {g} -> {} beats", beat_count(o));
+            }
+            assert_eq!(calls.iter().map(|o| beat_count(o)).sum::<usize>(), 0, "jump to {g} must not emit beats");
+        }
         feed(&mut tr, 4.0, "/djay/turntable1/playback/time", &f(-5.0));
         feed(&mut tr, 4.0, "/djay/turntable1/playback/barPhase", &f(1.0));
         assert_eq!(tr.snapshot(&["deck 0 play".into(), "deck 5 play".into(), "deck x play".into(), "bogus".into(), "deck 1".into()]).len(), 0);
         assert!(tr.set_filepath(0, "x").is_empty() && tr.set_filepath(9, "x").is_empty());
         let _ = total;
     });
+}
+
+fn beat_count(o: &[Output]) -> usize {
+    o.iter().filter(|o| matches!(o, Output::Beat { .. })).count()
 }
 
 /// Feed one position sample.

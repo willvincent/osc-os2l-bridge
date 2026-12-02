@@ -10,7 +10,8 @@ use crate::{djaylib::PathResolver, Event};
 use os2l::{Client, Message};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use translator::{Arg, Output, Translator};
 
@@ -34,9 +35,25 @@ pub struct Status {
 
 type Shared = Arc<Mutex<Status>>;
 
+/// Locks the status, ignoring poison: a panicked holder must not take the status line (or the bridge) down too.
+pub fn lock(m: &Mutex<Status>) -> MutexGuard<'_, Status> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Joins the worker and the OSC reader (both, so neither is left unreported); `Err` says which panicked.
+pub fn join_threads(worker: JoinHandle<()>, reader: JoinHandle<()>) -> Result<(), String> {
+    let (w, r) = (worker.join().is_err(), reader.join().is_err());
+    match (w, r) {
+        (false, false) => Ok(()),
+        (true, false) => Err("the bridge thread panicked".into()),
+        (false, true) => Err("the OSC reader thread panicked".into()),
+        (true, true) => Err("the bridge and OSC reader threads panicked".into()),
+    }
+}
+
 fn warn(status: &Shared, msg: String) {
     eprintln!("warning: {msg}");
-    status.lock().unwrap().warning = msg;
+    lock(status).warning = msg;
 }
 
 #[derive(Default, Clone, PartialEq)]
@@ -117,7 +134,7 @@ impl Bridge {
         while !stop.load(Ordering::SeqCst) {
             let cs = self.client.status();
             {
-                let mut st = self.status.lock().unwrap();
+                let mut st = lock(&self.status);
                 st.os2l_connected = cs.connected;
                 st.os2l_error = cs.last_error.unwrap_or_default();
                 st.os2l_addr = cs.addr.unwrap_or_default();
@@ -147,14 +164,20 @@ impl Bridge {
     }
 
     fn on_path(&mut self, deck: usize, gen: u64, path: Option<String>) {
-        if let (Some(p), true) = (path, deck <= self.decks && self.generation[deck - 1].load(Ordering::SeqCst) == gen) {
-            let outs = self.translator.set_filepath(deck, &p);
-            self.emit(outs);
+        if deck > self.decks || self.generation[deck - 1].load(Ordering::SeqCst) != gen {
+            return; // superseded
+        }
+        match path {
+            Some(p) => {
+                let outs = self.translator.set_filepath(deck, &p);
+                self.emit(outs);
+            }
+            None => self.loaded[deck - 1] = None, // failed: a re-announced `loaded` may retry
         }
     }
 
     fn on_event(&mut self, e: Event) {
-        self.status.lock().unwrap().last_osc = Some(Instant::now());
+        lock(&self.status).last_osc = Some(Instant::now());
         // track identity: djay sends title/artist/duration, then `loaded` = 1.0
         let mut loaded = None;
         if let Some((deck, key)) = e.address.strip_prefix("/djay/turntable").and_then(|r| r.split_once('/')) {
@@ -190,6 +213,10 @@ impl Bridge {
         if !loaded {
             return; // the translator clears the path on eject
         }
+        // a new load without an eject must not keep telling SoundSwitch the old track's path
+        let outs = self.translator.set_filepath(deck, "");
+        self.emit(outs);
+        // a new load without an eject must not keep telling SoundSwitch the old track's path
         if self.inline_resolve {
             let path = lookup(&*self.resolver, deck, &song, self.retries, self.retry_delay, &self.status, &gens, gen);
             self.on_path(deck, gen, path);
@@ -197,7 +224,11 @@ impl Bridge {
             let (resolver, status, tx) = (self.resolver.clone(), self.status.clone(), self.paths_tx.clone());
             let (tries, delay) = (self.retries, self.retry_delay);
             std::thread::spawn(move || {
-                let path = lookup(&*resolver, deck, &song, tries, delay, &status, &gens, gen);
+                let run = || lookup(&*resolver, deck, &song, tries, delay, &status, &gens, gen);
+                let path = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or_else(|_| {
+                    warn(&status, format!("deck {deck}: the path lookup panicked"));
+                    None
+                });
                 let _ = tx.send((deck, gen, path));
             });
         }
@@ -208,20 +239,20 @@ impl Bridge {
             match o {
                 Output::Beat { msg, .. } => {
                     if let Message::Beat { bpm, .. } = &msg {
-                        self.status.lock().unwrap().bpm = *bpm;
+                        lock(&self.status).bpm = *bpm;
                     }
                     if self.client.send(msg) {
-                        self.status.lock().unwrap().beats_sent += 1;
+                        lock(&self.status).beats_sent += 1;
                     }
                 }
                 Output::Changed(msg) => {
                     if self.client.send(msg) {
-                        self.status.lock().unwrap().changes_sent += 1;
+                        lock(&self.status).changes_sent += 1;
                     }
                 }
                 Output::Section { deck, name } => {
                     eprintln!("section: deck {deck} {name}");
-                    self.status.lock().unwrap().section = format!("deck {deck} {name}");
+                    lock(&self.status).section = format!("deck {deck} {name}");
                 }
             }
         }
@@ -247,4 +278,41 @@ fn lookup(r: &dyn PathResolver, deck: usize, s: &Song, tries: u32, delay: Durati
     }
     warn(status, format!("deck {deck}: no unique file path for \"{}\" by \"{}\" ({:.1} s): ambiguous or not in the djay library", s.title, s.artist, s.duration));
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn quiet_panic() -> JoinHandle<()> {
+        std::thread::spawn(|| {
+            std::panic::resume_unwind(Box::new("test panic")); // no hook output, still a panic result
+        })
+    }
+
+    fn ok() -> JoinHandle<()> {
+        std::thread::spawn(|| {})
+    }
+
+    #[test]
+    fn join_threads_reports_each_panic() {
+        assert_eq!(join_threads(ok(), ok()), Ok(()));
+        assert!(join_threads(quiet_panic(), ok()).unwrap_err().contains("bridge thread"));
+        assert!(join_threads(ok(), quiet_panic()).unwrap_err().contains("OSC reader"));
+        assert!(join_threads(quiet_panic(), quiet_panic()).unwrap_err().contains("bridge and OSC reader"));
+    }
+
+    #[test]
+    fn poisoned_status_still_locks() {
+        let m = Arc::new(Mutex::new(Status::default()));
+        let m2 = m.clone();
+        let _ = std::thread::spawn(move || {
+            let _g = m2.lock().unwrap();
+            std::panic::resume_unwind(Box::new("poison"));
+        })
+        .join();
+        assert!(m.is_poisoned());
+        lock(&m).beats_sent = 3;
+        assert_eq!(lock(&m).beats_sent, 3);
+    }
 }

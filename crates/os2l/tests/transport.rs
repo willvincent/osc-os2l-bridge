@@ -17,6 +17,18 @@ fn until(f: impl Fn() -> bool) -> bool {
     }
     false
 }
+/// `accept` that fails instead of hanging when nothing connects.
+fn accept_within(l: &std::net::TcpListener, max: Duration) -> std::net::TcpStream {
+    l.set_nonblocking(true).unwrap();
+    let end = Instant::now() + max;
+    loop {
+        match l.accept() {
+            Ok((s, _)) => return s,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < end => std::thread::sleep(Duration::from_millis(10)),
+            Err(e) => panic!("no connection within {max:?}: {e}"),
+        }
+    }
+}
 fn sub(i: u32) -> Message {
     Message::Subscribed { trigger: "crossfader".into(), value: Value::Num(i as f64) }
 }
@@ -133,7 +145,7 @@ fn malformed_server_object_counts_decode_error() {
 fn shutdown_prompt_when_peer_never_reads() {
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let mut c = Client::connect(&l.local_addr().unwrap().to_string(), cfg());
-    let (_peer, _) = l.accept().unwrap(); // accepts, never reads
+    let _peer = accept_within(&l, T); // accepts, never reads
     let big = Message::Subscribed { trigger: "x".repeat(60_000), value: Value::Num(0.0) };
     for _ in 0..400 {
         c.send(big.clone()); // ~24 MB, far beyond loopback socket buffers
@@ -166,7 +178,19 @@ fn provider_none_then_found() {
     let (addr, calls) = (mock.addr().to_string(), std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)));
     let c2 = calls.clone();
     let c = Client::connect_with(move || (c2.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 3).then(|| addr.clone()), cfg());
-    assert!(until(|| c.status().last_error.as_deref() == Some("no OS2L service found")));
+    assert!(until(|| c.status().last_error.as_deref() == Some(os2l::NO_SERVICE)));
     assert!(got_subscribe(&c));
     assert!(until(|| c.status().connected && c.status().last_error.is_none()));
+}
+
+#[test]
+fn malformed_client_bytes_count_mock_decode_errors() {
+    use std::io::Write;
+    let mock = MockSoundSwitch::start();
+    let mut s = std::net::TcpStream::connect(mock.addr()).unwrap();
+    s.write_all(br#"{"evt":"bogus"}"#).unwrap();
+    assert!(until(|| mock.decode_errors() == 1));
+    s.write_all(&os2l::encode(&beat())).unwrap(); // the stream recovers after a bad object
+    assert!(mock.wait_for(T, |m| m == [beat()]));
+    assert_eq!(mock.decode_errors(), 1);
 }

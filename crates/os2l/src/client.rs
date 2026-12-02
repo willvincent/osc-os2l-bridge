@@ -19,6 +19,9 @@ const POLL: Duration = Duration::from_millis(50);
 const DIAL_SLICE: Duration = Duration::from_millis(250);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(1);
 
+/// `Status::last_error` while a connect provider has nothing to dial (shared with the CLI status line).
+pub const NO_SERVICE: &str = "no OS2L service found";
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub backoff_min: Duration,
@@ -111,7 +114,7 @@ fn run(provider: impl Fn() -> Option<String>, cfg: Config, out_rx: Receiver<Mess
                 status.lock().unwrap().addr = Some(addr.clone());
                 dial(&addr, cfg.connect_timeout, &stop)
             }
-            None => Err("no OS2L service found".to_string()),
+            None => Err(NO_SERVICE.to_string()),
         };
         match dialed {
             Ok(stream) => {
