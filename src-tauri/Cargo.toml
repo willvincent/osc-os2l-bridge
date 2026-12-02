@@ -5,6 +5,9 @@ description = "Translates djay Pro 6 OSC into OS2L for SoundSwitch"
 license = "MIT"
 edition = "2021"
 
+# Own workspace root: the app is excluded from the root workspace and keeps its own lockfile.
+[workspace]
+
 [lib]
 name = "djay_soundswitch_bridge_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
@@ -16,3 +19,9 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+bridge = { path = "../crates/bridge" }
+os2l = { path = "../crates/os2l" }
+translator = { path = "../crates/translator" }
+
+[dev-dependencies]
+rosc = "0.11"

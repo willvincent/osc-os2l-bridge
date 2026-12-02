@@ -11,7 +11,7 @@
   },
   "app": {
     "windows": [
-      { "title": "Djay → SoundSwitch Bridge", "width": 420, "height": 480 }
+      { "title": "Djay → SoundSwitch Bridge", "width": 480, "height": 720, "minWidth": 360, "minHeight": 420 }
     ],
     "security": { "csp": null }
   },
