@@ -1,0 +1,5 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+# The Tauri app is built by `tauri build`; keeping it out lets `cargo test` run without icons or Tauri deps.
+exclude = ["src-tauri"]

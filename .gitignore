@@ -25,7 +25,6 @@ yarn-error.log*
 pnpm-debug.log*
 
 # Captures and local data
-fixtures/*.local.jsonl
 
 # OS / editor
 .DS_Store
@@ -34,3 +33,4 @@ Thumbs.db
 .vscode/*
 !.vscode/extensions.json
 *.swp
+fixtures/

@@ -1,0 +1,166 @@
+{"t_ms": 0, "dir": "lighting->dj", "msg": {"evt": "subscribe", "trigger": ["deck 1 get_text '%SOUNDSWITCH_ID'", "deck 2 get_text '%SOUNDSWITCH_ID'", "deck 3 get_text '%SOUNDSWITCH_ID'", "deck 4 get_text '%SOUNDSWITCH_ID'", "deck 1 get_filepath", "deck 2 get_filepath", "deck 3 get_filepath", "deck 4 get_filepath", "deck 1 level", "deck 2 level", "deck 3 level", "deck 4 level", "crossfader", "deck 1 get_time elapsed absolute", "deck 2 get_time elapsed absolute", "deck 3 get_time elapsed absolute", "deck 4 get_time elapsed absolute", "deck 1 get_beatpos", "deck 2 get_beatpos", "deck 3 get_beatpos", "deck 4 get_beatpos", "deck 1 get_firstbeat", "deck 2 get_firstbeat", "deck 3 get_firstbeat", "deck 4 get_firstbeat", "deck 1 get_bpm", "deck 2 get_bpm", "deck 3 get_bpm", "deck 4 get_bpm", "deck 1 play", "deck 2 play", "deck 3 play", "deck 4 play", "deck 1 loop", "deck 2 loop", "deck 3 loop", "deck 4 loop", "deck 1 get_loop", "deck 2 get_loop", "deck 3 get_loop", "deck 4 get_loop", "deck 1 loop_roll 0.03125 ? constant 0.03125 : deck 1 loop_roll 0.0625 ? constant 0.0625 : deck 1 loop_roll 0.125 ? constant 0.125 : deck 1 loop_roll 0.25 ? constant 0.25 : deck 1 loop_roll 0.5 ? constant 0.5 : deck 1 loop_roll 0.75 ? constant 0.75 : deck 1 loop_roll 1 ? constant 1 : deck 1 loop_roll 2 ? constant 2 : deck 1 loop_roll 4 ? constant 4 : constant 0", "deck 2 loop_roll 0.03125 ? constant 0.03125 : deck 2 loop_roll 0.0625 ? constant 0.0625 : deck 2 loop_roll 0.125 ? constant 0.125 : deck 2 loop_roll 0.25 ? constant 0.25 : deck 2 loop_roll 0.5 ? constant 0.5 : deck 2 loop_roll 0.75 ? constant 0.75 : deck 2 loop_roll 1 ? constant 1 : deck 2 loop_roll 2 ? constant 2 : deck 2 loop_roll 4 ? constant 4 : constant 0", "deck 3 loop_roll 0.03125 ? constant 0.03125 : deck 3 loop_roll 0.0625 ? constant 0.0625 : deck 3 loop_roll 0.125 ? constant 0.125 : deck 3 loop_roll 0.25 ? constant 0.25 : deck 3 loop_roll 0.5 ? constant 0.5 : deck 3 loop_roll 0.75 ? constant 0.75 : deck 3 loop_roll 1 ? constant 1 : deck 3 loop_roll 2 ? constant 2 : deck 3 loop_roll 4 ? constant 4 : constant 0", "deck 4 loop_roll 0.03125 ? constant 0.03125 : deck 4 loop_roll 0.0625 ? constant 0.0625 : deck 4 loop_roll 0.125 ? constant 0.125 : deck 4 loop_roll 0.25 ? constant 0.25 : deck 4 loop_roll 0.5 ? constant 0.5 : deck 4 loop_roll 0.75 ? constant 0.75 : deck 4 loop_roll 1 ? constant 1 : deck 4 loop_roll 2 ? constant 2 : deck 4 loop_roll 4 ? constant 4 : constant 0"], "frequency": "25"}}
+{"t_ms": 133, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 1 get_text '%SOUNDSWITCH_ID'", "value": ""}}
+{"t_ms": 133, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 2 get_text '%SOUNDSWITCH_ID'", "value": ""}}
+{"t_ms": 133, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 3 get_text '%SOUNDSWITCH_ID'", "value": ""}}
+{"t_ms": 133, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 4 get_text '%SOUNDSWITCH_ID'", "value": ""}}
+{"t_ms": 133, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 1 level", "value": 1}}
+{"t_ms": 133, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 2 level", "value": 1}}
+{"t_ms": 133, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 3 level", "value": 1}}
+{"t_ms": 133, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 4 level", "value": 1}}
+{"t_ms": 133, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "crossfader", "value": 0.5}}
+{"t_ms": 133, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 1 get_bpm", "value": 120}}
+{"t_ms": 133, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 2 get_bpm", "value": 120}}
+{"t_ms": 133, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 3 get_bpm", "value": 120}}
+{"t_ms": 133, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 4 get_bpm", "value": 120}}
+{"t_ms": 133, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 1 play", "value": "off"}}
+{"t_ms": 133, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 2 play", "value": "off"}}
+{"t_ms": 133, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 3 play", "value": "off"}}
+{"t_ms": 133, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 4 play", "value": "off"}}
+{"t_ms": 133, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 1 loop", "value": "off"}}
+{"t_ms": 133, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 2 loop", "value": "off"}}
+{"t_ms": 133, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 3 loop", "value": "off"}}
+{"t_ms": 133, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 4 loop", "value": "off"}}
+{"t_ms": 133, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 1 get_loop", "value": 32}}
+{"t_ms": 133, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 2 get_loop", "value": 32}}
+{"t_ms": 133, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 3 get_loop", "value": 32}}
+{"t_ms": 133, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 4 get_loop", "value": 32}}
+{"t_ms": 133, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 1 loop_roll 0.03125 ? constant 0.03125 : deck 1 loop_roll 0.0625 ? constant 0.0625 : deck 1 loop_roll 0.125 ? constant 0.125 : deck 1 loop_roll 0.25 ? constant 0.25 : deck 1 loop_roll 0.5 ? constant 0.5 : deck 1 loop_roll 0.75 ? constant 0.75 : deck 1 loop_roll 1 ? constant 1 : deck 1 loop_roll 2 ? constant 2 : deck 1 loop_roll 4 ? constant 4 : constant 0", "value": 0}}
+{"t_ms": 133, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 2 loop_roll 0.03125 ? constant 0.03125 : deck 2 loop_roll 0.0625 ? constant 0.0625 : deck 2 loop_roll 0.125 ? constant 0.125 : deck 2 loop_roll 0.25 ? constant 0.25 : deck 2 loop_roll 0.5 ? constant 0.5 : deck 2 loop_roll 0.75 ? constant 0.75 : deck 2 loop_roll 1 ? constant 1 : deck 2 loop_roll 2 ? constant 2 : deck 2 loop_roll 4 ? constant 4 : constant 0", "value": 0}}
+{"t_ms": 133, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 3 loop_roll 0.03125 ? constant 0.03125 : deck 3 loop_roll 0.0625 ? constant 0.0625 : deck 3 loop_roll 0.125 ? constant 0.125 : deck 3 loop_roll 0.25 ? constant 0.25 : deck 3 loop_roll 0.5 ? constant 0.5 : deck 3 loop_roll 0.75 ? constant 0.75 : deck 3 loop_roll 1 ? constant 1 : deck 3 loop_roll 2 ? constant 2 : deck 3 loop_roll 4 ? constant 4 : constant 0", "value": 0}}
+{"t_ms": 133, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 4 loop_roll 0.03125 ? constant 0.03125 : deck 4 loop_roll 0.0625 ? constant 0.0625 : deck 4 loop_roll 0.125 ? constant 0.125 : deck 4 loop_roll 0.25 ? constant 0.25 : deck 4 loop_roll 0.5 ? constant 0.5 : deck 4 loop_roll 0.75 ? constant 0.75 : deck 4 loop_roll 1 ? constant 1 : deck 4 loop_roll 2 ? constant 2 : deck 4 loop_roll 4 ? constant 4 : constant 0", "value": 0}}
+{"t_ms": 3452, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 1 get_firstbeat", "value": 11602.109375}}
+{"t_ms": 3452, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 3 get_firstbeat", "value": 11602.109375}}
+{"t_ms": 3452, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 4 get_firstbeat", "value": 11602.109375}}
+{"t_ms": 3496, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 1 get_filepath", "value": "/Users/USER/Music/Test Artist/Test Track.mp3"}}
+{"t_ms": 3496, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 3 get_filepath", "value": "/Users/USER/Music/Test Artist/Test Track.mp3"}}
+{"t_ms": 3496, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 4 get_filepath", "value": "/Users/USER/Music/Test Artist/Test Track.mp3"}}
+{"t_ms": 3496, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 1 get_time elapsed absolute", "value": 381}}
+{"t_ms": 3496, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 3 get_time elapsed absolute", "value": 381}}
+{"t_ms": 3496, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 4 get_time elapsed absolute", "value": 381}}
+{"t_ms": 3496, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 1 get_beatpos", "value": -21.59848}}
+{"t_ms": 3496, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 3 get_beatpos", "value": -21.59848}}
+{"t_ms": 3496, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 4 get_beatpos", "value": -21.59848}}
+{"t_ms": 4597, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 1 play", "value": "on"}}
+{"t_ms": 4597, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 3 play", "value": "on"}}
+{"t_ms": 4597, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 4 play", "value": "on"}}
+{"t_ms": 36354, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 1 play", "value": "off"}}
+{"t_ms": 36354, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 3 play", "value": "off"}}
+{"t_ms": 36354, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 4 play", "value": "off"}}
+{"t_ms": 37329, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 1 play", "value": "on"}}
+{"t_ms": 37329, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 3 play", "value": "on"}}
+{"t_ms": 37329, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 4 play", "value": "on"}}
+{"t_ms": 42384, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 1 loop", "value": "on"}}
+{"t_ms": 42384, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 3 loop", "value": "on"}}
+{"t_ms": 42384, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 4 loop", "value": "on"}}
+{"t_ms": 46551, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 1 get_loop", "value": 16}}
+{"t_ms": 46551, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 3 get_loop", "value": 16}}
+{"t_ms": 46551, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 4 get_loop", "value": 16}}
+{"t_ms": 47492, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 1 get_loop", "value": 8}}
+{"t_ms": 47492, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 3 get_loop", "value": 8}}
+{"t_ms": 47492, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 4 get_loop", "value": 8}}
+{"t_ms": 52718, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 1 loop", "value": "off"}}
+{"t_ms": 52718, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 3 loop", "value": "off"}}
+{"t_ms": 52718, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 4 loop", "value": "off"}}
+{"t_ms": 54538, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 1 play", "value": "off"}}
+{"t_ms": 54538, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 3 play", "value": "off"}}
+{"t_ms": 54538, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 4 play", "value": "off"}}
+{"t_ms": 3466, "dir": "dj->lighting", "msg": {"evt": "beat", "change": true, "pos": -22, "bpm": 115.5, "strength": 0.1}}
+{"t_ms": 4885, "dir": "dj->lighting", "msg": {"evt": "beat", "change": true, "pos": -21, "bpm": 115.5, "strength": 0}}
+{"t_ms": 5396, "dir": "dj->lighting", "msg": {"evt": "beat", "change": false, "pos": -20, "bpm": 115.5, "strength": 0}}
+{"t_ms": 5919, "dir": "dj->lighting", "msg": {"evt": "beat", "change": false, "pos": -19, "bpm": 115.5, "strength": 0}}
+{"t_ms": 6442, "dir": "dj->lighting", "msg": {"evt": "beat", "change": false, "pos": -18, "bpm": 115.5, "strength": 0}}
+{"t_ms": 6954, "dir": "dj->lighting", "msg": {"evt": "beat", "change": false, "pos": -17, "bpm": 115.5, "strength": 0}}
+{"t_ms": 7476, "dir": "dj->lighting", "msg": {"evt": "beat", "change": false, "pos": -16, "bpm": 115.5, "strength": 0}}
+{"t_ms": 7999, "dir": "dj->lighting", "msg": {"evt": "beat", "change": false, "pos": -15, "bpm": 115.5, "strength": 0}}
+{"t_ms": 8522, "dir": "dj->lighting", "msg": {"evt": "beat", "change": false, "pos": -14, "bpm": 115.5, "strength": 0}}
+{"t_ms": 9034, "dir": "dj->lighting", "msg": {"evt": "beat", "change": false, "pos": -13, "bpm": 115.5, "strength": 0}}
+{"t_ms": 9556, "dir": "dj->lighting", "msg": {"evt": "beat", "change": false, "pos": -12, "bpm": 115.5, "strength": 0}}
+{"t_ms": 10079, "dir": "dj->lighting", "msg": {"evt": "beat", "change": false, "pos": -11, "bpm": 115.5, "strength": 0}}
+{"t_ms": 10591, "dir": "dj->lighting", "msg": {"evt": "beat", "change": false, "pos": -10, "bpm": 115.5, "strength": 0}}
+{"t_ms": 11114, "dir": "dj->lighting", "msg": {"evt": "beat", "change": false, "pos": -9, "bpm": 115.5, "strength": 0}}
+{"t_ms": 11636, "dir": "dj->lighting", "msg": {"evt": "beat", "change": false, "pos": -8, "bpm": 115.5, "strength": 0}}
+{"t_ms": 12148, "dir": "dj->lighting", "msg": {"evt": "beat", "change": false, "pos": -7, "bpm": 115.5, "strength": 0}}
+{"t_ms": 12671, "dir": "dj->lighting", "msg": {"evt": "beat", "change": false, "pos": -6, "bpm": 115.5, "strength": 0}}
+{"t_ms": 13194, "dir": "dj->lighting", "msg": {"evt": "beat", "change": false, "pos": -5, "bpm": 115.5, "strength": 0}}
+{"t_ms": 13716, "dir": "dj->lighting", "msg": {"evt": "beat", "change": false, "pos": -4, "bpm": 115.5, "strength": 0}}
+{"t_ms": 14229, "dir": "dj->lighting", "msg": {"evt": "beat", "change": false, "pos": -3, "bpm": 115.5, "strength": 0}}
+{"t_ms": 14751, "dir": "dj->lighting", "msg": {"evt": "beat", "change": false, "pos": -2, "bpm": 115.5, "strength": 0.1}}
+{"t_ms": 15274, "dir": "dj->lighting", "msg": {"evt": "beat", "change": false, "pos": -1, "bpm": 115.5, "strength": 0.1}}
+{"t_ms": 15786, "dir": "dj->lighting", "msg": {"evt": "beat", "change": false, "pos": 0, "bpm": 115.5, "strength": 0.2}}
+{"t_ms": 16308, "dir": "dj->lighting", "msg": {"evt": "beat", "change": false, "pos": 1, "bpm": 115.5, "strength": 0.4}}
+{"t_ms": 16842, "dir": "dj->lighting", "msg": {"evt": "beat", "change": true, "pos": 2, "bpm": 107.79, "strength": 0.5}}
+{"t_ms": 17408, "dir": "dj->lighting", "msg": {"evt": "beat", "change": true, "pos": 3, "bpm": 101.76, "strength": 0.7}}
+{"t_ms": 18026, "dir": "dj->lighting", "msg": {"evt": "beat", "change": true, "pos": 4, "bpm": 95.73, "strength": 0.4}}
+{"t_ms": 18656, "dir": "dj->lighting", "msg": {"evt": "beat", "change": true, "pos": 5, "bpm": 92.72, "strength": 0.8}}
+{"t_ms": 19328, "dir": "dj->lighting", "msg": {"evt": "beat", "change": true, "pos": 6, "bpm": 87.36, "strength": 0.4}}
+{"t_ms": 19967, "dir": "dj->lighting", "msg": {"evt": "beat", "change": true, "pos": 7, "bpm": 99.08, "strength": 0.6}}
+{"t_ms": 20544, "dir": "dj->lighting", "msg": {"evt": "beat", "change": true, "pos": 8, "bpm": 109.13, "strength": 0.5}}
+{"t_ms": 21066, "dir": "dj->lighting", "msg": {"evt": "beat", "change": true, "pos": 9, "bpm": 120.52, "strength": 0.6}}
+{"t_ms": 21536, "dir": "dj->lighting", "msg": {"evt": "beat", "change": true, "pos": 10, "bpm": 134.59, "strength": 0.5}}
+{"t_ms": 21973, "dir": "dj->lighting", "msg": {"evt": "beat", "change": true, "pos": 11, "bpm": 141.29, "strength": 0.6}}
+{"t_ms": 22390, "dir": "dj->lighting", "msg": {"evt": "beat", "change": true, "pos": 12, "bpm": 143.63, "strength": 0.6}}
+{"t_ms": 22837, "dir": "dj->lighting", "msg": {"evt": "beat", "change": true, "pos": 13, "bpm": 130.23, "strength": 0.6}}
+{"t_ms": 23307, "dir": "dj->lighting", "msg": {"evt": "beat", "change": true, "pos": 14, "bpm": 126.21, "strength": 0.5}}
+{"t_ms": 23787, "dir": "dj->lighting", "msg": {"evt": "beat", "change": false, "pos": 15, "bpm": 126.21, "strength": 0.6}}
+{"t_ms": 24256, "dir": "dj->lighting", "msg": {"evt": "beat", "change": true, "pos": 16, "bpm": 125.62, "strength": 0.5}}
+{"t_ms": 24736, "dir": "dj->lighting", "msg": {"evt": "beat", "change": true, "pos": 17, "bpm": 125.02, "strength": 0.6}}
+{"t_ms": 5360, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 1 get_time elapsed absolute", "value": 1171}}
+{"t_ms": 5360, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 3 get_time elapsed absolute", "value": 1171}}
+{"t_ms": 5360, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 4 get_time elapsed absolute", "value": 1171}}
+{"t_ms": 5360, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 1 get_beatpos", "value": -20.079073}}
+{"t_ms": 5360, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 3 get_beatpos", "value": -20.079073}}
+{"t_ms": 5360, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 4 get_beatpos", "value": -20.079073}}
+{"t_ms": 5390, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 1 get_time elapsed absolute", "value": 1203}}
+{"t_ms": 5390, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 3 get_time elapsed absolute", "value": 1203}}
+{"t_ms": 5390, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 4 get_time elapsed absolute", "value": 1203}}
+{"t_ms": 5390, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 1 get_beatpos", "value": -20.017475}}
+{"t_ms": 5390, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 3 get_beatpos", "value": -20.017475}}
+{"t_ms": 5390, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 4 get_beatpos", "value": -20.017475}}
+{"t_ms": 5427, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 1 get_time elapsed absolute", "value": 1235}}
+{"t_ms": 5427, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 3 get_time elapsed absolute", "value": 1235}}
+{"t_ms": 5427, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 4 get_time elapsed absolute", "value": 1235}}
+{"t_ms": 5427, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 1 get_beatpos", "value": -19.955877}}
+{"t_ms": 5427, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 3 get_beatpos", "value": -19.955877}}
+{"t_ms": 5427, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 4 get_beatpos", "value": -19.955877}}
+{"t_ms": 5453, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 1 get_time elapsed absolute", "value": 1267}}
+{"t_ms": 5453, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 3 get_time elapsed absolute", "value": 1267}}
+{"t_ms": 5453, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 4 get_time elapsed absolute", "value": 1267}}
+{"t_ms": 5453, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 1 get_beatpos", "value": -19.894279}}
+{"t_ms": 5453, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 3 get_beatpos", "value": -19.894279}}
+{"t_ms": 5453, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 4 get_beatpos", "value": -19.894279}}
+{"t_ms": 5483, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 1 get_time elapsed absolute", "value": 1299}}
+{"t_ms": 5483, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 3 get_time elapsed absolute", "value": 1299}}
+{"t_ms": 5483, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 4 get_time elapsed absolute", "value": 1299}}
+{"t_ms": 5483, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 1 get_beatpos", "value": -19.832682}}
+{"t_ms": 5483, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 3 get_beatpos", "value": -19.832682}}
+{"t_ms": 5483, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 4 get_beatpos", "value": -19.832682}}
+{"t_ms": 5513, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 1 get_time elapsed absolute", "value": 1320}}
+{"t_ms": 5513, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 3 get_time elapsed absolute", "value": 1320}}
+{"t_ms": 5513, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 4 get_time elapsed absolute", "value": 1320}}
+{"t_ms": 5513, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 1 get_beatpos", "value": -19.791616}}
+{"t_ms": 5513, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 3 get_beatpos", "value": -19.791616}}
+{"t_ms": 5513, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 4 get_beatpos", "value": -19.791616}}
+{"t_ms": 5543, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 1 get_time elapsed absolute", "value": 1352}}
+{"t_ms": 5543, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 3 get_time elapsed absolute", "value": 1352}}
+{"t_ms": 5543, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 4 get_time elapsed absolute", "value": 1352}}
+{"t_ms": 5543, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 1 get_beatpos", "value": -19.730019}}
+{"t_ms": 5543, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 3 get_beatpos", "value": -19.730019}}
+{"t_ms": 5543, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 4 get_beatpos", "value": -19.730019}}
+{"t_ms": 5573, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 1 get_time elapsed absolute", "value": 1384}}
+{"t_ms": 5573, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 3 get_time elapsed absolute", "value": 1384}}
+{"t_ms": 5573, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 4 get_time elapsed absolute", "value": 1384}}
+{"t_ms": 5573, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 1 get_beatpos", "value": -19.668423}}
+{"t_ms": 5573, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 3 get_beatpos", "value": -19.668423}}
+{"t_ms": 5573, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 4 get_beatpos", "value": -19.668423}}
+{"t_ms": 5603, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 1 get_time elapsed absolute", "value": 1416}}
+{"t_ms": 5603, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 3 get_time elapsed absolute", "value": 1416}}
+{"t_ms": 5603, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 4 get_time elapsed absolute", "value": 1416}}
+{"t_ms": 5603, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 1 get_beatpos", "value": -19.606825}}
+{"t_ms": 5603, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 3 get_beatpos", "value": -19.606825}}
+{"t_ms": 5603, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 4 get_beatpos", "value": -19.606825}}
+{"t_ms": 5633, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 1 get_time elapsed absolute", "value": 1448}}
+{"t_ms": 5633, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 3 get_time elapsed absolute", "value": 1448}}
+{"t_ms": 5633, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 4 get_time elapsed absolute", "value": 1448}}
+{"t_ms": 5633, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 1 get_beatpos", "value": -19.545227}}
+{"t_ms": 5633, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 3 get_beatpos", "value": -19.545227}}
+{"t_ms": 5633, "dir": "dj->lighting", "msg": {"evt": "subscribed", "trigger": "deck 4 get_beatpos", "value": -19.545227}}

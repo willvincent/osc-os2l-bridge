@@ -1,0 +1,9 @@
+[package]
+name = "translator"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+os2l = { path = "../os2l" }
+serde_json = "1"
