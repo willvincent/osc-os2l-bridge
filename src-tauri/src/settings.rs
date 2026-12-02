@@ -97,7 +97,8 @@ fn valid_addr(a: &str) -> bool {
                 // std can only dial a numeric scope id, not an interface name
                 ip.split_once('%')
                     .map_or(Some(ip), |(a, zone)| {
-                        (!zone.is_empty() && zone.bytes().all(|b| b.is_ascii_digit())).then_some(a)
+                        (zone.bytes().all(|b| b.is_ascii_digit()) && zone.parse::<u32>().is_ok())
+                            .then_some(a)
                     })
                     .is_some_and(|a| a.parse::<std::net::Ipv6Addr>().is_ok())
             }),
@@ -175,6 +176,7 @@ mod tests {
         assert!(manual(" [fd00::1]:5000 ").validate().is_ok());
         assert!(manual("[::1]:8000").validate().is_ok());
         assert!(manual("[fe80::1%4]:5000").validate().is_ok());
+        assert!(manual("[fe80::1%4294967296]:5000").validate().is_err());
         assert!(manual("[fe80::1%en0]:5000")
             .validate()
             .unwrap_err()
