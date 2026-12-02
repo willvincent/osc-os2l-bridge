@@ -73,7 +73,9 @@ impl Tap {
         }
         self.ever_connected |= connected;
         self.was_connected = connected;
-        if !error.is_empty() && error != os2l::NO_SERVICE {
+        if connected {
+            self.last_error.clear(); // healed: an old error must not keep showing
+        } else if !error.is_empty() && error != os2l::NO_SERVICE {
             self.last_error = error.to_string();
         }
         if window_over {
@@ -129,6 +131,8 @@ pub struct Snapshot {
     /// stopped | searching | connected | reconnecting
     pub state: &'static str,
     pub running: bool,
+    /// Auto-discovery (vs a manual address): decides whether "searching" means looking for a service.
+    pub discovering: bool,
     /// "host:port" currently dialed or connected (empty while unknown).
     pub target: String,
     /// Discovered service name, when it matches `target`.
@@ -143,12 +147,12 @@ pub struct Snapshot {
 
 impl Snapshot {
     pub fn stopped(last_error: String) -> Snapshot {
-        Snapshot { state: "stopped", running: false, target: String::new(), service: String::new(), osc_msgs_per_sec: 0, last_osc_age_secs: None, decks: vec![], reconnects: 0, last_error, warning: String::new() }
+        Snapshot { state: "stopped", running: false, discovering: false, target: String::new(), service: String::new(), osc_msgs_per_sec: 0, last_osc_age_secs: None, decks: vec![], reconnects: 0, last_error, warning: String::new() }
     }
 }
 
 pub struct Engine {
-    stop: Arc<AtomicBool>,
+    pub(crate) stop:Arc<AtomicBool>,
     worker: JoinHandle<()>,
     reader: JoinHandle<()>,
     tap_thread: JoinHandle<()>,
@@ -158,6 +162,8 @@ pub struct Engine {
     disc: Option<Arc<Discovery>>,
     decks: usize,
     db_warning: String,
+    /// Manual mode: the fixed address, shown before the client has dialed it.
+    manual_addr: String,
 }
 
 impl Engine {
@@ -220,7 +226,7 @@ impl Engine {
                 }
             })
         };
-        Ok(Engine { stop, worker, reader, tap_thread, status, tap, resolver, disc, decks, db_warning })
+        Ok(Engine { stop, worker, reader, tap_thread, status, tap, resolver, disc, decks, db_warning, manual_addr: if s.target == Target::Manual { s.manual_addr.trim().into() } else { String::new() } })
     }
 
     /// True once a thread has died (panic); the UI then shows the error and the engine should be stopped.
@@ -257,7 +263,8 @@ impl Engine {
         Snapshot {
             state,
             running: true,
-            target: st.os2l_addr,
+            discovering: self.disc.is_some(),
+            target: if st.os2l_addr.is_empty() { self.manual_addr.clone() } else { st.os2l_addr },
             service,
             osc_msgs_per_sec: tap.msgs_per_sec,
             last_osc_age_secs: tap.last_osc.map(|t| t.elapsed().as_secs_f64()),
@@ -315,7 +322,9 @@ mod tests {
         t.tick(true, "", false);
         t.tick(false, "connection reset", false);
         t.tick(true, "", true);
-        assert_eq!((t.reconnects, t.last_error.as_str()), (1, "connection reset"));
+        assert_eq!((t.reconnects, t.last_error.as_str()), (1, ""), "cleared once connected again");
+        t.tick(false, "connection reset", false);
+        assert_eq!(t.last_error, "connection reset");
     }
 
     #[test]

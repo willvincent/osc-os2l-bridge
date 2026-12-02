@@ -11,7 +11,7 @@
   };
 
   let settings = $state({ oscPort: 8000, decks: 4, target: "auto", serviceFilter: "", manualAddr: "", dbPath: "", autoStart: false });
-  let status = $state({ state: "stopped", running: false, target: "", service: "", oscMsgsPerSec: 0, lastOscAgeSecs: null, decks: [], reconnects: 0, lastError: "", warning: "" });
+  let status = $state({ state: "stopped", running: false, discovering: false, target: "", service: "", oscMsgsPerSec: 0, lastOscAgeSecs: null, decks: [], reconnects: 0, lastError: "", warning: "" });
   let formError = $state("");
   let busy = $state(false);
   let loaded = $state(false);
@@ -19,14 +19,20 @@
   const error = $derived(formError || status.lastError);
 
   onMount(() => {
+    let gone = false;
     let un;
     (async () => {
+      const off = await listen("bridge-status", (e) => (status = e.payload));
+      if (gone) return off(); // unmounted before listen resolved
+      un = off;
       settings = await invoke("get_settings");
       status = await invoke("get_status");
       loaded = true;
-      un = await listen("bridge-status", (e) => (status = e.payload));
     })().catch((e) => (formError = String(e)));
-    return () => un?.();
+    return () => {
+      gone = true;
+      un?.();
+    };
   });
 
   async function toggle() {
@@ -51,6 +57,11 @@
     }
   }
 
+  function stateLabel(s) {
+    if (s.state === "searching" && !s.discovering) return s.target ? `Connecting to ${s.target}` : "Connecting";
+    return LABELS[s.state] ?? s.state;
+  }
+
   function oscText(s) {
     if (!s.running) return "-";
     if (s.lastOscAgeSecs == null) return "no OSC received yet";
@@ -60,10 +71,10 @@
 </script>
 
 <main>
-  <header class="state {status.state}" aria-live="polite">
+  <header class="state {status.state}">
     <span class="dot" aria-hidden="true"></span>
-    <div>
-      <h1>{LABELS[status.state] ?? status.state}</h1>
+    <div aria-live="polite">
+      <h1>{stateLabel(status)}</h1>
       {#if status.target}<p class="muted">{status.service ? `${status.service} ` : ""}{status.target}</p>{/if}
     </div>
     <button class="primary" onclick={toggle} disabled={busy || !loaded}>{status.running ? "Stop" : "Start"}</button>
@@ -85,7 +96,7 @@
           <p class="title">{d.title || "No track"}</p>
           <p class="muted">{d.artist || " "}</p>
           <p class="muted small">{d.bpm ? d.bpm.toFixed(1) : "-"} BPM | file path {d.pathResolved ? "found" : "not found"}</p>
-          <div class="meter" role="meter" aria-label="Deck {d.deck} level" aria-valuemin="0" aria-valuemax="1" aria-valuenow={d.level.toFixed(2)}>
+          <div class="meter" role="meter" aria-label="Deck {d.deck} level" aria-valuemin="0" aria-valuemax="1" aria-valuenow={Math.round(d.level * 100) / 100} aria-valuetext="{Math.round(d.level * 100)} percent">
             <span style="width: {Math.round(d.level * 100)}%"></span>
           </div>
         </article>
