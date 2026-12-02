@@ -164,7 +164,7 @@ fn tempo_change_and_sync() {
             assert!((iv - expect).abs() < 0.06 * expect + 0.015, "{} vs {}", iv, expect);
         }
         let (_, out) = replay("13-sync.jsonl");
-        assert_eq!(changes(&out, "deck 1 get_bpm").iter().map(n).last().map(|x| x.round()), Some(115.0));
+        assert_eq!(changes(&out, "deck 1 get_bpm").iter().map(n).next_back().map(|x| x.round()), Some(115.0));
         assert!(beats(&out).iter().any(|b| b.3 && b.0 > 5.0), "sync flags a change");
     });
 }
@@ -175,7 +175,10 @@ fn loop_state() {
         let (tr, out) = replay("08-loop.jsonl");
         assert_eq!(changes(&out, "deck 2 loop"), vec![s("on"), s("off")]);
         assert_eq!(changes(&out, "deck 2 get_loop"), vec![Value::Num(4.0)]);
-        let _ = tr;
+        // final state: loop switched off, size 4 beats (the capture ends after the loop is released)
+        let snap = tr.snapshot(&["deck 2 loop".into(), "deck 2 get_loop".into()]);
+        assert!(matches!(&snap[0], Message::Subscribed { value, .. } if *value == s("off")));
+        assert!(matches!(&snap[1], Message::Subscribed { value, .. } if *value == Value::Num(4.0)));
         // beats keep coming through the loop capture without gaps
         assert_counting(&beats(&out));
     });
@@ -194,7 +197,7 @@ fn load_and_eject() {
         let b = beats(&out);
         assert!(b[0].3 && b[0].1 <= 2, "first beat after load: {:?}", b[0]);
         assert_counting(&b);
-        // after eject everything is back to its defaults
+        // the capture ends right after the eject (5.03 s of 5.8 s), so the deck must be back at its defaults
         let snap = tr.snapshot(&["deck 1 get_firstbeat".into(), "deck 1 get_beatpos".into(), "deck 1 play".into()]);
         assert_eq!(snap.len(), 3);
         assert!(matches!(&snap[2], Message::Subscribed { value, .. } if *value == s("off")));
@@ -222,9 +225,7 @@ fn audible_deck_follows_crossfader() {
     limited(|| {
         // 10-crossfader: crossfader 1 -> ~0 (deck 1 side); both decks stream positions, deck 2 is the paused one,
         // so with deck 2 not playing nothing is audible on its side.
-        let (_, out) = replay("10-crossfader.jsonl");
-        assert!(beats(&out).iter().all(|_| true));
-        // synthetic: both decks playing at the same time, crossfader hard to deck 1 -> only deck 1 beats
+                // synthetic: both decks playing at the same time, crossfader hard to deck 1 -> only deck 1 beats
         let mut tr = Translator::new(2);
         let mut b = vec![];
         for step in 0..400 {
@@ -298,6 +299,7 @@ fn snapshot_answers_real_subscribe() {
             assert_eq!(matches!(v, Value::Str(_)), is_str, "{} -> {:?}", t, v);
         }
         // identical to VirtualDJ's idle answers for the values both sides define
+        let mut compared = 0;
         for r in rows[1..].iter().filter(|r| r["t_ms"] == 133) {
             if let Ok(Message::Subscribed { trigger, value }) = serde_json::from_value::<Message>(r["msg"].clone()) {
                 if let Some(Message::Subscribed { value: mine, .. }) = snap.iter().find(|m| matches!(m, Message::Subscribed { trigger: t, .. } if *t == trigger)) {
@@ -305,10 +307,103 @@ fn snapshot_answers_real_subscribe() {
                     let str_idle = trigger.ends_with(" play") || trigger.ends_with(" loop") || trigger.contains("SOUNDSWITCH_ID");
                     if (numeric_idle || str_idle) && !trigger.contains("deck 1 get_filepath") {
                         assert_eq!(*mine, value, "{}", trigger);
+                        compared += 1;
                     }
                 }
             }
         }
+        assert!(compared == 29, "only {} idle values compared", compared);
         assert!(matches!(&snap[4], Message::Subscribed { value, .. } if *value == s("/x/y.mp3")));
+    });
+}
+
+fn f(v: f32) -> Vec<Arg> {
+    vec![Arg::F(v)]
+}
+
+#[test]
+fn hostile_input_is_bounded() {
+    limited(|| {
+        let mut tr = Translator::new(2);
+        let mut total = 0;
+        let mut feed = |tr: &mut Translator, t: f64, a: &str, args: &[Arg]| {
+            let o = tr.handle(t, a, args);
+            assert!(o.len() < 20, "{} -> {} outputs", a, o.len());
+            total += o.len();
+        };
+        // wrong types / counts / unknown and malformed addresses / decks out of range
+        for a in ["", "/", "/djay", "/djay/", "/djay/turntable1", "/djay/turntable1/", "/djay/mixer", "/djay/mixer/turntable1",
+            "/djay/mixer/turntableX/lineFader", "/djay/turntable0/playback/time", "/djay/turntable3/playback/time",
+            "/djay/turntable99999999999999999999/playback/time", "/other/turntable1/playback/time", "/djay/turntable1/nope/x/y/z"] {
+            for args in [vec![], f(1.0), vec![Arg::S("x".into())], vec![Arg::F(1.0), Arg::F(2.0)]] {
+                feed(&mut tr, 1.0, a, &args);
+            }
+        }
+        for key in ["playback/time", "playback/bar", "playback/barPhase", "playback/playing", "playback/bpm", "song/bpm", "song/loaded",
+            "loop/active", "loop/beats", "loop/inTime", "playback/segment/type"] {
+            for args in [vec![], vec![Arg::S("abc".into())], f(f32::NAN), f(f32::INFINITY), f(f32::NEG_INFINITY), f(-1e30), f(1e30)] {
+                feed(&mut tr, 2.0, &format!("/djay/turntable1/{}", key), &args);
+            }
+        }
+        // a stream of absurd positions while time advances: no beat flood
+        for (i, (bar, bp)) in [(1e30f32, 1.0f32), (f32::NAN, 0.0), (5.0, f32::INFINITY), (5.0, -3.0), (1e9, 1e9), (2.0, 1.5), (90000.0, 3.0), (2.0, 2.5)].iter().enumerate() {
+            let t = 3.0 + i as f64 * 0.02;
+            feed(&mut tr, t, "/djay/turntable1/playback/time", &f(10.0 + i as f32 * 0.02));
+            feed(&mut tr, t, "/djay/turntable1/playback/bar", &f(*bar));
+            feed(&mut tr, t, "/djay/turntable1/playback/barPhase", &f(*bp));
+        }
+        feed(&mut tr, 4.0, "/djay/turntable1/playback/time", &f(-5.0));
+        feed(&mut tr, 4.0, "/djay/turntable1/playback/barPhase", &f(1.0));
+        assert_eq!(tr.snapshot(&["deck 0 play".into(), "deck 5 play".into(), "deck x play".into(), "bogus".into(), "deck 1".into()]).len(), 0);
+        assert!(tr.set_filepath(0, "x").is_empty() && tr.set_filepath(9, "x").is_empty());
+        let _ = total;
+    });
+}
+
+/// Feed one position sample.
+fn pos(tr: &mut Translator, t: f64, time: f32, g: f32) -> Vec<Output> {
+    let mut out = tr.handle(t, "/djay/turntable1/playback/time", &f(time));
+    out.extend(tr.handle(t, "/djay/turntable1/playback/bar", &f((g / 4.0).floor() + 1.0)));
+    out.extend(tr.handle(t, "/djay/turntable1/playback/barPhase", &f(g % 4.0)));
+    out
+}
+
+fn beat_list(o: &[Output]) -> Vec<(i64, bool)> {
+    o.iter().filter_map(|o| match o { Output::Beat { msg: Message::Beat { pos, change, .. }, .. } => Some((*pos, *change)), _ => None }).collect()
+}
+
+#[test]
+fn beat_crossing_with_flat_time_is_kept_and_seek_is_not_a_beat() {
+    limited(|| {
+        let mut tr = Translator::new(2);
+        for i in 0..5 {
+            pos(&mut tr, i as f64 * 0.02, 10.0 + i as f32 * 0.02, 5.0 + i as f32 * 0.04);
+        }
+        // `time` quantised flat while the beat position crosses 6: the real beat is still reported
+        let o = pos(&mut tr, 0.10, 10.08, 6.01);
+        assert_eq!(beat_list(&o).iter().map(|b| b.0).collect::<Vec<_>>(), vec![6]);
+        // huge jump in g (a seek): no beat, then the next real beat is flagged change and restarts the count
+        assert!(beat_list(&pos(&mut tr, 0.12, 10.10, 400.0)).is_empty());
+        let o = pos(&mut tr, 0.14, 10.12, 400.9);
+        assert!(beat_list(&o).is_empty());
+        let o = beat_list(&pos(&mut tr, 0.16, 10.14, 401.01));
+        assert_eq!(o, vec![(401, true)]);
+    });
+}
+
+#[test]
+fn filepath_survives_load_and_clears_on_eject() {
+    limited(|| {
+        let mut tr = Translator::new(2);
+        let get = |tr: &Translator| match &tr.snapshot(&["deck 1 get_filepath".into()])[0] {
+            Message::Subscribed { value: Value::Str(p), .. } => p.clone(),
+            _ => panic!(),
+        };
+        tr.handle(0.0, "/djay/turntable1/song/loaded", &f(0.0));
+        tr.set_filepath(1, "/a.mp3"); // bridge answers before djay's loaded=1.0 arrives
+        tr.handle(0.1, "/djay/turntable1/song/loaded", &f(1.0));
+        assert_eq!(get(&tr), "/a.mp3");
+        tr.handle(0.2, "/djay/turntable1/song/loaded", &f(0.0));
+        assert_eq!(get(&tr), "");
     });
 }

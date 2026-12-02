@@ -51,6 +51,11 @@ pub enum Output {
 const STRENGTH: f64 = 0.5;
 /// Triggers (after `deck N `) that are diffed after every message.
 const DISCRETE: [&str; 7] = ["get_filepath", "level", "get_firstbeat", "get_bpm", "play", "loop", "get_loop"];
+/// Sanity bounds for position values (seconds, bars); anything outside is dropped as malformed.
+const MAX_TIME: f64 = 1.0e5;
+const MAX_BAR: f64 = 1.0e5;
+/// Largest song-position step (beats) between two samples that still counts as continuous playback.
+const MAX_STEP: f64 = 2.0;
 /// Gap in the position stream (s) that counts as a discontinuity.
 const MAX_GAP: f64 = 0.25;
 
@@ -172,8 +177,14 @@ impl Deck {
 
     /// Process the position sample completed at wall time `t`; returns beats as (pos, at, bpm, change).
     fn sample(&mut self, t: f64, bar_phase: f64) -> Vec<(i64, f64, f64, bool)> {
+        // Malformed UDP: ignore the sample entirely (state untouched).
+        if !(t.is_finite() && (0.0..=MAX_TIME).contains(&self.time) && (0.0..=MAX_BAR).contains(&self.bar))
+            || !(0.0..=4.0).contains(&bar_phase)
+        {
+            return vec![];
+        }
         let time = self.time;
-        let moved = self.last_time.map_or(false, |lt| (time - lt).abs() > 1e-4);
+        let moved = self.last_time.is_some_and(|lt| (time - lt).abs() > 1e-4);
         if self.last_time.is_none() {
             self.last_move = t;
         }
@@ -208,7 +219,10 @@ impl Deck {
                     self.fb_n += 1;
                     self.fb = Some(self.fb.map_or(x, |f| f + (x - f) / self.fb_n as f64));
                 }
-            } else if self.fb.map_or(true, |f| (x - f).abs() > 5.0) {
+            } else if match self.fb {
+                Some(f) => (x - f).abs() > 5.0,
+                None => true,
+            } {
                 self.fb = Some(x);
             }
         }
@@ -238,14 +252,15 @@ impl Deck {
                 self.offset += (self.loop_out - self.loop_in) * tb / 60.0;
                 q = g + self.offset;
                 self.anchor = None;
-            } else if dt <= 0.0 || dt > MAX_GAP || dtime < -0.02 || dtime > 2.0 * dt + 0.05 {
+            } else if dt <= 0.0 || dt > MAX_GAP || dtime < -0.02 || dtime > 2.0 * dt + 0.05 || (q - p.q).abs() > MAX_STEP {
                 self.offset = 0.0;
                 q = g;
                 self.change = true;
                 self.drop_clock();
-            } else if moved && q > p.q {
+            } else if q > p.q {
+                // No `moved` test: g can advance while `time` is quantised flat; a real crossing must not be lost.
                 let (pt, pq) = (p.t, p.q);
-                for k in (pq.floor() as i64 + 1)..=(q.floor() as i64) {
+                for k in (pq.floor() as i64 + 1..=q.floor() as i64).take(4) {
                     let at = pt + (k as f64 - pq) / (q - pq) * dt;
                     self.ring.push_back(at);
                     if self.ring.len() > 9 {
@@ -275,7 +290,7 @@ pub struct Translator {
 
 fn num(args: &[Arg]) -> Option<f64> {
     match args.first() {
-        Some(Arg::F(v)) => Some(*v as f64),
+        Some(Arg::F(v)) if v.is_finite() => Some(*v as f64),
         _ => None,
     }
 }
@@ -337,7 +352,7 @@ impl Translator {
     fn audible(&mut self) -> Option<usize> {
         let gain = |i: usize, s: &Translator| {
             let d = &s.decks[i];
-            let side = if i % 2 == 0 { 2.0 * (1.0 - s.crossfader) } else { 2.0 * s.crossfader };
+            let side = if i & 1 == 0 { 2.0 * (1.0 - s.crossfader) } else { 2.0 * s.crossfader };
             if d.playing { d.line * side.min(1.0) } else { 0.0 }
         };
         let (mut best, mut best_gain) = (None, 0.05);
@@ -410,6 +425,8 @@ impl Translator {
                 ("playback/bpm", Some(v)) => d.bpm = v.max(0.0),
                 ("song/bpm", Some(v)) => d.song_bpm = v.max(0.0),
                 ("song/loaded", Some(v)) => {
+                    // Path lifetime: survives a load (1.0) so a `set_filepath` made between eject and load
+                    // is kept, whichever order the bridge and djay's messages arrive in; cleared on eject (0.0).
                     let (line, playing, path) = (d.line, d.playing, std::mem::take(&mut d.path));
                     *d = Deck::new(line);
                     if v > 0.5 {
