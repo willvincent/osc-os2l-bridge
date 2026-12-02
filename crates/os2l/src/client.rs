@@ -40,6 +40,8 @@ pub struct Status {
     pub reconnects: u32,
     /// Objects received that could not be decoded (unknown evt, malformed).
     pub decode_errors: u32,
+    /// "host:port" of the current or last dial (None until the provider has returned one).
+    pub addr: Option<String>,
 }
 
 pub struct Client {
@@ -53,12 +55,20 @@ pub struct Client {
 impl Client {
     /// Starts dialing `addr` ("host:port") in the background; returns immediately. Retries until dropped/shutdown.
     pub fn connect(addr: &str, cfg: Config) -> Client {
+        let a = addr.to_string();
+        Client::connect_with(move || Some(a.clone()), cfg)
+    }
+
+    /// Like `connect`, but asks `provider` for the "host:port" before EVERY dial (so a service that moves port
+    /// between launches is followed). `None` = nothing found yet: sets `last_error` "no OS2L service found",
+    /// backs off and asks again. The provider runs on the client thread; keep it quick and non-blocking.
+    pub fn connect_with(provider: impl Fn() -> Option<String> + Send + 'static, cfg: Config) -> Client {
         let (out, out_rx) = mpsc::sync_channel(QUEUE_CAP);
         let (in_tx, incoming) = mpsc::channel();
         let status = Arc::new(Mutex::new(Status::default()));
         let stop = Arc::new(AtomicBool::new(false));
-        let (a, s, st) = (addr.to_string(), status.clone(), stop.clone());
-        let thread = Some(thread::spawn(move || run(a, cfg, out_rx, in_tx, s, st)));
+        let (s, st) = (status.clone(), stop.clone());
+        let thread = Some(thread::spawn(move || run(provider, cfg, out_rx, in_tx, s, st)));
         Client { out, incoming, status, stop, thread }
     }
 
@@ -92,11 +102,18 @@ impl Drop for Client {
     }
 }
 
-fn run(addr: String, cfg: Config, out_rx: Receiver<Message>, in_tx: mpsc::Sender<Message>, status: Arc<Mutex<Status>>, stop: Arc<AtomicBool>) {
+fn run(provider: impl Fn() -> Option<String>, cfg: Config, out_rx: Receiver<Message>, in_tx: mpsc::Sender<Message>, status: Arc<Mutex<Status>>, stop: Arc<AtomicBool>) {
     let mut backoff = cfg.backoff_min;
     let mut ever = false;
     while !stop.load(Ordering::SeqCst) {
-        match dial(&addr, cfg.connect_timeout, &stop) {
+        let dialed = match provider() {
+            Some(addr) => {
+                status.lock().unwrap().addr = Some(addr.clone());
+                dial(&addr, cfg.connect_timeout, &stop)
+            }
+            None => Err("no OS2L service found".to_string()),
+        };
+        match dialed {
             Ok(stream) => {
                 backoff = cfg.backoff_min;
                 status.lock().unwrap().last_error = None;

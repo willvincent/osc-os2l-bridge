@@ -26,6 +26,8 @@ pub struct Status {
     pub warning: String,
     /// `os2l::Status::last_error` (why the dial or connection failed).
     pub os2l_error: String,
+    /// `os2l::Status::addr`: "host:port" of the current or last dial (empty until one is known).
+    pub os2l_addr: String,
     /// OSC messages dropped because the bridge fell behind.
     pub osc_dropped: u64,
 }
@@ -118,6 +120,7 @@ impl Bridge {
                 let mut st = self.status.lock().unwrap();
                 st.os2l_connected = cs.connected;
                 st.os2l_error = cs.last_error.unwrap_or_default();
+                st.os2l_addr = cs.addr.unwrap_or_default();
                 st.osc_dropped = self.osc_drops.load(Ordering::Relaxed);
             }
             while let Ok(m) = self.client.incoming().try_recv() {

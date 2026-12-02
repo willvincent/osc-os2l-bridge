@@ -142,3 +142,31 @@ fn shutdown_prompt_when_peer_never_reads() {
     let e = timed(Duration::from_secs(5), move || c.shutdown());
     assert!(e < Duration::from_secs(3), "{e:?}");
 }
+
+#[test]
+fn provider_followed_across_port_change() {
+    let a = MockSoundSwitch::start();
+    let cur = std::sync::Arc::new(std::sync::Mutex::new(a.addr().to_string()));
+    let c2 = cur.clone();
+    let c = Client::connect_with(move || Some(c2.lock().unwrap().clone()), cfg());
+    assert!(got_subscribe(&c));
+    assert_eq!(c.status().addr, Some(a.addr().to_string()));
+    let b = MockSoundSwitch::start(); // "restart" on a new port
+    *cur.lock().unwrap() = b.addr().to_string();
+    drop(a);
+    assert!(until(|| c.status().addr == Some(b.addr().to_string()) && c.status().connected));
+    assert!(until(|| b.connection_count() == 1));
+    assert!(c.send(sub(2)));
+    assert!(b.wait_for(T, |m| m == [sub(2)]));
+}
+
+#[test]
+fn provider_none_then_found() {
+    let mock = MockSoundSwitch::start();
+    let (addr, calls) = (mock.addr().to_string(), std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)));
+    let c2 = calls.clone();
+    let c = Client::connect_with(move || (c2.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 3).then(|| addr.clone()), cfg());
+    assert!(until(|| c.status().last_error.as_deref() == Some("no OS2L service found")));
+    assert!(got_subscribe(&c));
+    assert!(until(|| c.status().connected && c.status().last_error.is_none()));
+}

@@ -1,15 +1,20 @@
 //! osc-os2l-bridge-cli: djay Pro 6 OSC -> SoundSwitch OS2L, headless.
 
-use bridge::{osc, replay, Bridge, DjayLibrary, Status};
+use bridge::{osc, replay, Bridge, DjayLibrary, Discovery, Status};
 use std::net::UdpSocket;
 use std::process::exit;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
-const USAGE: &str = "usage: osc-os2l-bridge-cli --os2l HOST:PORT [--osc-port 8000] [--decks 4] [--db PATH]
+const USAGE: &str = "usage: osc-os2l-bridge-cli [--os2l HOST:PORT | [--service NAME]] [--osc-port 8000] [--decks 4] [--db PATH]
                            [--replay FILE.jsonl [--realtime]]
-OSC is received on UDP 0.0.0.0:<osc-port> (all interfaces, so djay can run on another machine).";
+OSC is received on UDP 0.0.0.0:<osc-port> (all interfaces, so djay can run on another machine).
+--os2l HOST:PORT   connect to this fixed address.
+(no --os2l)        find SoundSwitch by DNS-SD (mDNS service _os2l._tcp) and follow it across restarts: its port
+                   changes on every launch, so the address is looked up again on every connect attempt.
+                   If several services exist, one whose name starts with \"SoundSwitch\" is preferred.
+--service NAME     with discovery: only use a service whose name contains NAME (case-insensitive).";
 
 static STOP: AtomicBool = AtomicBool::new(false);
 
@@ -31,7 +36,8 @@ fn install_ctrlc() {}
 
 struct Args {
     osc_port: u16,
-    os2l: String,
+    os2l: Option<String>,
+    service: Option<String>,
     decks: usize,
     db: Option<String>,
     replay: Option<String>,
@@ -39,13 +45,14 @@ struct Args {
 }
 
 fn parse() -> Result<Args, String> {
-    let mut a = Args { osc_port: 8000, os2l: String::new(), decks: 4, db: None, replay: None, realtime: false };
+    let mut a = Args { osc_port: 8000, os2l: None, service: None, decks: 4, db: None, replay: None, realtime: false };
     let mut it = std::env::args().skip(1);
     while let Some(k) = it.next() {
         let mut val = || it.next().ok_or(format!("{k} needs a value"));
         match k.as_str() {
             "--osc-port" => a.osc_port = val()?.parse().map_err(|_| "bad --osc-port")?,
-            "--os2l" => a.os2l = val()?,
+            "--os2l" => a.os2l = Some(val()?),
+            "--service" => a.service = Some(val()?),
             "-h" | "--help" => {
                 println!("{USAGE}");
                 exit(0);
@@ -57,16 +64,18 @@ fn parse() -> Result<Args, String> {
             _ => return Err(format!("unknown argument {k}")),
         }
     }
-    if a.os2l.is_empty() {
-        return Err("--os2l HOST:PORT is required".into());
-    }
-    if !a.os2l.rsplit_once(':').is_some_and(|(h, p)| !h.is_empty() && p.parse::<u16>().is_ok()) {
-        return Err(format!("--os2l must look like HOST:PORT, got {:?}", a.os2l));
+    if let Some(o) = &a.os2l {
+        if !o.rsplit_once(':').is_some_and(|(h, p)| !h.is_empty() && p.parse::<u16>().is_ok()) {
+            return Err(format!("--os2l must look like HOST:PORT, got {o:?}"));
+        }
+        if a.service.is_some() {
+            return Err("--service only applies without --os2l (discovery)".into());
+        }
     }
     Ok(a)
 }
 
-fn status_line(s: &Status) -> String {
+fn status_line(s: &Status, disc: Option<&Discovery>) -> String {
     let osc = match s.last_osc {
         Some(t) if t.elapsed() < Duration::from_secs(2) => format!("yes ({:.1}s ago)", t.elapsed().as_secs_f64()),
         Some(t) => format!("no ({:.0}s ago)", t.elapsed().as_secs_f64()),
@@ -75,17 +84,30 @@ fn status_line(s: &Status) -> String {
     format!(
         "osc: {osc} ({} dropped) | os2l: {} | bpm {:.1} | section: {} | sent: {} beats, {} changes | last warning: {}",
         s.osc_dropped,
-        match (s.os2l_connected, s.os2l_error.as_str()) {
-            (true, _) => "connected".to_string(),
-            (false, "") => "disconnected".to_string(),
-            (false, e) => format!("disconnected ({e})"),
-        },
+        os2l_text(s, disc),
         s.bpm,
         if s.section.is_empty() { "-" } else { &s.section },
         s.beats_sent,
         s.changes_sent,
         if s.warning.is_empty() { "-" } else { &s.warning },
     )
+}
+
+fn os2l_text(s: &Status, disc: Option<&Discovery>) -> String {
+    let searching = disc.is_some() && (s.os2l_addr.is_empty() || s.os2l_error == "no OS2L service found");
+    if searching {
+        return "searching for SoundSwitch on the network...".into();
+    }
+    let target = match disc.and_then(|d| d.pick()) {
+        Some(p) if p.addr == s.os2l_addr => p.describe(),
+        _ => s.os2l_addr.clone(),
+    };
+    let target = if target.is_empty() { String::new() } else { format!(" @ {target}") };
+    match (s.os2l_connected, s.os2l_error.as_str()) {
+        (true, _) => format!("connected{target}"),
+        (false, "") => format!("disconnected{target}"),
+        (false, e) => format!("disconnected{target} ({e})"),
+    }
 }
 
 fn main() {
@@ -95,7 +117,22 @@ fn main() {
     });
     install_ctrlc();
     let db = a.db.map(Into::into).unwrap_or_else(bridge::djaylib::default_db);
-    let client = os2l::Client::connect(&a.os2l, os2l::Config::default());
+    let cfg = os2l::Config::default();
+    let disc = match &a.os2l {
+        Some(_) => None,
+        None => Some(Arc::new(Discovery::start(a.service.clone()).unwrap_or_else(|e| {
+            eprintln!("error: {e}");
+            exit(1);
+        }))),
+    };
+    let client = match (&a.os2l, &disc) {
+        (Some(addr), _) => os2l::Client::connect(addr, cfg),
+        (None, Some(d)) => {
+            let d = d.clone();
+            os2l::Client::connect_with(move || d.current(), cfg)
+        }
+        _ => unreachable!(),
+    };
     let mut b = Bridge::new(client, a.decks, Arc::new(DjayLibrary::new(db)));
     let status = b.status();
     let stop = Arc::new(AtomicBool::new(false));
@@ -115,7 +152,7 @@ fn main() {
         b.run(&rx, &STOP);
         std::thread::sleep(Duration::from_millis(300)); // shortcut: let the client queue drain; it has no flush
         let snapshot = status.lock().unwrap().clone();
-        eprintln!("{}", status_line(&snapshot));
+        eprintln!("{}", status_line(&snapshot, disc.as_deref()));
         return;
     }
 
@@ -134,7 +171,7 @@ fn main() {
         if last.elapsed() >= Duration::from_secs(1) {
             last = Instant::now();
             let snapshot = status.lock().unwrap().clone();
-            eprintln!("{}", status_line(&snapshot));
+            eprintln!("{}", status_line(&snapshot, disc.as_deref()));
         }
     }
     stop.store(true, Ordering::SeqCst);
