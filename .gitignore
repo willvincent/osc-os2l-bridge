@@ -1,0 +1,36 @@
+osc-os2l-bridge-outline.md
+.claude/
+CLAUDE.md
+CLAUDE.local.md
+
+# Rust / Tauri
+target/
+src-tauri/target/
+src-tauri/gen/schemas/
+**/*.rs.bk
+
+# Node / Svelte (SvelteKit or Vite)
+node_modules/
+.svelte-kit/
+build/
+dist/
+.vite/
+.env
+.env.*
+!.env.example
+*.tsbuildinfo
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Captures and local data
+fixtures/*.local.jsonl
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
