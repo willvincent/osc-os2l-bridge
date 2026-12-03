@@ -24,6 +24,7 @@ struct Deck {
     playing: bool,
     bpm: f64,
     level: f64,
+    section: String,
 }
 
 #[derive(Default)]
@@ -54,13 +55,21 @@ impl Tap {
         };
         let d = &mut self.decks[n - 1];
         match (key, args.first()) {
-            ("song/title", Some(Arg::S(s))) => d.title = s.clone(),
+            ("song/title", Some(Arg::S(s))) => {
+                if *s != d.title {
+                    d.section.clear(); // a new track: the old section no longer applies
+                }
+                d.title = s.clone();
+            }
             ("song/artist", Some(Arg::S(s))) => d.artist = s.clone(),
             ("song/loaded", _) if num(args).is_some_and(|v| v < 0.5) => {
                 d.title.clear();
                 d.artist.clear();
                 d.bpm = 0.0;
+                d.section.clear();
             }
+            ("playback/segment/type", Some(Arg::S(s))) => d.section = s.clone(),
+            ("playback/segment/type", _) => d.section.clear(),
             ("playback/playing", _) => d.playing = num(args).is_some_and(|v| v > 0.5),
             ("playback/bpm", _) => d.bpm = num(args).map_or(d.bpm, |v| v.max(0.0)),
             ("lineFader", _) => d.level = num(args).map_or(d.level, |v| v.clamp(0.0, 1.0)),
@@ -132,6 +141,7 @@ pub struct DeckSnap {
     pub bpm: f64,
     pub path_resolved: bool,
     pub level: f64,
+    pub section: String,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -323,6 +333,7 @@ impl Engine {
                     .unwrap_or(false)
                     && !d.title.is_empty(),
                 level: d.level,
+                section: d.section.clone(),
             })
             .collect();
         let warning = [self.db_warning.as_str(), st.warning.as_str()]
@@ -401,6 +412,36 @@ mod tests {
         t.observe("/djay/turntable1/song/loaded", &[Arg::F(0.0)]);
         assert!(t.decks[0].title.is_empty());
         assert_eq!(t.window_count, 5);
+    }
+
+    #[test]
+    fn tap_tracks_section() {
+        let seg = "/djay/turntable1/playback/segment/type";
+        let mut t = Tap::default();
+        t.observe("/djay/turntable1/song/title", &[Arg::S("A".into())]);
+        t.observe(seg, &[Arg::S("Intro".into())]);
+        assert_eq!(t.decks[0].section, "Intro");
+        t.observe(seg, &[Arg::S("Chorus".into())]);
+        assert_eq!(t.decks[0].section, "Chorus");
+        t.observe(
+            "/djay/turntable2/playback/segment/type",
+            &[Arg::S("Verse".into())],
+        );
+        assert_eq!(
+            (t.decks[0].section.as_str(), t.decks[1].section.as_str()),
+            ("Chorus", "Verse")
+        );
+        t.observe("/djay/turntable1/song/title", &[Arg::S("A".into())]);
+        assert_eq!(t.decks[0].section, "Chorus", "same title keeps it");
+        t.observe("/djay/turntable1/song/title", &[Arg::S("B".into())]);
+        assert!(t.decks[0].section.is_empty(), "new track clears");
+        t.observe(seg, &[Arg::S("Outro".into())]);
+        t.observe(seg, &[]);
+        assert!(t.decks[0].section.is_empty(), "no arg clears");
+        t.observe(seg, &[Arg::S("Outro".into())]);
+        t.observe("/djay/turntable1/song/loaded", &[Arg::F(0.0)]);
+        assert!(t.decks[0].section.is_empty(), "eject clears");
+        assert_eq!(t.decks[1].section, "Verse");
     }
 
     #[test]

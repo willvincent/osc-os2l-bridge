@@ -139,7 +139,7 @@ The app icon is generated from `assets/app-icon.png`: `npx tauri icon assets/app
 
 - OS2L is JSON messages over TCP. SoundSwitch is the server; the bridge connects to it as a client. SoundSwitch subscribes to the values it wants, and the bridge answers those subscriptions and sends beat messages derived from djay's bar, beat and phase OSC.
 - Known limits:
-  - djay's section and TrackSense events are not forwarded, because SoundSwitch does not subscribe to them.
+  - djay's section and TrackSense events are not forwarded, because SoundSwitch does not subscribe to them. The window shows each deck's current section.
   - djay's library database format is undocumented and could change with a djay update.
   - djay OSC has no state dump on connect, so deck values appear only after the first updates arrive.
 

@@ -162,6 +162,7 @@
           <article class="deck" class:playing={d.playing} aria-label="Deck {d.deck}">
             <div class="row">
               <span class="num">Deck {d.deck}</span>
+              {#if d.section}<span class="section" title="TrackSense section">{d.section}</span>{/if}
               <span class="play">{d.playing ? "Playing" : "Paused"}</span>
             </div>
             <p class="title" title={d.title}>{d.title || "No track"}</p>
@@ -221,6 +222,7 @@
   .deck.playing { border-color: var(--ok); }
   .row { display: flex; justify-content: space-between; gap: var(--s2); }
   .num { font-size: 12px; font-weight: 600; color: var(--muted); }
+  .section { font-size: 11px; line-height: 1.2; padding: 0 var(--s2); border-radius: 999px; background: var(--line); color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
   .play { font-size: 12px; color: var(--muted); }
   .playing .play { color: var(--ok); font-weight: 600; }
   .title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
