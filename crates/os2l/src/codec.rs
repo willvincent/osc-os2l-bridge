@@ -156,4 +156,13 @@ mod tests {
         };
         assert_eq!(ok(d.push(&encode(&m))), vec![m]);
     }
+
+    #[test]
+    fn subscribed_path_value_roundtrips() {
+        let m = Message::Subscribed {
+            trigger: "deck 1 file_path".into(),
+            value: crate::Value::Str("/Volumes/It's/A & B\\C/caf\u{e9} e\u{301}.mp3".into()),
+        };
+        assert_eq!(ok(Decoder::new().push(&encode(&m))), vec![m]);
+    }
 }

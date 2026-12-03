@@ -8,10 +8,15 @@
 
 use rusqlite::{Connection, OpenFlags};
 use std::path::{Path, PathBuf};
+use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
 pub trait PathResolver: Send + Sync {
     /// Path of the unique library track matching these, or None (no match, ambiguous, or no local file).
     fn resolve(&self, title: &str, artist: &str, duration: f64) -> Option<String>;
+    /// Whether a resolved path exists on disk (diagnostic only; the path is sent either way).
+    fn exists(&self, _path: &str) -> bool {
+        true
+    }
 }
 
 pub const DURATION_TOLERANCE: f64 = 1.0;
@@ -34,35 +39,62 @@ impl DjayLibrary {
 
     pub fn lookup(&self, title: &str, artist: &str, duration: f64, tol: f64) -> Option<PathBuf> {
         let tracks = load(&self.db).ok()?;
-        let norm = |s: &str| {
-            s.split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-                .to_lowercase()
-        };
-        let hits: Vec<&Track> = tracks
-            .iter()
-            .filter(|t| {
-                norm(&t.title) == norm(title)
-                    && (artist.is_empty() || norm(&t.artist) == norm(artist))
+        // exact (NFC, case, whitespace) first; only if that finds nothing, retry with accents/quotes/dashes folded
+        [norm as fn(&str) -> String, fold]
+            .into_iter()
+            .find_map(|key| {
+                let hits: Vec<&Track> = tracks
+                    .iter()
+                    .filter(|t| {
+                        key(&t.title) == key(title)
+                            && (artist.is_empty() || key(&t.artist) == key(artist))
+                    })
+                    .filter(|t| {
+                        t.duration
+                            .is_some_and(|d| (d as f64 - duration).abs() <= tol)
+                    })
+                    .collect();
+                let first = hits.first()?.path.as_ref()?;
+                // a unique file across all matching rows
+                hits.iter()
+                    .all(|t| t.path.as_ref() == Some(first))
+                    .then(|| first.clone())
             })
-            .filter(|t| {
-                t.duration
-                    .is_some_and(|d| (d as f64 - duration).abs() <= tol)
-            })
-            .collect();
-        // the same file listed twice is not ambiguous; several different files, or a streaming item, is
-        let first = hits.first()?.path.as_ref()?;
-        hits.iter()
-            .all(|t| t.path.as_ref() == Some(first))
-            .then(|| first.clone())
     }
+}
+
+fn norm(s: &str) -> String {
+    s.nfc()
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+/// `norm` with diacritics stripped and typographic quotes/dashes mapped to ASCII.
+fn fold(s: &str) -> String {
+    let plain: String = s
+        .nfd()
+        .filter(|c| !is_combining_mark(*c))
+        .map(|c| match c {
+            '\u{2018}' | '\u{2019}' => '\'',
+            '\u{201C}' | '\u{201D}' => '"',
+            '\u{2013}' | '\u{2014}' => '-',
+            c => c,
+        })
+        .collect();
+    norm(&plain)
 }
 
 impl PathResolver for DjayLibrary {
     fn resolve(&self, title: &str, artist: &str, duration: f64) -> Option<String> {
         self.lookup(title, artist, duration, DURATION_TOLERANCE)
             .map(|p| p.to_string_lossy().into_owned())
+    }
+
+    fn exists(&self, path: &str) -> bool {
+        std::fs::metadata(path).is_ok()
     }
 }
 
@@ -263,6 +295,115 @@ mod tests {
             DjayLibrary::new(dir.join("absent.db")).resolve("Dup", "A", 100.0),
             None
         );
+    }
+
+    fn url(u: &str) -> Option<String> {
+        file_url(&tsaf(&[], None, Some(u))).map(|p| p.to_string_lossy().into_owned())
+    }
+
+    #[test]
+    fn file_url_decoding() {
+        assert_eq!(url("file:///a/It's.mp3").as_deref(), Some("/a/It's.mp3"));
+        assert_eq!(url("file:///a/It%27s.mp3").as_deref(), Some("/a/It's.mp3"));
+        assert_eq!(
+            url("file:///a/A%20%26%20B.mp3").as_deref(),
+            Some("/a/A & B.mp3")
+        );
+        assert_eq!(url("file:///a/A&B+C.mp3").as_deref(), Some("/a/A&B+C.mp3"));
+        assert_eq!(
+            url("file:///a/A%E2%80%93B.mp3").as_deref(),
+            Some("/a/A\u{2013}B.mp3")
+        );
+        assert_eq!(
+            url("file:///Volumes/Some%20Name's%20SSD/Main%20Music/Artist%20-%20Title.mp4")
+                .as_deref(),
+            Some("/Volumes/Some Name's SSD/Main Music/Artist - Title.mp4")
+        );
+        assert_eq!(url("file://localhost/a/b.mp3").as_deref(), Some("/a/b.mp3"));
+        // NFD accent stays decomposed: the path is never normalized
+        assert_eq!(
+            url("file:///a/e%CC%81.mp3").as_deref(),
+            Some("/a/e\u{301}.mp3")
+        );
+        // documents current behaviour: invalid UTF-8 becomes U+FFFD
+        assert_eq!(url("file:///a/%FF.mp3").as_deref(), Some("/a/\u{fffd}.mp3"));
+        // only the first file:// entry is used
+        let mut two = tsaf(&[], None, Some("file:///first.mp3"));
+        two.extend(tsaf(&[], None, Some("file:///second.mp3")));
+        assert_eq!(file_url(&two), Some("/first.mp3".into()));
+    }
+
+    #[test]
+    fn unicode_matching() {
+        let dir = tmp("unicode");
+        let db = make_db(
+            &dir,
+            &[
+                (
+                    "u1",
+                    "Caf\u{e9}",
+                    "Beyonc\u{e9}",
+                    100.0,
+                    Some("file:///m/nfc.mp3"),
+                ),
+                (
+                    "u2",
+                    "Cafe\u{301}2",
+                    "Zo\u{eb}",
+                    100.0,
+                    Some("file:///m/nfd.mp3"),
+                ),
+                (
+                    "u3",
+                    "Don't Stop",
+                    "Mo\u{e9}",
+                    100.0,
+                    Some("file:///m/quote.mp3"),
+                ),
+                (
+                    "u4",
+                    "Fold",
+                    "Andr\u{e9}",
+                    100.0,
+                    Some("file:///m/fold-a.mp3"),
+                ),
+                ("u5", "Fold", "Andre", 100.0, Some("file:///m/fold-b.mp3")),
+                ("u6", "A \u{2013} B", "X", 100.0, Some("file:///m/dash.mp3")),
+            ],
+        );
+        let lib = DjayLibrary::new(&db);
+        let l = |t, a| lib.lookup(t, a, 100.0, 1.0);
+        // NFC vs NFD in both directions
+        assert_eq!(
+            l("Cafe\u{301}", "Beyonce\u{301}"),
+            Some("/m/nfc.mp3".into())
+        );
+        assert_eq!(l("Caf\u{e9}2", "Zo\u{eb}"), Some("/m/nfd.mp3".into()));
+        // accent-folded fallback
+        assert_eq!(l("Cafe", "Beyonce"), Some("/m/nfc.mp3".into()));
+        // curly vs straight apostrophe, en dash vs hyphen
+        assert_eq!(l("Don\u{2019}t Stop", "Moe"), Some("/m/quote.mp3".into()));
+        assert_eq!(l("A - B", "X"), Some("/m/dash.mp3".into()));
+        // an exact match wins over the fold; a fold matching two files stays ambiguous
+        assert_eq!(l("Fold", "Andre"), Some("/m/fold-b.mp3".into()));
+        assert_eq!(l("Fold", "ANDR\u{c9}"), Some("/m/fold-a.mp3".into()));
+        assert_eq!(l("Fold", "andre\u{301}x"), None);
+        let amb = make_db(
+            &tmp("ambig"),
+            &[
+                ("u1", "T", "Ren\u{e9}", 10.0, Some("file:///m/a.mp3")),
+                ("u2", "T", "Ren\u{e8}", 10.0, Some("file:///m/b.mp3")),
+                ("u3", "S", "Ren\u{e9}", 10.0, Some("file:///m/a.mp3")),
+                ("u4", "S", "Rene", 10.0, Some("file:///m/b.mp3")),
+            ],
+        );
+        let lib = DjayLibrary::new(&amb);
+        assert_eq!(lib.lookup("S", "Rene", 10.0, 1.0), Some("/m/b.mp3".into()));
+        assert_eq!(
+            lib.lookup("S", "Ren\u{e9}", 10.0, 1.0),
+            Some("/m/a.mp3".into())
+        );
+        assert_eq!(lib.lookup("T", "Rene", 10.0, 1.0), None);
     }
 
     #[test]

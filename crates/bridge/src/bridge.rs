@@ -353,6 +353,10 @@ fn lookup(
             std::thread::sleep(delay);
         }
         if let Some(p) = r.resolve(&s.title, &s.artist, s.duration) {
+            // still sent as djay stored it; the warning only explains a SoundSwitch that cannot load it
+            if !r.exists(&p) && current() {
+                warn(status, format!("deck {deck}: track file not found on disk"));
+            }
             return Some(p);
         }
     }

@@ -176,6 +176,7 @@ The app icon is generated from `assets/app-icon.png`: `npx tauri icon assets/app
   - The section pill colors follow the section colors you set in djay. The bridge reads them (read-only) from djay's preferences file and falls back to djay's default colors. macOS may ask whether the bridge may access data from another app.
   - Scripted-track detection relies on SoundSwitch's `SOUNDSWITCH_ID` file tag (not a documented API) and only covers tracks that resolve to a local file.
   - djay's library database format is undocumented and could change with a djay update.
+  - Track lookup ignores accent, case and quote-style differences between djay's playback info and its library.
   - djay OSC has no state dump on connect, so deck values appear only after the first updates arrive.
 
 ## License

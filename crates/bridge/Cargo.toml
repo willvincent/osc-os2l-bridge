@@ -19,3 +19,4 @@ rosc = "0.11"
 rusqlite = { version = "0.37", features = ["bundled"] }
 mdns-sd = "0.22.1"
 lofty = "0.25.5"
+unicode-normalization = "0.1"
