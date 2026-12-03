@@ -315,6 +315,28 @@ mod tests {
             &a,
             t0 + Duration::from_millis(750)
         ));
+        let mut d = a.clone();
+        let deck = |driving| engine::DeckSnap {
+            deck: 1,
+            title: String::new(),
+            artist: String::new(),
+            playing: true,
+            bpm: 0.0,
+            path_resolved: false,
+            scripted: false,
+            level: None,
+            position: None,
+            section: String::new(),
+            driving,
+        };
+        d.decks = vec![deck(false)];
+        let last_d = (d.clone(), t0);
+        let mut d2 = d.clone();
+        d2.decks = vec![deck(true)];
+        assert!(
+            should_emit(Some(&last_d), &d2, t0 + Duration::from_millis(250)),
+            "a driver change emits"
+        );
         let mut b = a.clone();
         b.reconnects = 1;
         assert!(should_emit(

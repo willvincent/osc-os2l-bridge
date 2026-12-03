@@ -16,7 +16,7 @@ function snapshot() {
   const cycle = ["searching", "connected", "connected", "connected", "reconnecting"];
   const state = q.get("state") || cycle[Math.floor(t / 4) % cycle.length];
   const decks = TRACKS.slice(0, 4).map(([title, artist, bpm], i) => ({
-    deck: i + 1, playing: i % 2 === 0, title, artist, bpm, pathResolved: i !== 1, scripted: i === 0, section: ["Chorus", "", "Pre-Chorus", ""][i],
+    deck: i + 1, playing: i % 2 === 0, title, artist, bpm, pathResolved: i !== 1, scripted: i === 0, section: ["Chorus", "", "Pre-Chorus", ""][i], driving: i === Math.floor(t / 6) % 3,
     level: i === 3 && q.has("nolevel") ? null : i % 2 === 0 ? 0.5 + 0.4 * Math.sin(t * 3 + i) : 0.05,
     position: i === 2 ? null : i % 2 === 0 ? ((t / (30 + 10 * i)) % 1) : 0.4,
   }));

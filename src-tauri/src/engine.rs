@@ -232,6 +232,8 @@ pub struct DeckSnap {
     /// Playhead as a 0..1 fraction of the track; None while the length is unknown.
     pub position: Option<f64>,
     pub section: String,
+    /// This deck drives the beat clock and MIDI section lighting (`Tap::driver`).
+    pub driving: bool,
 }
 
 /// Rounds UI-only values to `step` so unchanged-looking snapshots compare equal (the lighting logic sees raw values).
@@ -463,6 +465,7 @@ impl Engine {
                 )),
                 position: d.position().map(|p| quantize(p, 0.005)),
                 section: d.section.clone(),
+                driving: tap.driver == Some(i),
             })
             .collect();
         let warning = [self.db_warning.as_str(), st.warning.as_str()]
@@ -670,6 +673,23 @@ mod tests {
             &format!("/djay/mixer/turntable{n}/lineFader"),
             &[Arg::F(fader as f32)],
         );
+    }
+
+    #[test]
+    fn driver_follows_the_louder_deck_with_a_sticky_margin_and_is_none_when_silent() {
+        let (mut t, _log) = lit_tap();
+        t.relight();
+        assert_eq!(t.driver, None, "nothing audible");
+        play(&mut t, 1, 0.8);
+        assert_eq!(t.driver, Some(0));
+        t.observe("/djay/mixer/turntable2/lineFader", &[Arg::F(0.82)]); // before playing: no unseen-fader 1.0
+        play(&mut t, 2, 0.82);
+        assert_eq!(t.driver, Some(0), "within the margin: sticks");
+        play(&mut t, 2, 1.0);
+        assert_eq!(t.driver, Some(1), "clearly louder: handover");
+        t.observe("/djay/turntable2/playback/playing", &[Arg::F(0.0)]);
+        t.observe("/djay/turntable1/playback/playing", &[Arg::F(0.0)]);
+        assert_eq!(t.driver, None);
     }
 
     #[test]
@@ -970,6 +990,10 @@ mod tests {
             [Some(1.0), Some(0.0)]
         );
         assert_eq!(snap.crossfader, Some(0.0));
+        assert_eq!(
+            snap.decks.iter().map(|d| d.driving).collect::<Vec<_>>(),
+            [true, false]
+        );
         assert!(snap.warning.contains("database not found"));
         assert!(snap.last_osc_age_secs.is_some());
         assert!(!e.failed());

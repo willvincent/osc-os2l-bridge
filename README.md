@@ -13,6 +13,7 @@ djay Pro 6 --OSC/UDP--> OSC to OS2L Bridge --OS2L/TCP--> SoundSwitch
 
 - Beat-synced lighting from djay's bar, beat and phase.
 - Scripted songs: the bridge tells SoundSwitch the file path of the loaded track, so SoundSwitch can match its script.
+- The deck driving the beat clock and MIDI lighting is marked "Driving lights" on its card.
 - 2 or 4 decks.
 - Automatic reconnect if SoundSwitch is restarted.
 - Automatic discovery of SoundSwitch on the network, so there is no port to type.

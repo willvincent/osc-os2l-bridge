@@ -184,6 +184,7 @@
               <span class="num">Deck {d.deck}</span>
               {#if d.section}{@const c = sectionColor(d.section, status.sectionColors)}<span class="section" style={c ? `background: ${c}; color: ${textColor(c)}` : undefined} title="TrackSense section">{d.section}</span>{/if}
               {#if d.scripted}<span class="section" title="SoundSwitch script detected (SOUNDSWITCH_ID tag)">Scripted</span>{/if}
+              {#if d.driving}{@const held = settings.midiEnabled && (status.lightingPaused || status.lightingSkipped)}<span class="section driving" class:held title="This deck drives the beat clock and MIDI section lighting.">{held ? "Driving lights (MIDI paused)" : "Driving lights"}</span>{/if}
               <span class="play">{d.playing ? "Playing" : "Paused"}</span>
             </div>
             <p class="title" title={d.title}>{d.title || "No track"}</p>
@@ -262,6 +263,8 @@
   .small { justify-content: space-between; }
   .num { font-size: 12px; font-weight: 600; color: var(--muted); }
   .section { font-size: 11px; line-height: 1.2; padding: 0 var(--s2); border-radius: 999px; background: var(--line); color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .section.driving { background: var(--accent); color: #fff; }
+  .section.driving.held { background: var(--line); color: var(--muted); }
   .play { font-size: 12px; color: var(--muted); }
   .playing .play { color: var(--ok); font-weight: 600; }
   .title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
