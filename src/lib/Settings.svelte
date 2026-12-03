@@ -2,7 +2,8 @@
   import { invoke } from "@tauri-apps/api/core";
   import { onMount, onDestroy } from "svelte";
   import Segmented from "./Segmented.svelte";
-  import { DEFAULTS, validate } from "./validate.js";
+  import { DEFAULTS, validate, levelError } from "./validate.js";
+  import { SECTIONS, sectionColor } from "./sections.js";
 
   let { settings = $bindable(), running, onback } = $props();
 
@@ -33,6 +34,26 @@
       if (mine !== seq) return;
       saved = false;
       saveError = String(e);
+    }
+  }
+
+  const cell = (name, g) => settings.sectionLevels?.[name]?.[g] ?? null;
+  function setCell(name, g, v) {
+    const row = [...(settings.sectionLevels?.[name] ?? [null, null, null, null])];
+    row[g] = v;
+    const levels = { ...settings.sectionLevels, [name]: row };
+    if (row.every((x) => x === null)) delete levels[name];
+    settings.sectionLevels = levels;
+    commit();
+  }
+
+  let testMsg = $state("");
+  async function midiTest(group) {
+    testMsg = "";
+    try {
+      await invoke("midi_test", { group });
+    } catch (e) {
+      testMsg = String(e);
     }
   }
 
@@ -86,6 +107,47 @@
     </div>
   </fieldset>
 
+  <fieldset class="group" disabled={running}>
+    <legend>Section lighting</legend>
+    <label class="check">
+      <input type="checkbox" bind:checked={settings.midiEnabled} onchange={commit} />
+      <span>Send MIDI on section change</span>
+    </label>
+    <p class="help">Overrides manual fader moves in SoundSwitch. Applies the next time the bridge starts.</p>
+    {#if settings.midiEnabled}
+      <details class="levels">
+        <summary>Group levels per section (%)</summary>
+        <p class="help">Blank sends nothing for that group. Uses the deck that drives the beat clock.</p>
+        <table>
+          <thead><tr><th></th>{#each [1, 2, 3, 4] as g}<th>G{g}</th>{/each}</tr></thead>
+          <tbody>
+            {#each SECTIONS as name}
+              <tr>
+                <th scope="row"><span class="dot" style:background={sectionColor(name)}></span>{name}</th>
+                {#each [0, 1, 2, 3] as g}
+                  <td><input type="number" min="0" max="100" step="1" aria-label="{name} Group {g + 1} percent" value={cell(name, g)}
+                    oninput={(e) => setCell(name, g, e.currentTarget.value === "" ? null : e.currentTarget.valueAsNumber)} aria-invalid={!!levelError(cell(name, g))} /></td>
+                {/each}
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+        {#if errors.sectionLevels}<p class="help err">{errors.sectionLevels}</p>{/if}
+      </details>
+    {/if}
+  </fieldset>
+
+  {#if settings.midiEnabled}
+    <div class="learn">
+      <span class="lbl">MIDI learn</span>
+      <p class="help">In SoundSwitch, right-click a Group Intensity fader, choose MIDI learn, then click its button here.{running ? "" : " Start the bridge first."}</p>
+      <div class="btns">
+        {#each [1, 2, 3, 4] as g}<button class="ghost" onclick={() => midiTest(g)} disabled={!running}>Send Group {g}</button>{/each}
+      </div>
+      {#if testMsg}<p class="help err" role="alert">{testMsg}</p>{/if}
+    </div>
+  {/if}
+
   <details class="group adv">
     <summary>Advanced</summary>
     <div class="field">
@@ -128,6 +190,13 @@
   .adv[open] summary { margin-bottom: var(--s3); }
   .adv .field { margin-bottom: var(--s3); }
   .check { display: flex; gap: var(--s2); align-items: center; font-weight: 400; }
+  .levels table { border-collapse: collapse; margin-top: var(--s2); }
+  .levels th { font-weight: 400; text-align: left; padding: 2px var(--s2) 2px 0; font-size: 13px; }
+  .levels thead th { text-align: center; color: var(--muted); }
+  .levels td input { width: 4.5em; box-sizing: border-box; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: var(--s2); }
+  .learn { display: grid; gap: var(--s1); }
+  .btns { display: flex; flex-wrap: wrap; gap: var(--s2); }
   .restore { justify-self: start; }
   .note { margin: 0; padding: var(--s2) var(--s3); border-radius: var(--r); border: 1px solid var(--bad); color: var(--bad); }
   .detail { overflow-wrap: anywhere; font-size: 12px; }

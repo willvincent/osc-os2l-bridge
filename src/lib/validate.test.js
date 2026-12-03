@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { pruneDismissed } from "./notices.js";
-import { addrError, portError, validate, DEFAULTS } from "./validate.js";
+import { addrError, levelError, portError, sectionNameError, validate, DEFAULTS } from "./validate.js";
 
 describe("validate", () => {
   test("ports", () => {
@@ -26,5 +26,17 @@ describe("validate", () => {
     expect(validate({ ...DEFAULTS, decks: 3 }).decks).toBeTruthy();
     expect(validate({ ...DEFAULTS, target: "manual" }).manualAddr).toBeTruthy();
     expect(validate({ ...DEFAULTS, target: "auto", manualAddr: "junk" })).toEqual({});
+  });
+  // Same cases as section_level_validation in src-tauri/src/settings.rs.
+  test("section levels", () => {
+    for (const [name, v] of [["Verse", 0], ["chorus", 100], ["PRE-CHORUS", 50], ["Trim", 1]]) {
+      expect(sectionNameError(name) || levelError(v), `${name} ${v}`).toBe("");
+      expect(validate({ ...DEFAULTS, sectionLevels: { [name]: [v, null, null, null] } })).toEqual({});
+    }
+    expect(levelError(null)).toBe("");
+    expect(levelError("")).toBe("");
+    for (const [name, v] of [["Verse", 101], ["Nope", 50], ["", 50], ["Pre Chorus", 50], ["Verse", -1], ["Verse", 50.5]]) {
+      expect(validate({ ...DEFAULTS, sectionLevels: { [name]: [v, null, null, null] } }).sectionLevels, `${name} ${v}`).toBeTruthy();
+    }
   });
 });

@@ -20,3 +20,6 @@ export function textColor(bg) {
   const l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
   return 1.05 / (l + 0.05) >= 3 ? "#fff" : "#111";
 }
+
+// Canonical names, same list as SECTIONS in src-tauri/src/settings.rs.
+export const SECTIONS = ["Intro", "Outro", "Buildup", "Drop", "Groove", "Breakdown", "Pre-Chorus", "Post-Chorus", "Chorus", "Verse", "Bridge", "Break", "Instrumental", "Trim"];

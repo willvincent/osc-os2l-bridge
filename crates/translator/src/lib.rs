@@ -305,6 +305,36 @@ impl Deck {
     }
 }
 
+/// Loudness of deck `i` (0-based): line fader x its crossfader side (decks 1 and 3 on the 0.0 side), 0 unless playing.
+pub fn deck_gain(i: usize, playing: bool, line: f64, crossfader: f64) -> f64 {
+    let side = if i & 1 == 0 {
+        2.0 * (1.0 - crossfader)
+    } else {
+        2.0 * crossfader
+    };
+    if playing {
+        line * side.min(1.0)
+    } else {
+        0.0
+    }
+}
+
+/// The deck that drives the beat clock (and the app's section lighting): the loudest one above 0.05, sticky to the
+/// current driver within a 0.1 margin.
+pub fn pick_driver(gains: &[f64], cur: Option<usize>) -> Option<usize> {
+    let (mut best, mut best_gain) = (None, 0.05);
+    for (i, &g) in gains.iter().enumerate() {
+        if g > best_gain {
+            best = Some(i);
+            best_gain = g;
+        }
+    }
+    match cur.and_then(|c| gains.get(c).map(|&g| (c, g))) {
+        Some((c, g)) if g > 0.05 && best_gain <= g + 0.1 => Some(c),
+        _ => best,
+    }
+}
+
 pub struct Translator {
     num_decks: usize,
     decks: Vec<Deck>,
@@ -382,37 +412,15 @@ impl Translator {
             .collect()
     }
 
-    /// Deck that drives `Beat`: playing and loudest (line fader x crossfader side), sticky within a 0.1 margin.
+    /// Deck that drives `Beat` (see `pick_driver`).
     fn audible(&mut self) -> Option<usize> {
-        let gain = |i: usize, s: &Translator| {
-            let d = &s.decks[i];
-            let side = if i & 1 == 0 {
-                2.0 * (1.0 - s.crossfader)
-            } else {
-                2.0 * s.crossfader
-            };
-            if d.playing {
-                d.line * side.min(1.0)
-            } else {
-                0.0
-            }
-        };
-        let (mut best, mut best_gain) = (None, 0.05);
-        for i in 0..self.num_decks {
-            let g = gain(i, self);
-            if g > best_gain {
-                best = Some(i);
-                best_gain = g;
-            }
-        }
-        if let Some(cur) = self.driver {
-            if cur < self.num_decks && gain(cur, self) > 0.05 && best_gain <= gain(cur, self) + 0.1
-            {
-                return self.driver;
-            }
-        }
-        self.driver = best;
-        best
+        let gains: Vec<f64> = self.decks[..self.num_decks]
+            .iter()
+            .enumerate()
+            .map(|(i, d)| deck_gain(i, d.playing, d.line, self.crossfader))
+            .collect();
+        self.driver = pick_driver(&gains, self.driver);
+        self.driver
     }
 
     pub fn handle(&mut self, t: f64, address: &str, args: &[Arg]) -> Vec<Output> {

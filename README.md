@@ -87,6 +87,21 @@ SoundSwitch matches scripts by file path. The bridge matches the title, artist a
 
 Settings are locked while the bridge is running; changes apply the next time you press Start. They are stored in `settings.json` in the app's config folder, which macOS derives from the bundle identifier `com.willvincent.osc-os2l-bridge`.
 
+## Section lighting (MIDI)
+
+Opt-in (Settings > Section lighting). When djay enters a TrackSense section on the deck that drives the beat clock, the bridge sends MIDI control changes on a virtual port named "OSC to OS2L Bridge", so MIDI-mapped Group intensity faders in SoundSwitch can change per section. Set a percent (0-100) per group for each section; blank cells send nothing. Sections on other decks are ignored.
+
+| Group | MIDI CC (channel 1) |
+| --- | --- |
+| 1 | 102 |
+| 2 | 103 |
+| 3 | 104 |
+| 4 | 105 |
+
+MIDI learn: in SoundSwitch right-click Group 2 Intensity, choose MIDI learn, then click "Send Group 2" in the bridge (the bridge must be running). Repeat for each group.
+
+Warning: this overrides manual fader moves in SoundSwitch. The setting applies the next time the bridge starts. If SoundSwitch doesn't see the port, restart SoundSwitch after enabling (something to try, not a confirmed fix).
+
 ## Command line
 
 `osc-os2l-bridge-cli` is the same bridge without the window.

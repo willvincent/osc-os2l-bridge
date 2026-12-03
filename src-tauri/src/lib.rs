@@ -1,4 +1,5 @@
 mod engine;
+mod midi;
 mod section_colors;
 mod settings;
 
@@ -93,7 +94,8 @@ impl App {
         }
     }
 
-    fn save_settings(&self, s: Settings) -> Result<(), String> {
+    fn save_settings(&self, mut s: Settings) -> Result<(), String> {
+        s.normalize();
         s.validate()?;
         s.save(&self.settings_path)?;
         *guard(&self.settings) = s;
@@ -103,6 +105,9 @@ impl App {
 
     /// Starts and then saves `s`. Already running is refused first, before anything is validated or saved.
     fn start(&self, s: &Settings) -> Result<(), String> {
+        let mut s = s.clone();
+        s.normalize();
+        let s = &s;
         let _l = guard(&self.lifecycle);
         self.reap(); // Start works right after a crash
         if guard(&self.engine).is_some() {
@@ -122,6 +127,13 @@ impl App {
         *guard(&self.settings) = s.clone();
         *guard(&self.warning) = s.save(&self.settings_path).err().unwrap_or_default();
         Ok(())
+    }
+
+    fn midi_test(&self, group: u8) -> Result<(), String> {
+        match guard(&self.engine).as_ref() {
+            Some(e) => e.midi_test(group),
+            None => Err("The bridge isn't running. Start it first.".into()),
+        }
     }
 
     fn stop(&self) {
@@ -161,6 +173,11 @@ fn stop_bridge(app: AppHandle, state: State<App>) {
 }
 
 #[tauri::command]
+fn midi_test(state: State<App>, group: u8) -> Result<(), String> {
+    state.midi_test(group)
+}
+
+#[tauri::command]
 fn get_status(state: State<App>) -> Snapshot {
     state.snapshot()
 }
@@ -183,6 +200,7 @@ pub fn run() {
             save_settings,
             start_bridge,
             stop_bridge,
+            midi_test,
             get_status
         ])
         .run(tauri::generate_context!())
@@ -371,6 +389,12 @@ mod tests {
         );
         app.save_settings(Settings::default()).unwrap();
         assert!(app.snapshot().warning.is_empty());
+    }
+
+    #[test]
+    fn midi_test_errors_when_not_running() {
+        let app = App::init(cfg("miditest"));
+        assert!(app.midi_test(1).unwrap_err().contains("isn't running"));
     }
 
     #[test]

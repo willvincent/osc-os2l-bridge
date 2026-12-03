@@ -1,7 +1,30 @@
 //! User settings: defaults, validation and JSON persistence in the app config dir.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::Path;
+
+/// djay's TrackSense section names. Mirrored in src/lib/sections.js.
+pub const SECTIONS: [&str; 14] = [
+    "Intro",
+    "Outro",
+    "Buildup",
+    "Drop",
+    "Groove",
+    "Breakdown",
+    "Pre-Chorus",
+    "Post-Chorus",
+    "Chorus",
+    "Verse",
+    "Bridge",
+    "Break",
+    "Instrumental",
+    "Trim",
+];
+
+fn canonical_section(name: &str) -> Option<&'static str> {
+    SECTIONS.into_iter().find(|s| s.eq_ignore_ascii_case(name))
+}
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[serde(rename_all = "lowercase")]
@@ -24,6 +47,10 @@ pub struct Settings {
     /// Empty = djay's default library location.
     pub db_path: String,
     pub auto_start: bool,
+    /// Send MIDI CC on section change (opens a virtual MIDI port while the bridge runs).
+    pub midi_enabled: bool,
+    /// Section name -> percent (0-100) for Group 1-4; a blank cell sends nothing for that group.
+    pub section_levels: BTreeMap<String, [Option<u8>; 4]>,
 }
 
 impl Default for Settings {
@@ -36,6 +63,8 @@ impl Default for Settings {
             manual_addr: String::new(),
             db_path: String::new(),
             auto_start: false,
+            midi_enabled: false,
+            section_levels: BTreeMap::new(),
         }
     }
 }
@@ -51,7 +80,23 @@ impl Settings {
         if self.target == Target::Manual && !valid_addr(self.manual_addr.trim()) {
             return Err("Manual target must look like HOST:PORT (IPv6 in brackets; a zone must be the numeric interface index, e.g. [fe80::1%4]:5000)".into());
         }
+        for (name, levels) in &self.section_levels {
+            if canonical_section(name).is_none() {
+                return Err(format!("Unknown section name: {name}"));
+            }
+            if levels.iter().flatten().any(|&p| p > 100) {
+                return Err("Section levels must be 0-100".into());
+            }
+        }
         Ok(())
+    }
+
+    /// Stores section names in their canonical spelling (call before `validate`; unknown names are left for it).
+    pub fn normalize(&mut self) {
+        self.section_levels = std::mem::take(&mut self.section_levels)
+            .into_iter()
+            .map(|(k, v)| (canonical_section(&k).map_or(k, str::to_string), v))
+            .collect();
     }
 
     /// Missing file gives the defaults. A file that does not parse is moved to `settings.json.bad` (so the next
@@ -232,5 +277,46 @@ mod tests {
             }
         );
         let _ = std::fs::remove_dir_all(tmp("rt"));
+    }
+
+    #[test]
+    fn v0_2_0_file_without_midi_fields_loads_with_defaults() {
+        let p = tmp("old").join("settings.json");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, r#"{"oscPort":9000,"decks":2,"target":"manual","serviceFilter":"","manualAddr":"h:1","dbPath":"","autoStart":true}"#).unwrap();
+        let s = Settings::load(&p);
+        assert_eq!((s.osc_port, s.decks, s.auto_start), (9000, 2, true));
+        assert!(!s.midi_enabled && s.section_levels.is_empty());
+        assert!(p.exists(), "not moved to .bad");
+        let _ = std::fs::remove_dir_all(tmp("old"));
+    }
+
+    // Same cases as src/lib/validate.test.js ("section levels").
+    #[test]
+    fn section_level_validation() {
+        let with = |name: &str, v: Option<u8>| Settings {
+            section_levels: [(name.to_string(), [v, None, None, None])].into(),
+            ..Default::default()
+        };
+        for (name, v) in [
+            ("Verse", 0),
+            ("chorus", 100),
+            ("PRE-CHORUS", 50),
+            ("Trim", 1),
+        ] {
+            assert!(with(name, Some(v)).validate().is_ok(), "{name} {v}");
+        }
+        assert!(with("Verse", None).validate().is_ok());
+        for (name, v) in [("Verse", 101), ("Nope", 50), ("", 50), ("Pre Chorus", 50)] {
+            assert!(with(name, Some(v)).validate().is_err(), "{name} {v}");
+        }
+        // negatives and fractions never reach validate: they do not parse into u8
+        for bad in ["-1", "50.5", "\"x\""] {
+            let j = format!(r#"{{"sectionLevels":{{"Verse":[{bad},null,null,null]}}}}"#);
+            assert!(serde_json::from_str::<Settings>(&j).is_err(), "{bad}");
+        }
+        let mut s = with("pre-chorus", Some(5));
+        s.normalize();
+        assert_eq!(s.section_levels.keys().collect::<Vec<_>>(), ["Pre-Chorus"]);
     }
 }

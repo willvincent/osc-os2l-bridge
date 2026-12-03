@@ -23,6 +23,7 @@ plist = "1"
 bridge = { path = "../crates/bridge" }
 os2l = { path = "../crates/os2l" }
 translator = { path = "../crates/translator" }
+midir = "0.11.2"
 
 [dev-dependencies]
 rosc = "0.11"

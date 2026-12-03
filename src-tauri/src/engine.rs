@@ -4,6 +4,7 @@
 //! UDP reader and the bridge) and the path resolver is wrapped to see whether lookups succeed. Nothing in
 //! `crates/` is changed for that.
 
+use crate::midi::{self, percent_to_cc, Sink, GROUP_CC};
 use crate::section_colors;
 use crate::settings::{Settings, Target};
 use bridge::bridge::{join_threads, lock};
@@ -25,12 +26,42 @@ struct Deck {
     playing: bool,
     bpm: f64,
     level: f64,
+    /// Line fader as last seen; the translator assumes 1.0 until djay sends one.
+    line: Option<f64>,
     section: String,
+}
+
+/// Section lighting: sends CC for the section of the deck that drives the beat clock.
+struct Lighting {
+    /// lowercase section name -> CC value per group
+    table: HashMap<String, [Option<u8>; 4]>,
+    sink: Sink,
+    /// Decks followed (the rest never drive).
+    decks: usize,
+    /// (driving deck, its section) last handled, so only changes are sent.
+    last: Option<(usize, String)>,
+}
+
+impl Lighting {
+    fn send(&self, section: &str) {
+        let Some(levels) = self.table.get(&section.to_lowercase()) else {
+            return;
+        };
+        let mut sink = guard(&self.sink);
+        for (cc, v) in GROUP_CC.iter().zip(levels) {
+            if let Some(v) = v {
+                sink.cc(*cc, *v);
+            }
+        }
+    }
 }
 
 #[derive(Default)]
 struct Tap {
     decks: [Deck; 4],
+    crossfader: Option<f64>,
+    driver: Option<usize>,
+    lighting: Option<Lighting>,
     last_osc: Option<Instant>,
     window_count: u32,
     msgs_per_sec: u32,
@@ -51,6 +82,10 @@ impl Tap {
     fn observe(&mut self, address: &str, args: &[Arg]) {
         self.last_osc = Some(Instant::now());
         self.window_count += 1;
+        if address == "/djay/mixer/crossfader" {
+            self.crossfader = num(args).or(self.crossfader);
+            return self.relight();
+        }
         let Some((n, key)) = deck_key(address) else {
             return;
         };
@@ -73,8 +108,33 @@ impl Tap {
             ("playback/segment/type", _) => d.section.clear(),
             ("playback/playing", _) => d.playing = num(args).is_some_and(|v| v > 0.5),
             ("playback/bpm", _) => d.bpm = num(args).map_or(d.bpm, |v| v.max(0.0)),
-            ("lineFader", _) => d.level = num(args).map_or(d.level, |v| v.clamp(0.0, 1.0)),
+            ("lineFader", _) => {
+                d.level = num(args).map_or(d.level, |v| v.clamp(0.0, 1.0));
+                d.line = num(args).or(d.line);
+            }
             _ => {}
+        }
+        self.relight();
+    }
+
+    /// Picks the driving deck with the translator's beat-clock rule and sends its section if that changed.
+    fn relight(&mut self) {
+        let Some(l) = &mut self.lighting else {
+            return;
+        };
+        let cross = self.crossfader.unwrap_or(0.5);
+        let gains: Vec<f64> = self.decks[..l.decks]
+            .iter()
+            .enumerate()
+            .map(|(i, d)| translator::deck_gain(i, d.playing, d.line.unwrap_or(1.0), cross))
+            .collect();
+        self.driver = translator::pick_driver(&gains, self.driver);
+        let now = self.driver.map(|i| (i, self.decks[i].section.clone()));
+        if now != l.last {
+            if let Some((_, section)) = &now {
+                l.send(section);
+            }
+            l.last = now;
         }
     }
 
@@ -128,7 +188,7 @@ impl PathResolver for Tracked {
     }
 }
 
-fn guard<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+fn guard<T: ?Sized>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -197,6 +257,9 @@ pub struct Engine {
     disc: Option<Arc<Discovery>>,
     decks: usize,
     db_warning: String,
+    midi_warning: String,
+    /// The virtual MIDI port while section lighting is on; dropping it removes the port.
+    midi: Option<Sink>,
     section_colors: Mutex<section_colors::Cache>,
     /// Manual mode: the fixed address, shown before the client has dialed it.
     manual_addr: String,
@@ -208,6 +271,13 @@ pub struct Engine {
 impl Engine {
     /// Binds the OSC port first so a failure leaves nothing running.
     pub fn start(s: &Settings) -> Result<Engine, String> {
+        Self::start_with(s, midi::open)
+    }
+
+    fn start_with(
+        s: &Settings,
+        open_midi: impl FnOnce() -> Result<Sink, String>,
+    ) -> Result<Engine, String> {
         s.validate()?;
         let sock = UdpSocket::bind(("0.0.0.0", s.osc_port)).map_err(|e| match e.kind() {
             std::io::ErrorKind::AddrInUse => format!("OSC port {} is already in use", s.osc_port),
@@ -222,6 +292,17 @@ impl Engine {
             String::new()
         } else {
             "djay library database not found; file paths cannot be resolved".into()
+        };
+        let (midi, midi_warning) = if s.midi_enabled {
+            match open_midi() {
+                Ok(m) => (Some(m), String::new()),
+                Err(e) => (
+                    None,
+                    format!("section lighting: cannot create the MIDI port ({e})"),
+                ),
+            }
+        } else {
+            (None, String::new())
         };
         let cfg = os2l::Config::default();
         let (disc, client) = match s.target {
@@ -246,6 +327,16 @@ impl Engine {
         let drops: Arc<AtomicU64> = b.osc_drops.clone();
         let stop = Arc::new(AtomicBool::new(false));
         let tap: Arc<Mutex<Tap>> = Default::default();
+        guard(&tap).lighting = midi.clone().map(|sink| Lighting {
+            table: s
+                .section_levels
+                .iter()
+                .map(|(k, v)| (k.to_lowercase(), v.map(|p| p.map(percent_to_cc))))
+                .collect(),
+            sink,
+            decks,
+            last: None,
+        });
 
         let (tx_in, rx_in) = mpsc::sync_channel(4096);
         let (tx_out, rx_out) = mpsc::sync_channel(4096);
@@ -290,6 +381,8 @@ impl Engine {
             disc,
             decks,
             db_warning,
+            midi_warning,
+            midi,
             section_colors: Mutex::default(),
             #[cfg(test)]
             stop_delay: Duration::ZERO,
@@ -342,11 +435,15 @@ impl Engine {
                 section: d.section.clone(),
             })
             .collect();
-        let warning = [self.db_warning.as_str(), st.warning.as_str()]
-            .into_iter()
-            .filter(|w| !w.is_empty())
-            .collect::<Vec<_>>()
-            .join("; ");
+        let warning = [
+            self.db_warning.as_str(),
+            self.midi_warning.as_str(),
+            st.warning.as_str(),
+        ]
+        .into_iter()
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join("; ");
         Snapshot {
             state,
             running: true,
@@ -365,6 +462,19 @@ impl Engine {
             warning,
             section_colors: guard(&self.section_colors).get(&section_colors::default_plist()),
         }
+    }
+
+    /// Sends one CC for `group` (1-4) at full value, so SoundSwitch's MIDI learn can capture it.
+    pub fn midi_test(&self, group: u8) -> Result<(), String> {
+        let cc = *GROUP_CC
+            .get(usize::from(group).wrapping_sub(1))
+            .ok_or("Group must be 1 to 4")?;
+        let sink = self
+            .midi
+            .as_ref()
+            .ok_or("The MIDI port isn't open. Turn on \"Send MIDI on section change\" and start the bridge.")?;
+        guard(sink).cc(cc, 127);
+        Ok(())
     }
 
     /// Stops all threads and drops the OS2L client and discovery. Returns the last error text, if a thread panicked.
@@ -386,6 +496,7 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::midi::mock;
     use os2l::mock::MockSoundSwitch;
     use rosc::{encoder, OscMessage, OscPacket, OscType};
 
@@ -449,6 +560,155 @@ mod tests {
         t.observe("/djay/turntable1/song/loaded", &[Arg::F(0.0)]);
         assert!(t.decks[0].section.is_empty(), "eject clears");
         assert_eq!(t.decks[1].section, "Verse");
+    }
+
+    /// A tap with section lighting: Verse = G1 100%, Chorus = G2 100% / G3 50%, Drop has no cells.
+    fn lit_tap() -> (Tap, mock::Log) {
+        let (sink, log) = mock::sink();
+        let t = Tap {
+            lighting: Some(Lighting {
+                table: HashMap::from([
+                    ("verse".into(), [Some(127), Some(0), Some(0), Some(0)]),
+                    ("chorus".into(), [Some(0), Some(127), Some(64), None]),
+                    ("drop".into(), [None; 4]),
+                ]),
+                sink,
+                decks: 4,
+                last: None,
+            }),
+            ..Default::default()
+        };
+        (t, log)
+    }
+
+    fn seg(n: usize, name: &str) -> (String, Vec<Arg>) {
+        (
+            format!("/djay/turntable{n}/playback/segment/type"),
+            vec![Arg::S(name.into())],
+        )
+    }
+
+    fn play(t: &mut Tap, n: usize, fader: f64) {
+        t.observe(
+            &format!("/djay/turntable{n}/playback/playing"),
+            &[Arg::F(1.0)],
+        );
+        t.observe(
+            &format!("/djay/mixer/turntable{n}/lineFader"),
+            &[Arg::F(fader as f32)],
+        );
+    }
+
+    fn take(log: &mock::Log) -> Vec<(u8, u8)> {
+        std::mem::take(&mut *log.lock().unwrap())
+    }
+
+    #[test]
+    fn lighting_sends_on_change_only_and_ignores_case() {
+        let (mut t, log) = lit_tap();
+        play(&mut t, 1, 1.0);
+        let (a, v) = seg(1, "VERSE");
+        t.observe(&a, &v);
+        assert_eq!(take(&log), [(102, 127), (103, 0), (104, 0), (105, 0)]);
+        t.observe(&a, &v);
+        t.observe("/djay/turntable1/playback/bpm", &[Arg::F(120.0)]);
+        assert!(take(&log).is_empty(), "same section again sends nothing");
+        let (a, v) = seg(1, "chorus");
+        t.observe(&a, &v);
+        assert_eq!(
+            take(&log),
+            [(102, 0), (103, 127), (104, 64)],
+            "blank G4 sends nothing"
+        );
+    }
+
+    #[test]
+    fn lighting_blank_cleared_and_unknown_send_nothing() {
+        let (mut t, log) = lit_tap();
+        play(&mut t, 1, 1.0);
+        for name in ["Drop", "Intro", ""] {
+            let (a, v) = seg(1, name);
+            t.observe(&a, &v);
+        }
+        t.observe("/djay/turntable1/playback/segment/type", &[]);
+        assert!(take(&log).is_empty());
+        let (a, v) = seg(1, "Verse");
+        t.observe(&a, &v);
+        take(&log);
+        t.observe("/djay/turntable1/playback/segment/type", &[]);
+        assert!(take(&log).is_empty(), "clearing sends nothing");
+        t.observe(&a, &v);
+        assert_eq!(
+            take(&log).len(),
+            4,
+            "the same section after a clear is a change"
+        );
+    }
+
+    #[test]
+    fn lighting_follows_only_the_driving_deck() {
+        let (mut t, log) = lit_tap();
+        play(&mut t, 1, 1.0); // deck 1 (crossfader 0.5: full gain)
+        let (a, v) = seg(1, "Verse");
+        t.observe(&a, &v);
+        take(&log);
+        let (a, v) = seg(2, "Chorus"); // deck 2 is not playing: cueing in headphones
+        t.observe(&a, &v);
+        assert!(take(&log).is_empty());
+        play(&mut t, 2, 0.5); // quieter than deck 1: deck 1 keeps driving
+        let (a, v) = seg(2, "Verse");
+        t.observe(&a, &v);
+        assert!(take(&log).is_empty());
+        t.observe("/djay/mixer/turntable1/lineFader", &[Arg::F(0.0)]);
+        assert_eq!(
+            take(&log)[0],
+            (102, 127),
+            "deck 2 takes over and its current section (Verse) is sent at once"
+        );
+        let (a, v) = seg(1, "Chorus");
+        t.observe(&a, &v);
+        assert!(take(&log).is_empty(), "deck 1 no longer drives");
+        let (a, v) = seg(2, "Chorus");
+        t.observe(&a, &v);
+        assert_eq!(take(&log)[1], (103, 127));
+    }
+
+    #[test]
+    fn lighting_off_does_not_panic() {
+        let mut t = Tap::default();
+        play(&mut t, 1, 1.0);
+        let (a, v) = seg(1, "Verse");
+        t.observe(&a, &v);
+    }
+
+    fn lit_settings(port: u16) -> Settings {
+        Settings {
+            osc_port: port,
+            target: Target::Manual,
+            manual_addr: "127.0.0.1:9".into(),
+            db_path: "/nonexistent/db".into(),
+            midi_enabled: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn midi_test_sends_one_cc_per_group_and_port_failure_is_a_warning() {
+        let probe = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+        let (sink, log) = mock::sink();
+        let e = Engine::start_with(&lit_settings(port), || Ok(sink)).unwrap();
+        e.midi_test(2).unwrap();
+        e.midi_test(4).unwrap();
+        assert_eq!(take(&log), [(103, 127), (105, 127)]);
+        assert!(e.midi_test(0).is_err() && e.midi_test(5).is_err());
+        assert_eq!(e.stop(), None);
+
+        let e = Engine::start_with(&lit_settings(port), || Err("no CoreMIDI".into())).unwrap();
+        assert!(e.snapshot().warning.contains("no CoreMIDI"));
+        assert!(e.midi_test(1).is_err(), "no port, no test message");
+        e.stop();
     }
 
     #[test]

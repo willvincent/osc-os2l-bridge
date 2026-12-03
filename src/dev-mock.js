@@ -1,6 +1,6 @@
 // Browser-only stand-in for the Tauri backend (see main.js). Query: ?decks=2 ?state=reconnecting ?error=1 ?warn=1
 const q = new URLSearchParams(location.search);
-let settings = { oscPort: 8000, decks: Number(q.get("decks")) || 4, target: "auto", serviceFilter: "", manualAddr: "", dbPath: "", autoStart: false };
+let settings = { oscPort: 8000, decks: Number(q.get("decks")) || 4, target: "auto", serviceFilter: "", manualAddr: "", dbPath: "", autoStart: false, midiEnabled: false, sectionLevels: {} };
 let running = q.has("running") || q.has("state");
 let t0 = Date.now();
 const listeners = new Map(); // callback id -> fn
@@ -38,6 +38,7 @@ const commands = {
   },
   start_bridge: ({ settings: s }) => { settings = s; running = true; t0 = Date.now(); emit(); },
   stop_bridge: () => { running = false; emit(); },
+  midi_test: ({ group }) => { if (!running || !settings.midiEnabled) throw "The MIDI port isn't open. Turn on \"Send MIDI on section change\" and start the bridge."; },
   get_status: () => snapshot(),
 };
 

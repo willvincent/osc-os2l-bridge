@@ -1,6 +1,7 @@
+import { SECTIONS } from "./sections.js";
 // Mirrors the backend rules in src-tauri/src/settings.rs (the backend stays the authority).
 
-export const DEFAULTS = { oscPort: 8000, decks: 4, target: "auto", serviceFilter: "", manualAddr: "", dbPath: "", autoStart: false };
+export const DEFAULTS = { oscPort: 8000, decks: 4, target: "auto", serviceFilter: "", manualAddr: "", dbPath: "", autoStart: false, midiEnabled: false, sectionLevels: {} };
 
 export function portError(v) {
   const n = typeof v === "string" ? (v.trim() === "" ? NaN : Number(v)) : v;
@@ -49,6 +50,16 @@ export function addrError(raw) {
   return /^\d+$/.test(port) && portError(port) === "" ? "" : "The port must be 1 to 65535.";
 }
 
+/** A section level cell: blank, or a whole percent 0-100. */
+export function levelError(v) {
+  if (v === null || v === undefined || v === "") return "";
+  return Number.isInteger(v) && v >= 0 && v <= 100 ? "" : "Enter a whole number from 0 to 100.";
+}
+
+export function sectionNameError(name) {
+  return SECTIONS.some((s) => s.toLowerCase() === String(name).toLowerCase()) ? "" : `Unknown section: ${name}`;
+}
+
 /** Field-level messages; an empty object means the settings are valid. */
 export function validate(s) {
   const e = {};
@@ -58,6 +69,10 @@ export function validate(s) {
   if (s.target === "manual") {
     const a = addrError(s.manualAddr ?? "");
     if (a) e.manualAddr = a;
+  }
+  for (const [name, cells] of Object.entries(s.sectionLevels ?? {})) {
+    const m = sectionNameError(name) || (cells ?? []).map(levelError).find(Boolean);
+    if (m) e.sectionLevels = m;
   }
   return e;
 }
