@@ -725,6 +725,283 @@ mod tests {
         assert!(!t.decks[0].scripted);
     }
 
+    /// Override-press count (channel 2 note-ons) in a message log.
+    fn overrides(m: &[[u8; 3]]) -> usize {
+        m.iter().filter(|m| m[0] == 0x91).count()
+    }
+
+    fn load_title(t: &mut Tap, n: usize, title: &str) {
+        t.observe(
+            &format!("/djay/turntable{n}/song/title"),
+            &[Arg::S(title.into())],
+        );
+    }
+
+    fn eject(t: &mut Tap, n: usize) {
+        t.observe(&format!("/djay/turntable{n}/song/loaded"), &[Arg::F(0.0)]);
+    }
+
+    fn mark(r: &mut HashMap<(String, String), (bool, bool)>, title: &str, scripted: bool) {
+        r.insert((title.into(), String::new()), (true, scripted));
+    }
+
+    #[test]
+    fn streaming_track_lights_the_same_on_every_deck() {
+        let mut first = None;
+        for n in 1..=4 {
+            let (mut t, log) = lit_tap();
+            load_title(&mut t, n, "Stream"); // never resolves: no lookup entry
+            play(&mut t, n, 1.0);
+            let mut sent = vec![];
+            for s in ["Verse", "Chorus", "Verse"] {
+                let (a, v) = seg(n, s);
+                t.observe(&a, &v);
+                sent.push(take(&log));
+            }
+            assert_eq!(t.driver, Some(n - 1), "deck {n}");
+            assert!(sent.iter().all(|m| !m.is_empty()) && !t.hub.skipped());
+            assert!(first.get_or_insert(sent.clone()) == &sent, "deck {n}");
+        }
+        // djay's reported default crossfader (0.0, decks 1 and 3 side): decks 2 and 4 are silent by the rule
+        for n in 1..=4 {
+            let (mut t, log) = lit_tap();
+            t.observe("/djay/mixer/crossfader", &[Arg::F(0.0)]);
+            play(&mut t, n, 1.0);
+            let (a, v) = seg(n, "Verse");
+            t.observe(&a, &v);
+            assert_eq!(t.driver.is_some(), n % 2 == 1, "deck {n}");
+            assert_eq!(!take(&log).is_empty(), n % 2 == 1, "deck {n}");
+        }
+    }
+
+    #[test]
+    fn scripted_then_unscripted_on_deck_2_with_and_without_eject() {
+        for eject_between in [true, false] {
+            let (mut t, log) = lit_tap();
+            let mut res = HashMap::new();
+            play(&mut t, 2, 1.0);
+            // an unscripted track engages override with its bank press
+            load_title(&mut t, 2, "U1");
+            let (a, v) = seg(2, "Bridge");
+            t.observe(&a, &v);
+            assert!(mock::is_bank_press(&take(&log), 2));
+            if eject_between {
+                eject(&mut t, 2);
+            }
+            // the scripted track: held, one release press, nothing for any section change
+            load_title(&mut t, 2, "S");
+            mark(&mut res, "S", true);
+            t.sync_scripted(&res);
+            assert!(t.decks[1].scripted && t.hub.skipped());
+            let rel = take(&log);
+            assert_eq!(overrides(&rel), 1, "{rel:?}");
+            for s in ["Bridge", "Break", "Bridge"] {
+                let (a, v) = seg(2, s);
+                t.observe(&a, &v);
+                t.sync_scripted(&res);
+            }
+            assert!(take(&log).is_empty() && t.hub.skipped());
+            if eject_between {
+                eject(&mut t, 2);
+                assert!(!t.decks[1].scripted && !t.hub.skipped());
+            }
+            // the unscripted track: its lookup is late, then answers
+            load_title(&mut t, 2, "U2");
+            assert!(!t.decks[1].scripted && !t.hub.skipped(), "stale flag");
+            t.sync_scripted(&res);
+            assert!(!t.decks[1].scripted && !t.hub.skipped());
+            let (a, v) = seg(2, "Bridge");
+            t.observe(&a, &v);
+            let m = take(&log);
+            assert!(mock::is_bank_press(&m, 2), "one relight press: {m:?}");
+            mark(&mut res, "U2", false);
+            t.sync_scripted(&res);
+            let (a, v) = seg(2, "Break");
+            t.observe(&a, &v);
+            let m = take(&log);
+            assert!(
+                mock::is_bank_press(&m[1..], 3) && overrides(&m) == 0,
+                "{m:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn late_or_missing_lookup_for_a_direct_load_over_a_scripted_track() {
+        // None: never resolves (streaming); Some(false/false): failed; Some(true/true): late scripted result
+        for result in [
+            None,
+            Some((false, false)),
+            Some((true, false)),
+            Some((true, true)),
+        ] {
+            let (mut t, log) = lit_tap();
+            let mut res = HashMap::new();
+            play(&mut t, 2, 1.0);
+            load_title(&mut t, 2, "U0");
+            let (a, v) = seg(2, "Bridge");
+            t.observe(&a, &v);
+            take(&log);
+            load_title(&mut t, 2, "S"); // direct load, no eject
+            mark(&mut res, "S", true);
+            t.sync_scripted(&res);
+            assert_eq!(overrides(&take(&log)), 1);
+            load_title(&mut t, 2, "N"); // direct load over the scripted one
+            assert!(!t.decks[1].scripted && !t.hub.skipped(), "{result:?}");
+            t.sync_scripted(&res); // the stale "S" entry must not come back
+            assert!(!t.decks[1].scripted, "{result:?}");
+            let (a, v) = seg(2, "Bridge");
+            t.observe(&a, &v);
+            assert!(mock::is_bank_press(&take(&log), 2), "{result:?}");
+            if let Some(r) = result {
+                res.insert(("N".into(), String::new()), r);
+            }
+            t.sync_scripted(&res);
+            let m = take(&log);
+            if result == Some((true, true)) {
+                assert!(
+                    t.hub.skipped() && m == [[0x91, 0, 127], [0x81, 0, 0]],
+                    "{m:?}"
+                );
+                eject(&mut t, 2);
+                assert!(!t.hub.skipped());
+            } else {
+                assert!(!t.hub.skipped() && m.is_empty(), "{result:?} {m:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn handovers_with_a_scripted_deck_press_override_once_per_hold() {
+        let (mut t, log) = lit_tap();
+        let mut res = HashMap::new();
+        load_title(&mut t, 1, "U");
+        load_title(&mut t, 2, "S");
+        mark(&mut res, "S", true);
+        t.sync_scripted(&res);
+        play(&mut t, 1, 1.0);
+        let (a, v) = seg(1, "Bridge");
+        t.observe(&a, &v);
+        assert!(mock::is_bank_press(&take(&log), 2));
+        play(&mut t, 2, 0.5);
+        let (a, v) = seg(2, "Bridge");
+        t.observe(&a, &v);
+        play(&mut t, 2, 1.0);
+        assert_eq!(t.driver, Some(0), "within the margin: sticks");
+        t.observe("/djay/mixer/turntable1/lineFader", &[Arg::F(0.85)]);
+        assert_eq!((t.driver, t.hub.skipped()), (Some(1), true));
+        assert_eq!(overrides(&take(&log)), 1, "released on the handover");
+        for s in ["Break", "Bridge"] {
+            let (a, v) = seg(2, s);
+            t.observe(&a, &v);
+        }
+        t.observe("/djay/mixer/turntable2/lineFader", &[Arg::F(0.7)]);
+        assert_eq!((t.driver, t.hub.skipped()), (Some(0), false));
+        let m = take(&log);
+        assert!(mock::is_bank_press(&m, 2), "one relight press: {m:?}");
+        for x in [0.0, 0.2, 0.0] {
+            t.observe("/djay/mixer/crossfader", &[Arg::F(x)]);
+        }
+        assert!(take(&log).is_empty());
+        t.observe("/djay/mixer/crossfader", &[Arg::F(1.0)]); // deck 2 side only
+        assert_eq!((t.driver, t.hub.skipped()), (Some(1), true));
+        for x in [0.9, 1.0, 0.95] {
+            t.observe("/djay/mixer/crossfader", &[Arg::F(x)]);
+        }
+        assert_eq!(overrides(&take(&log)), 1, "once for the hold");
+        // a section without a bank never engages override, so no release either
+        let (mut t, log) = lit_tap();
+        load_title(&mut t, 2, "S");
+        t.sync_scripted(&res);
+        play(&mut t, 1, 1.0);
+        let (a, v) = seg(1, "Verse");
+        t.observe(&a, &v);
+        play(&mut t, 2, 1.0);
+        t.observe("/djay/mixer/turntable1/lineFader", &[Arg::F(0.0)]);
+        assert_eq!((t.driver, t.hub.skipped()), (Some(1), true));
+        assert_eq!(overrides(&take(&log)), 0);
+    }
+
+    #[test]
+    fn override_bookkeeping_survives_pause_toggles_and_port_reopen() {
+        let (open, log, _) = mock::opener();
+        let hub = Arc::new(Hub::new(open));
+        let mut s = Settings {
+            midi_enabled: true,
+            section_levels: BTreeMap::from([(
+                "Bridge".into(),
+                SectionCfg {
+                    bank: Some(2),
+                    groups: [None; 4],
+                },
+            )]),
+            ..Default::default()
+        };
+        hub.apply(&s);
+        let mut t = Tap {
+            followed: 4,
+            hub: hub.clone(),
+            ..Default::default()
+        };
+        let mut res = HashMap::new();
+        mark(&mut res, "S", true);
+        play(&mut t, 2, 1.0);
+        load_title(&mut t, 2, "U");
+        let (a, v) = seg(2, "Bridge");
+        t.observe(&a, &v);
+        assert!(mock::is_bank_press(&take(&log), 2));
+        load_title(&mut t, 2, "S");
+        t.sync_scripted(&res);
+        assert_eq!(overrides(&take(&log)), 1);
+        let (a, v) = seg(2, "Bridge"); // the script's own section, relit if lighting runs over it
+        t.observe(&a, &v);
+        // manual pause and resume in the middle of the script: still held, nothing sent
+        hub.set_paused(true);
+        hub.set_paused(false);
+        assert!(take(&log).is_empty() && hub.skipped());
+        // setting off then on: lights over the script, then one release again
+        s.skip_scripted_tracks = false;
+        hub.apply(&s);
+        assert!(!hub.skipped());
+        assert!(mock::is_bank_press(&take(&log), 2));
+        s.skip_scripted_tracks = true;
+        hub.apply(&s);
+        assert_eq!(overrides(&take(&log)), 1);
+        // port closed and reopened during the script: nothing sent, nothing to release
+        s.midi_enabled = false;
+        hub.apply(&s);
+        s.midi_enabled = true;
+        hub.apply(&s);
+        assert!(take(&log).is_empty());
+        // script ends while paused; resuming relights once
+        hub.set_paused(true);
+        eject(&mut t, 2);
+        load_title(&mut t, 2, "U");
+        let (a, v) = seg(2, "Bridge");
+        t.observe(&a, &v);
+        t.sync_scripted(&res);
+        assert!(take(&log).is_empty());
+        hub.set_paused(false);
+        let m = take(&log);
+        assert!(mock::is_bank_press(&m, 2) && !hub.skipped(), "{m:?}");
+        hub.set_paused(true);
+        assert_eq!(overrides(&take(&log)), 1, "the relight press re-armed it");
+    }
+
+    #[test]
+    fn same_title_on_two_decks_shares_one_scripted_flag() {
+        let (mut t, _log) = lit_tap();
+        let mut res = HashMap::new();
+        mark(&mut res, "T", true);
+        load_title(&mut t, 1, "T");
+        load_title(&mut t, 2, "T");
+        t.sync_scripted(&res);
+        assert!(t.decks[0].scripted && t.decks[1].scripted);
+        mark(&mut res, "T", false); // the tag went away (or another file of that title answered last)
+        t.sync_scripted(&res);
+        assert!(!t.decks[0].scripted && !t.decks[1].scripted);
+    }
+
     #[test]
     fn lighting_sends_on_change_only_and_ignores_case() {
         let (mut t, log) = lit_tap();

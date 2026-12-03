@@ -871,3 +871,144 @@ fn faders_are_wiggled_once_after_subscribe() {
         }
     });
 }
+
+/// A streaming track (the lookup finds no file) played on each deck through the same recording: everything
+/// SoundSwitch receives must be identical apart from the deck number and the fader/crossfader answers.
+#[test]
+fn streaming_track_gets_the_same_answers_on_every_deck() {
+    limited(|| {
+        let run = |n: usize| {
+            let (mock, mut b) = setup(Fake(None));
+            assert!(b.wait_subscribe(WAIT, &AtomicBool::new(false)));
+            b.inline_resolve = true;
+            let (tx, rx) = mpsc::channel();
+            let mut evs = load(n, "Stream", 0.0);
+            let mut rec = replay::load(&format!("{DATA}/osc/02-deck1playing.jsonl")).unwrap();
+            for e in &mut rec {
+                e.address = e.address.replace("turntable1", &format!("turntable{n}"));
+            }
+            evs.extend(rec);
+            replay::feed(evs, &tx, false);
+            drop(tx);
+            b.run(&rx, &AtomicBool::new(false));
+            assert!(mock.wait_for(WAIT, |m| m
+                .iter()
+                .any(|m| matches!(m, Message::Beat { .. }))));
+            std::thread::sleep(Duration::from_millis(300));
+            // Known asymmetry (by design, see the README): until djay sends a fader, SoundSwitch is told deck 1 is up
+            // and the others down, while the beat clock above already treated the playing deck as audible.
+            let level = subscribed(&mock.received(), &format!("deck {n} level"));
+            assert_eq!(
+                level.last(),
+                Some(&Value::Num(if n == 1 { 1.0 } else { 0.0 })),
+                "deck {n}"
+            );
+            // (message text with the deck number masked, without the fader answers)
+            mock.received()
+                .iter()
+                .map(|m| format!("{m:?}"))
+                .filter(|s| !s.contains("level") && !s.contains("crossfader"))
+                .map(|s| s.replace(&format!("deck {n} "), "deck N "))
+                .filter(|s| s.contains("deck N ") || s.contains("Beat")) // the other decks' idle snapshots differ per run
+                .collect::<Vec<_>>()
+        };
+        let first = run(1);
+        assert!(first.iter().any(|s| s.contains("Beat")));
+        assert!(first.iter().any(|s| s.contains("deck N play")));
+        for n in 2..=4 {
+            assert_eq!(
+                first,
+                run(n),
+                "deck {n} is answered differently from deck 1"
+            );
+        }
+    });
+}
+
+/// Resolves titles from a fixed table; any other title is "streaming" (no file).
+struct Table(Vec<(&'static str, String)>);
+
+impl PathResolver for Table {
+    fn resolve(&self, title: &str, _: &str, _: f64) -> Option<String> {
+        self.0
+            .iter()
+            .find(|(t, _)| *t == title)
+            .map(|(_, p)| p.clone())
+    }
+}
+
+/// Deck 2 plays a scripted file, is ejected, then gets an unscripted file, a streaming track loaded directly over
+/// it, and the scripted file again: path and id answers always belong to the current track, and the deck's
+/// level answers are only ever djay's.
+#[test]
+fn deck_2_answers_follow_the_track_after_a_scripted_one() {
+    limited(|| {
+        const NIL: &str = "{00000000-0000-0000-0000-000000000000}";
+        const ID: &str = "{AAAAAAAA-0000-0000-0000-00000000000B}";
+        let dir = std::env::temp_dir().join(format!("e2e-deck2-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (scripted, plain) = (dir.join("s.mp3"), dir.join("p.mp3"));
+        tagged_mp3(&scripted, ID);
+        std::fs::write(&plain, b"not tagged").unwrap();
+        let (sp, pp) = (
+            scripted.to_str().unwrap().to_string(),
+            plain.to_str().unwrap().to_string(),
+        );
+        let table = Table(vec![("S", sp.clone()), ("P", pp.clone())]);
+        let (mock, mut b) = setup_with(table, 4);
+        assert!(b.wait_subscribe(WAIT, &AtomicBool::new(false)));
+        b.inline_resolve = true;
+        let (tx, rx) = mpsc::channel();
+        let mut evs = vec![ev(
+            0.0,
+            "/djay/mixer/turntable2/lineFader",
+            translator::Arg::F(0.5),
+        )];
+        evs.extend(load(2, "S", 0.1));
+        evs.push(eject(2, 0.2));
+        evs.extend(load(2, "P", 0.3));
+        evs.extend(load(2, "Stream", 0.4)); // no eject in between
+        evs.extend(load(2, "S", 0.5));
+        evs.extend(load(2, "P", 0.6));
+        evs.push(eject(2, 0.7));
+        evs.extend(load(2, "Stream", 0.8));
+        evs.into_iter().for_each(|e| tx.send(e).unwrap());
+        drop(tx);
+        b.run(&rx, &AtomicBool::new(false));
+        std::thread::sleep(Duration::from_millis(300));
+        let got = mock.received();
+        assert_eq!(
+            subscribed(&got, "deck 2 get_filepath"),
+            [on(""), on(&sp), on(""), on(&pp), on(""), on(&sp), on(""), on(&pp), on("")],
+            "snapshot, S, eject, P, (Stream clears), S, (P clears), P, eject; the final Stream adds nothing"
+        );
+        assert_eq!(
+            subscribed(&got, "deck 2 get_text '%SOUNDSWITCH_ID'"),
+            [
+                on(""),
+                on(NIL),
+                on(ID),
+                on(""),
+                on(NIL),
+                on(ID),
+                on(NIL),
+                on(""),
+                on(NIL)
+            ],
+            "snapshot, S (nil, tag), eject, P (nil), S (tag), P (back to nil), eject, Stream (nil)"
+        );
+        let levels = subscribed(&got, "deck 2 level");
+        let half = Value::Num(0.5);
+        assert_eq!(levels.last(), Some(&half));
+        assert_eq!(
+            levels.iter().filter(|v| **v == half).count(),
+            1,
+            "{levels:?}"
+        );
+        assert_eq!(
+            subscribed(&got, "crossfader").len(),
+            3,
+            "snapshot and wiggle only"
+        );
+    });
+}
