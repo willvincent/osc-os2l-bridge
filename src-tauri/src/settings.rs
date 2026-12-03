@@ -57,9 +57,10 @@ pub struct Settings {
     /// Empty = djay's default library location.
     pub db_path: String,
     pub auto_start: bool,
-    /// Send MIDI CC on section change (opens a virtual MIDI port while the bridge runs).
+    /// Send MIDI on section change (a virtual MIDI port exists while this is on).
     pub midi_enabled: bool,
-    /// Section name -> autoloop bank and Group 1-4 percents; blank sends nothing.
+    /// Section name -> autoloop bank and Group 1-4 percents; blank sends nothing. Default: every section at
+    /// 100% on all four groups, no bank (mirrored in DEFAULTS in src/lib/validate.js).
     pub section_levels: BTreeMap<String, SectionCfg>,
 }
 
@@ -74,7 +75,17 @@ impl Default for Settings {
             db_path: String::new(),
             auto_start: false,
             midi_enabled: false,
-            section_levels: BTreeMap::new(),
+            section_levels: SECTIONS
+                .map(|n| {
+                    (
+                        n.to_string(),
+                        SectionCfg {
+                            bank: None,
+                            groups: [Some(100); 4],
+                        },
+                    )
+                })
+                .into(),
         }
     }
 }
@@ -182,6 +193,11 @@ mod tests {
             (8000, 4, Target::Auto, false)
         );
         assert!(s.validate().is_ok());
+        assert_eq!(s.section_levels.len(), 14);
+        assert!(s
+            .section_levels
+            .values()
+            .all(|c| c.bank.is_none() && c.groups == [Some(100); 4]));
     }
 
     #[test]
@@ -299,8 +315,14 @@ mod tests {
         std::fs::write(&p, r#"{"oscPort":9000,"decks":2,"target":"manual","serviceFilter":"","manualAddr":"h:1","dbPath":"","autoStart":true}"#).unwrap();
         let s = Settings::load(&p);
         assert_eq!((s.osc_port, s.decks, s.auto_start), (9000, 2, true));
-        assert!(!s.midi_enabled && s.section_levels.is_empty());
+        assert!(!s.midi_enabled);
+        assert_eq!(s.section_levels, Settings::default().section_levels);
         assert!(p.exists(), "not moved to .bad");
+        std::fs::write(&p, r#"{"sectionLevels":{}}"#).unwrap();
+        assert!(
+            Settings::load(&p).section_levels.is_empty(),
+            "a cleared table stays cleared"
+        );
         let _ = std::fs::remove_dir_all(tmp("old"));
     }
 

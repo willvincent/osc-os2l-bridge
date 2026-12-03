@@ -4,9 +4,10 @@ mod section_colors;
 mod settings;
 
 use engine::{Engine, Snapshot};
+use midi::{Hub, Opener};
 use settings::Settings;
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -24,6 +25,9 @@ struct App {
     /// Serializes start, stop and reaping a dead engine, so a start never races a join that still holds the port.
     /// It is held across joins, so the status path never waits for it (it only `try_lock`s to reap).
     lifecycle: Mutex<()>,
+    /// Section lighting (MIDI port, table): independent of the engine, which only feeds it sections.
+    /// Its lock is a leaf: never hold another of these while calling into it.
+    midi: Arc<Hub>,
 }
 
 fn guard<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -41,6 +45,11 @@ fn try_guard<T>(m: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
 impl App {
     /// Loads settings and, if `auto_start` is on, starts; a failed auto-start shows up in the status.
     fn init(settings_path: PathBuf) -> App {
+        Self::init_with(settings_path, Box::new(midi::open))
+    }
+
+    /// Opens the MIDI port with `open_midi` right away if section lighting is on.
+    fn init_with(settings_path: PathBuf, open_midi: Opener) -> App {
         let settings = Settings::load(&settings_path);
         let app = App {
             settings_path,
@@ -49,7 +58,9 @@ impl App {
             error: Mutex::new(String::new()),
             warning: Mutex::new(String::new()),
             lifecycle: Mutex::new(()),
+            midi: Arc::new(Hub::new(open_midi)),
         };
+        app.midi.apply(&settings);
         if settings.auto_start {
             let _ = app.start(&settings);
         }
@@ -66,14 +77,12 @@ impl App {
             Some(e) => e.snapshot(),
             None => Snapshot::stopped(guard(&self.error).clone()),
         };
-        let w = guard(&self.warning).clone();
-        if !w.is_empty() {
-            snap.warning = if snap.warning.is_empty() {
-                w
-            } else {
-                format!("{}; {w}", snap.warning)
-            };
-        }
+        let (midi, save) = (self.midi.warning(), guard(&self.warning).clone());
+        snap.warning = [snap.warning.as_str(), &midi, &save]
+            .into_iter()
+            .filter(|w| !w.is_empty())
+            .collect::<Vec<_>>()
+            .join("; ");
         snap
     }
 
@@ -98,8 +107,9 @@ impl App {
         s.normalize();
         s.validate()?;
         s.save(&self.settings_path)?;
-        *guard(&self.settings) = s;
+        *guard(&self.settings) = s.clone();
         guard(&self.warning).clear();
+        self.midi.apply(&s); // live, running or not
         Ok(())
     }
 
@@ -113,7 +123,9 @@ impl App {
         if guard(&self.engine).is_some() {
             return Err(ALREADY_RUNNING.into());
         }
-        let r = s.validate().and_then(|_| Engine::start(s));
+        let r = s
+            .validate()
+            .and_then(|_| Engine::start(s, self.midi.clone()));
         let engine = match r {
             Ok(e) => e,
             Err(msg) => {
@@ -126,21 +138,8 @@ impl App {
         // The bridge is running with `s`; a failed save is a warning, not a failed start.
         *guard(&self.settings) = s.clone();
         *guard(&self.warning) = s.save(&self.settings_path).err().unwrap_or_default();
+        self.midi.apply(s); // retries a port that failed to open
         Ok(())
-    }
-
-    fn midi_test(&self, group: u8) -> Result<(), String> {
-        match guard(&self.engine).as_ref() {
-            Some(e) => e.midi_test(group),
-            None => Err("The bridge isn't running. Start it first.".into()),
-        }
-    }
-
-    fn midi_test_bank(&self, bank: u8) -> Result<(), String> {
-        match guard(&self.engine).as_ref() {
-            Some(e) => e.midi_test_bank(bank),
-            None => Err("The bridge isn't running. Start it first.".into()),
-        }
     }
 
     fn stop(&self) {
@@ -181,12 +180,12 @@ fn stop_bridge(app: AppHandle, state: State<App>) {
 
 #[tauri::command]
 fn midi_test(state: State<App>, group: u8) -> Result<(), String> {
-    state.midi_test(group)
+    state.midi.test_group(group)
 }
 
 #[tauri::command]
 fn midi_test_bank(state: State<App>, bank: u8) -> Result<(), String> {
-    state.midi_test_bank(bank)
+    state.midi.test_bank(bank)
 }
 
 #[tauri::command]
@@ -444,11 +443,65 @@ mod tests {
         assert!(app.snapshot().warning.is_empty());
     }
 
+    fn midi_on() -> Settings {
+        Settings {
+            midi_enabled: true,
+            ..Default::default()
+        }
+    }
+
     #[test]
-    fn midi_test_errors_when_not_running() {
-        let app = App::init(cfg("miditest"));
-        assert!(app.midi_test(1).unwrap_err().contains("isn't running"));
-        assert!(app.midi_test_bank(1).unwrap_err().contains("isn't running"));
+    fn midi_port_follows_the_setting_live_without_the_bridge() {
+        let (open, log, closed) = midi::mock::opener();
+        let app = App::init_with(cfg("midilive"), open);
+        assert!(!app.midi.is_open());
+        assert!(app.midi.test_group(1).unwrap_err().contains("Turn on"));
+        app.save_settings(midi_on()).unwrap();
+        assert!(app.midi.is_open(), "opened on save, bridge stopped");
+        app.midi.test_group(3).unwrap();
+        app.midi.test_bank(2).unwrap();
+        assert_eq!(
+            midi::mock::take(&log),
+            [[0xB0, 104, 127], [0x90, 61, 127], [0x80, 61, 0]]
+        );
+        app.save_settings(Settings::default()).unwrap();
+        assert!(!app.midi.is_open());
+        assert_eq!(closed.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn midi_port_opens_at_startup_and_survives_bridge_runs() {
+        let path = cfg("midistart");
+        midi_on().save(&path).unwrap();
+        let (open, _, closed) = midi::mock::opener();
+        let app = App::init_with(path, open);
+        assert!(app.midi.is_open());
+        app.start(&Settings {
+            midi_enabled: true,
+            ..manual(free_port())
+        })
+        .unwrap();
+        app.midi.test_group(1).unwrap();
+        app.stop();
+        assert!(app.midi.is_open());
+        assert_eq!(closed.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn midi_port_failure_is_a_warning_stopped_and_running() {
+        let app = App::init_with(cfg("midifail"), midi::mock::failing());
+        app.save_settings(midi_on()).unwrap();
+        let snap = app.snapshot();
+        assert!(!snap.running && snap.warning.contains("no CoreMIDI"));
+        app.start(&Settings {
+            midi_enabled: true,
+            ..manual(free_port())
+        })
+        .unwrap();
+        let snap = app.snapshot();
+        assert!(snap.running && snap.warning.contains("no CoreMIDI"));
+        assert!(guard(&app.settings).midi_enabled, "the toggle stays on");
+        app.stop();
     }
 
     #[test]

@@ -4,7 +4,7 @@
 //! UDP reader and the bridge) and the path resolver is wrapped to see whether lookups succeed. Nothing in
 //! `crates/` is changed for that.
 
-use crate::midi::{self, percent_to_cc, Sink, BANK_NOTE, GROUP_CC};
+use crate::midi::Hub;
 use crate::section_colors;
 use crate::settings::{Settings, Target};
 use bridge::bridge::{join_threads, lock};
@@ -31,40 +31,15 @@ struct Deck {
     section: String,
 }
 
-/// Section lighting: sends CC for the section of the deck that drives the beat clock.
-struct Lighting {
-    /// lowercase section name -> (autoloop bank 1-4, CC value per group)
-    table: HashMap<String, (Option<u8>, [Option<u8>; 4])>,
-    sink: Sink,
-    /// Decks followed (the rest never drive).
-    decks: usize,
-    /// (driving deck, its section) last handled, so only changes are sent.
-    last: Option<(usize, String)>,
-}
-
-impl Lighting {
-    fn send(&self, section: &str) {
-        let Some((bank, levels)) = self.table.get(&section.to_lowercase()) else {
-            return;
-        };
-        let mut sink = guard(&self.sink);
-        for (cc, v) in GROUP_CC.iter().zip(levels) {
-            if let Some(v) = v {
-                sink.cc(*cc, *v);
-            }
-        }
-        if let Some(b) = bank {
-            sink.press(BANK_NOTE[usize::from(*b - 1)]); // 1..=4 is validated at start
-        }
-    }
-}
-
 #[derive(Default)]
 struct Tap {
     decks: [Deck; 4],
     crossfader: Option<f64>,
     driver: Option<usize>,
-    lighting: Option<Lighting>,
+    /// Decks followed (the rest never drive).
+    followed: usize,
+    /// Section lighting, shared with the app (taken after the tap lock, never before).
+    hub: Arc<Hub>,
     last_osc: Option<Instant>,
     window_count: u32,
     msgs_per_sec: u32,
@@ -122,23 +97,15 @@ impl Tap {
 
     /// Picks the driving deck with the translator's beat-clock rule and sends its section if that changed.
     fn relight(&mut self) {
-        let Some(l) = &mut self.lighting else {
-            return;
-        };
         let cross = self.crossfader.unwrap_or(0.5);
-        let gains: Vec<f64> = self.decks[..l.decks]
+        let gains: Vec<f64> = self.decks[..self.followed]
             .iter()
             .enumerate()
             .map(|(i, d)| translator::deck_gain(i, d.playing, d.line.unwrap_or(1.0), cross))
             .collect();
         self.driver = translator::pick_driver(&gains, self.driver);
-        let now = self.driver.map(|i| (i, self.decks[i].section.clone()));
-        if now != l.last {
-            if let Some((_, section)) = &now {
-                l.send(section);
-            }
-            l.last = now;
-        }
+        self.hub
+            .section(self.driver.map(|i| (i, self.decks[i].section.clone())));
     }
 
     /// Called every ~100 ms with the bridge's connection flag and error text.
@@ -260,9 +227,6 @@ pub struct Engine {
     disc: Option<Arc<Discovery>>,
     decks: usize,
     db_warning: String,
-    midi_warning: String,
-    /// The virtual MIDI port while section lighting is on; dropping it removes the port.
-    midi: Option<Sink>,
     section_colors: Mutex<section_colors::Cache>,
     /// Manual mode: the fixed address, shown before the client has dialed it.
     manual_addr: String,
@@ -273,14 +237,8 @@ pub struct Engine {
 
 impl Engine {
     /// Binds the OSC port first so a failure leaves nothing running.
-    pub fn start(s: &Settings) -> Result<Engine, String> {
-        Self::start_with(s, midi::open)
-    }
-
-    fn start_with(
-        s: &Settings,
-        open_midi: impl FnOnce() -> Result<Sink, String>,
-    ) -> Result<Engine, String> {
+    /// Section lighting goes through `hub`, which the app owns; the engine only feeds it sections.
+    pub fn start(s: &Settings, hub: Arc<Hub>) -> Result<Engine, String> {
         s.validate()?;
         let sock = UdpSocket::bind(("0.0.0.0", s.osc_port)).map_err(|e| match e.kind() {
             std::io::ErrorKind::AddrInUse => format!("OSC port {} is already in use", s.osc_port),
@@ -295,17 +253,6 @@ impl Engine {
             String::new()
         } else {
             "djay library database not found; file paths cannot be resolved".into()
-        };
-        let (midi, midi_warning) = if s.midi_enabled {
-            match open_midi() {
-                Ok(m) => (Some(m), String::new()),
-                Err(e) => (
-                    None,
-                    format!("section lighting: cannot create the MIDI port ({e})"),
-                ),
-            }
-        } else {
-            (None, String::new())
         };
         let cfg = os2l::Config::default();
         let (disc, client) = match s.target {
@@ -329,22 +276,12 @@ impl Engine {
         let status = b.status();
         let drops: Arc<AtomicU64> = b.osc_drops.clone();
         let stop = Arc::new(AtomicBool::new(false));
-        let tap: Arc<Mutex<Tap>> = Default::default();
-        guard(&tap).lighting = midi.clone().map(|sink| Lighting {
-            table: s
-                .section_levels
-                .iter()
-                .map(|(k, v)| {
-                    (
-                        k.to_lowercase(),
-                        (v.bank, v.groups.map(|p| p.map(percent_to_cc))),
-                    )
-                })
-                .collect(),
-            sink,
-            decks,
-            last: None,
-        });
+        hub.clear_last();
+        let tap = Arc::new(Mutex::new(Tap {
+            followed: decks,
+            hub,
+            ..Default::default()
+        }));
 
         let (tx_in, rx_in) = mpsc::sync_channel(4096);
         let (tx_out, rx_out) = mpsc::sync_channel(4096);
@@ -389,8 +326,6 @@ impl Engine {
             disc,
             decks,
             db_warning,
-            midi_warning,
-            midi,
             section_colors: Mutex::default(),
             #[cfg(test)]
             stop_delay: Duration::ZERO,
@@ -443,15 +378,11 @@ impl Engine {
                 section: d.section.clone(),
             })
             .collect();
-        let warning = [
-            self.db_warning.as_str(),
-            self.midi_warning.as_str(),
-            st.warning.as_str(),
-        ]
-        .into_iter()
-        .filter(|w| !w.is_empty())
-        .collect::<Vec<_>>()
-        .join("; ");
+        let warning = [self.db_warning.as_str(), st.warning.as_str()]
+            .into_iter()
+            .filter(|w| !w.is_empty())
+            .collect::<Vec<_>>()
+            .join("; ");
         Snapshot {
             state,
             running: true,
@@ -472,30 +403,6 @@ impl Engine {
         }
     }
 
-    /// Sends one CC for `group` (1-4) at full value, so SoundSwitch's MIDI learn can capture it.
-    pub fn midi_test(&self, group: u8) -> Result<(), String> {
-        let cc = *GROUP_CC
-            .get(usize::from(group).wrapping_sub(1))
-            .ok_or("Group must be 1 to 4")?;
-        guard(self.port()?).cc(cc, 127);
-        Ok(())
-    }
-
-    /// Presses autoloop bank `bank` (1-4) once (note on, note off), so SoundSwitch's MIDI mapping can capture it.
-    pub fn midi_test_bank(&self, bank: u8) -> Result<(), String> {
-        let note = *BANK_NOTE
-            .get(usize::from(bank).wrapping_sub(1))
-            .ok_or("Bank must be 1 to 4")?;
-        guard(self.port()?).press(note);
-        Ok(())
-    }
-
-    fn port(&self) -> Result<&Sink, String> {
-        self.midi.as_ref().ok_or_else(|| {
-            "The MIDI port isn't open. Turn on \"Send MIDI on section change\" and start the bridge.".into()
-        })
-    }
-
     /// Stops all threads and drops the OS2L client and discovery. Returns the last error text, if a thread panicked.
     pub fn stop(self) -> Option<String> {
         self.stop.store(true, Ordering::SeqCst);
@@ -508,6 +415,7 @@ impl Engine {
             .err()
             .map(|_| "the OSC tap thread panicked".to_string());
         drop(self.disc);
+        guard(&self.tap).hub.clear_last();
         r.or(t)
     }
 }
@@ -515,7 +423,8 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::midi::mock;
+    use crate::midi::mock::{self, take};
+    use crate::settings::SectionCfg;
     use os2l::mock::MockSoundSwitch;
     use rosc::{encoder, OscMessage, OscPacket, OscType};
 
@@ -582,28 +491,31 @@ mod tests {
     }
 
     /// A tap with section lighting: Verse = G1 100%, Chorus = G2 100% / G3 50%, Drop has no cells,
-    /// Bridge = bank 2 only, Break = bank 3 plus G1.
+    /// Bridge = bank 2 only, Break = bank 3 plus G1. Other sections are left out.
     fn lit_tap() -> (Tap, mock::Log) {
-        let (sink, log) = mock::sink();
+        let (open, log, _) = mock::opener();
+        let hub = Arc::new(Hub::new(open));
+        let cfg = |bank, groups| SectionCfg { bank, groups };
+        hub.apply(&Settings {
+            midi_enabled: true,
+            section_levels: BTreeMap::from([
+                (
+                    "Verse".into(),
+                    cfg(None, [Some(100), Some(0), Some(0), Some(0)]),
+                ),
+                (
+                    "Chorus".into(),
+                    cfg(None, [Some(0), Some(100), Some(50), None]),
+                ),
+                ("Drop".into(), cfg(None, [None; 4])),
+                ("Bridge".into(), cfg(Some(2), [None; 4])),
+                ("Break".into(), cfg(Some(3), [Some(100), None, None, None])),
+            ]),
+            ..Default::default()
+        });
         let t = Tap {
-            lighting: Some(Lighting {
-                table: HashMap::from([
-                    (
-                        "verse".into(),
-                        (None, [Some(127), Some(0), Some(0), Some(0)]),
-                    ),
-                    (
-                        "chorus".into(),
-                        (None, [Some(0), Some(127), Some(64), None]),
-                    ),
-                    ("drop".into(), (None, [None; 4])),
-                    ("bridge".into(), (Some(2), [None; 4])),
-                    ("break".into(), (Some(3), [Some(127), None, None, None])),
-                ]),
-                sink,
-                decks: 4,
-                last: None,
-            }),
+            followed: 4,
+            hub,
             ..Default::default()
         };
         (t, log)
@@ -625,10 +537,6 @@ mod tests {
             &format!("/djay/mixer/turntable{n}/lineFader"),
             &[Arg::F(fader as f32)],
         );
-    }
-
-    fn take(log: &mock::Log) -> Vec<[u8; 3]> {
-        std::mem::take(&mut *log.lock().unwrap())
     }
 
     #[test]
@@ -737,47 +645,34 @@ mod tests {
         t.observe(&a, &v);
     }
 
-    fn lit_settings(port: u16) -> Settings {
-        Settings {
-            osc_port: port,
-            target: Target::Manual,
-            manual_addr: "127.0.0.1:9".into(),
-            db_path: "/nonexistent/db".into(),
+    #[test]
+    fn table_edit_while_running_applies_to_the_next_section_change() {
+        let (mut t, log) = lit_tap();
+        play(&mut t, 1, 1.0);
+        let (a, v) = seg(1, "Verse");
+        t.observe(&a, &v);
+        take(&log);
+        let mut s = Settings {
             midi_enabled: true,
             ..Default::default()
-        }
-    }
-
-    #[test]
-    fn midi_test_sends_one_cc_per_group_and_port_failure_is_a_warning() {
-        let probe = UdpSocket::bind("127.0.0.1:0").unwrap();
-        let port = probe.local_addr().unwrap().port();
-        drop(probe);
-        let (sink, log) = mock::sink();
-        let e = Engine::start_with(&lit_settings(port), || Ok(sink)).unwrap();
-        e.midi_test(2).unwrap();
-        e.midi_test(4).unwrap();
-        assert_eq!(take(&log), [[0xB0, 103, 127], [0xB0, 105, 127]]);
-        assert!(e.midi_test(0).is_err() && e.midi_test(5).is_err());
-        e.midi_test_bank(1).unwrap();
-        e.midi_test_bank(4).unwrap();
+        };
+        s.section_levels
+            .retain(|k, _| k == "Verse" || k == "Chorus");
+        s.section_levels.get_mut("Chorus").unwrap().bank = Some(4); // Verse keeps the default 100s
+        t.hub.apply(&s); // what saving from the UI does while the engine runs
         assert_eq!(
             take(&log),
             [
-                [0x90, 60, 127],
-                [0x80, 60, 0],
-                [0x90, 63, 127],
-                [0x80, 63, 0]
-            ]
+                [0xB0, 102, 127],
+                [0xB0, 103, 127],
+                [0xB0, 104, 127],
+                [0xB0, 105, 127]
+            ],
+            "the current section changed, so it is re-sent once"
         );
-        assert!(e.midi_test_bank(0).is_err() && e.midi_test_bank(5).is_err());
-        assert_eq!(e.stop(), None);
-
-        let e = Engine::start_with(&lit_settings(port), || Err("no CoreMIDI".into())).unwrap();
-        assert!(e.snapshot().warning.contains("no CoreMIDI"));
-        assert!(e.midi_test(1).is_err(), "no port, no test message");
-        assert!(e.midi_test_bank(1).is_err());
-        e.stop();
+        let (a, v) = seg(1, "Chorus");
+        t.observe(&a, &v);
+        assert_eq!(take(&log)[4..], [[0x90, 63, 127], [0x80, 63, 0]]);
     }
 
     #[test]
@@ -823,7 +718,10 @@ mod tests {
             manual_addr: "127.0.0.1:9".into(),
             ..Default::default()
         };
-        assert!(Engine::start(&s).err().unwrap().contains("already in use"));
+        assert!(Engine::start(&s, Default::default())
+            .err()
+            .unwrap()
+            .contains("already in use"));
     }
 
     #[test]
@@ -840,7 +738,7 @@ mod tests {
             db_path: "/nonexistent/db".into(),
             ..Default::default()
         };
-        let e = Engine::start(&s).unwrap();
+        let e = Engine::start(&s, Default::default()).unwrap();
         let send = |addr: &str, arg: OscType| {
             let p = encoder::encode(&OscPacket::Message(OscMessage {
                 addr: addr.into(),

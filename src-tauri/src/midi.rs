@@ -1,6 +1,11 @@
 //! MIDI output for section lighting: one virtual CoreMIDI port, CC and note messages on channel 1.
+//!
+//! The port belongs to the app-wide `Hub`, not to the bridge: it exists whenever the feature is on, so MIDI learn
+//! works and the section table applies live whether or not the bridge runs.
 
-use std::sync::{Arc, Mutex};
+use crate::settings::Settings;
+use std::collections::HashMap;
+use std::sync::{Mutex, MutexGuard};
 
 pub const PORT_NAME: &str = "OSC to OS2L Bridge";
 /// Group 1-4 intensity. CC 102-105 are undefined in the MIDI spec, so they collide with nothing.
@@ -21,7 +26,9 @@ pub trait MidiSink {
     }
 }
 
-pub type Sink = Arc<Mutex<dyn MidiSink + Send>>;
+/// The open port; dropping it removes the port.
+pub type Sink = Box<dyn MidiSink + Send>;
+pub type Opener = Box<dyn Fn() -> Result<Sink, String> + Send + Sync>;
 
 /// 0-100 percent -> 0-127, rounded.
 pub fn percent_to_cc(pct: u8) -> u8 {
@@ -41,48 +48,330 @@ impl MidiSink for Port {
     }
 }
 
-/// Creates the virtual port; it disappears when the returned sink is dropped.
+/// Creates the virtual port; it disappears when the returned sink is dropped (or the process exits).
 pub fn open() -> Result<Sink, String> {
+    // A real port would show up in the user's SoundSwitch: tests inject a mock opener instead.
+    if cfg!(test) {
+        panic!("tests must not create a real MIDI port");
+    }
     use midir::os::unix::VirtualOutput;
     let out = midir::MidiOutput::new(PORT_NAME).map_err(|e| e.to_string())?;
     let conn = out.create_virtual(PORT_NAME).map_err(|e| e.to_string())?;
-    Ok(Arc::new(Mutex::new(Port(conn))))
+    Ok(Box::new(Port(conn)))
+}
+
+/// (autoloop bank 1-4, CC value per group)
+type Levels = (Option<u8>, [Option<u8>; 4]);
+
+#[derive(Default)]
+struct State {
+    sink: Option<Sink>,
+    /// lowercase section name -> what it sends
+    table: HashMap<String, Levels>,
+    /// (driving deck, its section) last seen, so only changes are sent.
+    last: Option<(usize, String)>,
+    warning: String,
+}
+
+impl State {
+    fn send(&mut self, section: &str) {
+        let (Some(sink), Some(&(bank, levels))) =
+            (self.sink.as_mut(), self.table.get(&section.to_lowercase()))
+        else {
+            return;
+        };
+        for (cc, v) in GROUP_CC.iter().zip(levels) {
+            if let Some(v) = v {
+                sink.cc(*cc, v);
+            }
+        }
+        if let Some(b) = bank {
+            sink.press(BANK_NOTE[usize::from(b - 1)]); // 1..=4 is validated before it gets here
+        }
+    }
+
+    fn port(&mut self) -> Result<&mut Sink, String> {
+        self.sink.as_mut().ok_or_else(|| {
+            "The MIDI port isn't open. Turn on \"Send MIDI on section change\".".into()
+        })
+    }
+}
+
+/// Section lighting for the whole app: the port, the table and change detection.
+/// Its mutex is a leaf lock: nothing else is locked while it is held.
+pub struct Hub {
+    state: Mutex<State>,
+    open: Opener,
+}
+
+impl Default for Hub {
+    /// A hub that cannot open a port (for engines and taps built without the app).
+    fn default() -> Hub {
+        Hub::new(Box::new(|| Err("no MIDI".into())))
+    }
+}
+
+impl Hub {
+    pub fn new(open: Opener) -> Hub {
+        Hub {
+            state: Mutex::default(),
+            open,
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Opens or closes the port to match `s.midi_enabled` and takes its table. A failed open is kept as a
+    /// warning and retried on the next call. If the port just opened or the current section's entry changed,
+    /// that section is re-sent once (other edits do not re-press a bank).
+    pub fn apply(&self, s: &Settings) {
+        let mut st = self.lock();
+        let mut opened = false;
+        if !s.midi_enabled {
+            st.sink = None;
+            st.warning.clear();
+        } else if st.sink.is_none() {
+            match (self.open)() {
+                Ok(sink) => {
+                    st.sink = Some(sink);
+                    st.warning.clear();
+                    opened = true;
+                }
+                Err(e) => {
+                    st.warning = format!("section lighting: cannot create the MIDI port ({e})")
+                }
+            }
+        }
+        let table: HashMap<String, Levels> = s
+            .section_levels
+            .iter()
+            .map(|(k, v)| {
+                (
+                    k.to_lowercase(),
+                    (v.bank, v.groups.map(|p| p.map(percent_to_cc))),
+                )
+            })
+            .collect();
+        let current = st.last.as_ref().map(|(_, sec)| sec.to_lowercase());
+        let changed = current
+            .as_ref()
+            .is_some_and(|c| table.get(c) != st.table.get(c));
+        st.table = table;
+        if let Some(c) = current.filter(|_| opened || changed) {
+            st.send(&c);
+        }
+    }
+
+    /// The driving deck and its section; sends that section's messages when this differs from last time.
+    pub fn section(&self, now: Option<(usize, String)>) {
+        let mut st = self.lock();
+        if now != st.last {
+            if let Some((_, section)) = &now {
+                st.send(section);
+            }
+            st.last = now;
+        }
+    }
+
+    /// Forgets the last section, so a stopped bridge's section is never re-sent and a new run starts fresh.
+    pub fn clear_last(&self) {
+        self.lock().last = None;
+    }
+
+    pub fn warning(&self) -> String {
+        self.lock().warning.clone()
+    }
+
+    #[cfg(test)]
+    pub fn is_open(&self) -> bool {
+        self.lock().sink.is_some()
+    }
+
+    /// Sends one CC for `group` (1-4) at full value, so SoundSwitch's MIDI learn can capture it.
+    pub fn test_group(&self, group: u8) -> Result<(), String> {
+        let cc = *GROUP_CC
+            .get(usize::from(group).wrapping_sub(1))
+            .ok_or("Group must be 1 to 4")?;
+        self.lock().port()?.cc(cc, 127);
+        Ok(())
+    }
+
+    /// Presses autoloop bank `bank` (1-4) once (note on, note off), so SoundSwitch's MIDI mapping can capture it.
+    pub fn test_bank(&self, bank: u8) -> Result<(), String> {
+        let note = *BANK_NOTE
+            .get(usize::from(bank).wrapping_sub(1))
+            .ok_or("Bank must be 1 to 4")?;
+        self.lock().port()?.press(note);
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 pub mod mock {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
 
     pub type Log = Arc<Mutex<Vec<[u8; 3]>>>;
 
-    /// Records raw channel-1 messages instead of touching CoreMIDI.
-    pub fn sink() -> (Sink, Log) {
-        struct Rec(Log);
-        impl MidiSink for Rec {
-            fn cc(&mut self, cc: u8, value: u8) {
-                self.0.lock().unwrap().push([0xB0, cc, value]);
-            }
-            fn note(&mut self, note: u8, on: bool) {
-                let m = if on {
-                    [0x90, note, 127]
-                } else {
-                    [0x80, note, 0]
-                };
-                self.0.lock().unwrap().push(m);
-            }
+    /// Records raw channel-1 messages instead of touching CoreMIDI, and counts closed ports.
+    struct Rec(Log, Arc<AtomicUsize>);
+    impl MidiSink for Rec {
+        fn cc(&mut self, cc: u8, value: u8) {
+            self.0.lock().unwrap().push([0xB0, cc, value]);
         }
-        let log = Log::default();
-        (Arc::new(Mutex::new(Rec(log.clone()))), log)
+        fn note(&mut self, note: u8, on: bool) {
+            let m = if on {
+                [0x90, note, 127]
+            } else {
+                [0x80, note, 0]
+            };
+            self.0.lock().unwrap().push(m);
+        }
+    }
+    impl Drop for Rec {
+        fn drop(&mut self) {
+            self.1.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// An opener whose ports all write to one log; the counter is the number of ports closed.
+    pub fn opener() -> (Opener, Log, Arc<AtomicUsize>) {
+        let (log, closed) = (Log::default(), Arc::new(AtomicUsize::new(0)));
+        let (l, c) = (log.clone(), closed.clone());
+        let open: Opener = Box::new(move || Ok(Box::new(Rec(l.clone(), c.clone())) as Sink));
+        (open, log, closed)
+    }
+
+    pub fn failing() -> Opener {
+        Box::new(|| Err("no CoreMIDI".into()))
+    }
+
+    pub fn take(log: &Log) -> Vec<[u8; 3]> {
+        std::mem::take(&mut *log.lock().unwrap())
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::mock::take;
     use super::*;
+    use crate::settings::SectionCfg;
+    use std::sync::atomic::Ordering;
 
     #[test]
     fn percent_conversion() {
         let got = [0, 1, 50, 99, 100].map(percent_to_cc);
         assert_eq!(got, [0, 1, 64, 126, 127]); // 0.635 -> 1, 63.5 -> 64, 125.73 -> 126
+    }
+
+    fn on() -> Settings {
+        Settings {
+            midi_enabled: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn apply_opens_and_closes_the_port_and_learn_needs_it() {
+        let (open, log, closed) = mock::opener();
+        let hub = Hub::new(open);
+        assert!(hub.test_group(1).unwrap_err().contains("Turn on"));
+        hub.apply(&on());
+        hub.apply(&on());
+        assert!(hub.is_open());
+        assert_eq!(
+            closed.load(Ordering::SeqCst),
+            0,
+            "a second save keeps the port"
+        );
+        hub.test_group(2).unwrap();
+        hub.test_group(4).unwrap();
+        assert_eq!(take(&log), [[0xB0, 103, 127], [0xB0, 105, 127]]);
+        assert!(hub.test_group(0).is_err() && hub.test_group(5).is_err());
+        hub.test_bank(1).unwrap();
+        hub.test_bank(4).unwrap();
+        assert_eq!(
+            take(&log),
+            [
+                [0x90, 60, 127],
+                [0x80, 60, 0],
+                [0x90, 63, 127],
+                [0x80, 63, 0]
+            ]
+        );
+        assert!(hub.test_bank(0).is_err() && hub.test_bank(5).is_err());
+        hub.apply(&Settings::default());
+        assert!(!hub.is_open());
+        assert_eq!(closed.load(Ordering::SeqCst), 1);
+        assert!(hub.test_bank(1).is_err());
+    }
+
+    #[test]
+    fn failed_open_is_a_warning_and_retried() {
+        let hub = Hub::new(mock::failing());
+        hub.apply(&on());
+        assert!(hub.warning().contains("no CoreMIDI"));
+        assert!(hub.test_group(1).is_err());
+        hub.apply(&Settings::default());
+        assert!(
+            hub.warning().is_empty(),
+            "turning it off clears the warning"
+        );
+    }
+
+    #[test]
+    fn config_change_resends_the_current_section_once() {
+        let (open, log, _) = mock::opener();
+        let hub = Hub::new(open);
+        let mut s = on();
+        hub.apply(&s);
+        hub.section(Some((0, "Verse".into())));
+        assert_eq!(
+            take(&log),
+            [
+                [0xB0, 102, 127],
+                [0xB0, 103, 127],
+                [0xB0, 104, 127],
+                [0xB0, 105, 127]
+            ],
+            "default: 100% on every group, no bank"
+        );
+        s.section_levels.insert(
+            "Chorus".into(),
+            SectionCfg {
+                bank: Some(1),
+                groups: [None; 4],
+            },
+        );
+        hub.apply(&s);
+        assert!(
+            take(&log).is_empty(),
+            "another section's edit sends nothing"
+        );
+        s.section_levels.insert(
+            "Verse".into(),
+            SectionCfg {
+                bank: None,
+                groups: [Some(0), None, None, None],
+            },
+        );
+        hub.apply(&s);
+        assert_eq!(take(&log), [[0xB0, 102, 0]]);
+        hub.apply(&s);
+        assert!(take(&log).is_empty(), "once");
+        hub.apply(&Settings::default());
+        hub.apply(&s);
+        assert_eq!(
+            take(&log),
+            [[0xB0, 102, 0]],
+            "re-opening re-sends the current section"
+        );
+        hub.clear_last();
+        hub.apply(&Settings::default());
+        hub.apply(&s);
+        assert!(take(&log).is_empty(), "nothing stale after clear_last");
     }
 }
