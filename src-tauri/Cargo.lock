@@ -2261,6 +2261,7 @@ version = "0.1.0"
 dependencies = [
  "bridge",
  "os2l",
+ "plist",
  "rosc",
  "serde",
  "serde_json",

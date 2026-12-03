@@ -4,11 +4,12 @@
 //! UDP reader and the bridge) and the path resolver is wrapped to see whether lookups succeed. Nothing in
 //! `crates/` is changed for that.
 
+use crate::section_colors;
 use crate::settings::{Settings, Target};
 use bridge::bridge::{join_threads, lock};
 use bridge::{osc, Bridge, Discovery, DjayLibrary, PathResolver, Status};
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::UdpSocket;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, TrySendError};
@@ -162,6 +163,8 @@ pub struct Snapshot {
     pub reconnects: u32,
     pub last_error: String,
     pub warning: String,
+    /// Section name -> "#rrggbb" for colors the user customised in djay (defaults are absent).
+    pub section_colors: BTreeMap<String, String>,
 }
 
 impl Snapshot {
@@ -178,6 +181,7 @@ impl Snapshot {
             reconnects: 0,
             last_error,
             warning: String::new(),
+            section_colors: BTreeMap::new(),
         }
     }
 }
@@ -193,6 +197,7 @@ pub struct Engine {
     disc: Option<Arc<Discovery>>,
     decks: usize,
     db_warning: String,
+    section_colors: Mutex<section_colors::Cache>,
     /// Manual mode: the fixed address, shown before the client has dialed it.
     manual_addr: String,
     /// Tests: makes the join slow so lock behavior around it is observable.
@@ -285,6 +290,7 @@ impl Engine {
             disc,
             decks,
             db_warning,
+            section_colors: Mutex::default(),
             #[cfg(test)]
             stop_delay: Duration::ZERO,
             manual_addr: if s.target == Target::Manual {
@@ -357,6 +363,7 @@ impl Engine {
             reconnects: tap.reconnects,
             last_error: tap.last_error.clone(),
             warning,
+            section_colors: guard(&self.section_colors).get(&section_colors::default_plist()),
         }
     }
 

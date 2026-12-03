@@ -1,4 +1,5 @@
 mod engine;
+mod section_colors;
 mod settings;
 
 use engine::{Engine, Snapshot};
