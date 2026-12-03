@@ -23,9 +23,7 @@
     let gone = false;
     let un;
     (async () => {
-      const off = await listen("bridge-status", (e) => {
-        if (document.visibilityState !== "hidden") status = e.payload; // the heartbeat refreshes it on show
-      });
+      const off = await listen("bridge-status", (e) => (status = e.payload));
       if (gone) return off(); // unmounted before listen resolved
       un = off;
       settings = await invoke("get_settings");
