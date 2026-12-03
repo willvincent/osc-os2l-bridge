@@ -205,7 +205,7 @@
         <h2>MIDI learn</h2>
         <div class="card">
           <ol class="steps">
-            <li>In SoundSwitch, right-click a Group Intensity fader or an Autoloop button (the first one of a bank is enough to try it).</li>
+            <li>In SoundSwitch, right-click a Group Intensity fader or an Autoloop button (mapping one note only fires on a section when that exact note is picked, about 1 in 32 per bank; the export maps them all).</li>
             <li>Choose to map it to MIDI.</li>
             <li>Click the matching button here.</li>
           </ol>

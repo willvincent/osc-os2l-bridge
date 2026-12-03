@@ -34,3 +34,4 @@ Thumbs.db
 !.vscode/extensions.json
 *.swp
 fixtures/
+!src-tauri/tests/fixtures/

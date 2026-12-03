@@ -103,7 +103,7 @@ The virtual port exists whenever the setting is on, whether or not the bridge is
 
 Notes 0-127 on channel 1 map to SoundSwitch's 128 individual autoloop buttons (AutoLoops 1-128, four banks of 32). When a section selects a bank, the bridge presses one note chosen at random from that bank's range, never the same note twice in a row for that bank. Each press is momentary: note on (velocity 127) immediately followed by note off. You may need to pick the matching mapping type for those buttons in SoundSwitch.
 
-For the bank feature to work, all 128 notes must be mapped to the matching Autoloop buttons in SoundSwitch (note N to autoloop N+1). Settings > MIDI can export a ready-made mapping (below). To try it by hand first, map just one note per bank: the "Autoloop 1 of each bank" learn buttons send notes 0, 32, 64 and 96; a section then only triggers autoloops that are mapped.
+For the bank feature to work, all 128 notes must be mapped to the matching Autoloop buttons in SoundSwitch (note N to autoloop N+1). Settings > MIDI can export a ready-made mapping (below). To try it by hand first, map just one note per bank: the "Autoloop 1 of each bank" learn buttons send notes 0, 32, 64 and 96; a section picks a random note of its bank, so with one note mapped only about 1 in 32 presses starts an autoloop.
 
 Mapping (the bridge does not need to be running): right-click a control in SoundSwitch (a Group Intensity fader or an Autoloop button), choose to map it to MIDI, then click the matching "Send Group N" button, or the "Send Bank N" button for the first autoloop of that bank in Settings > MIDI. Repeat for each control.
 
