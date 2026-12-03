@@ -245,17 +245,19 @@
   .row .lbl { width: 8.5em; font-weight: 400; color: var(--muted); }
   .row button { min-width: 3em; padding: var(--s1) var(--s3); border-color: var(--line); }
   .scroll { overflow: auto; min-height: 0; border: 1px solid var(--line); border-radius: var(--r2); background: var(--card); }
-  table { border-collapse: separate; border-spacing: 0; width: 100%; }
+  table { border-collapse: separate; border-spacing: 0; width: 100%; table-layout: fixed; }
+  th:nth-child(2) { width: 56px; }
+  th:nth-child(n+3) { width: 58px; }
   th, td { padding: 0 var(--s2); height: 36px; border-bottom: 1px solid var(--line); }
   tbody tr:last-child > * { border-bottom: 0; }
   thead th { position: sticky; top: 0; z-index: 1; background: var(--card); height: 32px; font-size: 12px; font-weight: 600; color: var(--muted); text-align: center; }
   thead th:first-child, tbody th { text-align: left; padding-left: var(--s3); }
-  tbody th { font-weight: 400; white-space: nowrap; }
+  tbody th { font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 13px; }
   tbody tr:hover > * { background: var(--bg); }
   .unit { font-weight: 400; opacity: 0.8; }
   td { text-align: center; }
-  td input { width: 4em; padding: var(--s1) var(--s2); text-align: right; }
-  td select { width: 3.5em; font: inherit; padding: var(--s1); }
+  td input { width: 100%; min-width: 0; padding: var(--s1) 2px; text-align: center; appearance: textfield; -moz-appearance: textfield; }
+  td select { width: 100%; min-width: 0; font: inherit; padding: var(--s1) 0; }
   .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: var(--s2); }
   .restore { margin-top: var(--s4); padding-top: var(--s3); border-top: 1px solid var(--line); }
   .danger { color: var(--bad); }
