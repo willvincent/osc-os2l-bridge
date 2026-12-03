@@ -1,4 +1,4 @@
-//! MIDI output for section lighting: one virtual CoreMIDI port, CC and note messages on channel 1.
+//! MIDI output for section lighting: one virtual CoreMIDI port, CC and note messages (channel 1, plus the override note on channel 2).
 //!
 //! The port belongs to the app-wide `Hub`, not to the bridge: it exists whenever the feature is on, so MIDI learn
 //! works and the section table applies live whether or not the bridge runs.
@@ -10,8 +10,10 @@ use std::sync::{Mutex, MutexGuard};
 pub const PORT_NAME: &str = "OSC to OS2L Bridge";
 /// Group 1-4 intensity. CC 102-105 are undefined in the MIDI spec, so they collide with nothing.
 pub const GROUP_CC: [u8; 4] = [102, 103, 104, 105];
-/// SoundSwitch's "Override Scripted Tracks" toggle: a press is value 127 then 0.
-pub const OVERRIDE_CC: u8 = 106;
+/// SoundSwitch's "Override Scripted Tracks" button learns notes only. Channel 1 notes are all autoloops, so it is
+/// note 0 on MIDI channel 2 (0-based 1), pressed momentarily like a bank.
+pub const OVERRIDE_NOTE: u8 = 0;
+pub const OVERRIDE_CH: u8 = 1;
 
 /// Autoloops per bank. Note N on channel 1 is SoundSwitch autoloop N (0-127): bank k (1-4) owns notes
 /// 32*(k-1) ..= 32*(k-1)+31.
@@ -48,12 +50,12 @@ impl Rng {
 pub trait MidiSink {
     /// Control change on channel 1.
     fn cc(&mut self, cc: u8, value: u8);
-    /// Note on (velocity 127) or note off on channel 1.
-    fn note(&mut self, note: u8, on: bool);
+    /// Note on (velocity 127) or note off on 0-based channel `ch`.
+    fn note(&mut self, ch: u8, note: u8, on: bool);
     /// A momentary button press: note on, then note off.
-    fn press(&mut self, note: u8) {
-        self.note(note, true);
-        self.note(note, false);
+    fn press(&mut self, ch: u8, note: u8) {
+        self.note(ch, note, true);
+        self.note(ch, note, false);
     }
 }
 
@@ -72,10 +74,12 @@ impl MidiSink for Port {
     fn cc(&mut self, cc: u8, value: u8) {
         let _ = self.0.send(&[0xB0, cc, value]);
     }
-    fn note(&mut self, note: u8, on: bool) {
-        let _ = self
-            .0
-            .send(&[if on { 0x90 } else { 0x80 }, note, if on { 127 } else { 0 }]);
+    fn note(&mut self, ch: u8, note: u8, on: bool) {
+        let _ = self.0.send(&[
+            (if on { 0x90 } else { 0x80 }) | ch,
+            note,
+            if on { 127 } else { 0 },
+        ]);
     }
 }
 
@@ -172,18 +176,21 @@ impl State {
             .iter()
             .position(|c| *c == cc)
             .map_or(String::new(), |i| format!(" (Group {})", i + 1));
-        let what = if cc == OVERRIDE_CC {
-            " (Override Scripted Tracks)".into()
-        } else {
-            what
-        };
         self.record(src, [0xB0, cc, value], format!("CC {cc} = {value}{what}"));
     }
 
-    /// One press of the override control: CC 106 = 127, then 0.
+    /// One press of the override control (note on, note off), logged as one line with the note-on bytes.
     fn override_press(&mut self, src: &str) {
-        self.cc(src, OVERRIDE_CC, 127);
-        self.cc(src, OVERRIDE_CC, 0);
+        let Some(sink) = self.sink.as_mut() else {
+            return;
+        };
+        sink.press(OVERRIDE_CH, OVERRIDE_NOTE);
+        let raw = [0x90 | OVERRIDE_CH, OVERRIDE_NOTE, 127];
+        let what = format!(
+            "Note {OVERRIDE_NOTE} on / off ch{} (Override Scripted Tracks)",
+            OVERRIDE_CH + 1
+        );
+        self.record(src, raw, what);
     }
 
     /// Writes a note on then off and records both.
@@ -191,7 +198,7 @@ impl State {
         let Some(sink) = self.sink.as_mut() else {
             return;
         };
-        sink.press(note);
+        sink.press(0, note);
         let (bank, loop_no) = (note / BANK_SIZE + 1, note % BANK_SIZE + 1);
         let what = format!("(Bank {bank}, autoloop {loop_no})");
         self.record(src, [0x90, note, 127], format!("Note {note} on {what}"));
@@ -488,17 +495,17 @@ pub mod mock {
 
     pub type Log = Arc<Mutex<Vec<[u8; 3]>>>;
 
-    /// Records raw channel-1 messages instead of touching CoreMIDI, and counts closed ports.
+    /// Records raw messages instead of touching CoreMIDI, and counts closed ports.
     struct Rec(Log, Arc<AtomicUsize>);
     impl MidiSink for Rec {
         fn cc(&mut self, cc: u8, value: u8) {
             self.0.lock().unwrap().push([0xB0, cc, value]);
         }
-        fn note(&mut self, note: u8, on: bool) {
+        fn note(&mut self, ch: u8, note: u8, on: bool) {
             let m = if on {
-                [0x90, note, 127]
+                [0x90 | ch, note, 127]
             } else {
-                [0x80, note, 0]
+                [0x80 | ch, note, 0]
             };
             self.0.lock().unwrap().push(m);
         }
@@ -540,7 +547,7 @@ mod tests {
     use std::sync::atomic::Ordering;
 
     /// One press of the override control.
-    const RELEASE: [[u8; 3]; 2] = [[0xB0, 106, 127], [0xB0, 106, 0]];
+    const RELEASE: [[u8; 3]; 2] = [[0x91, 0, 127], [0x81, 0, 0]];
 
     #[test]
     fn percent_conversion() {
@@ -1044,7 +1051,13 @@ mod tests {
         hub.test_override().unwrap();
         hub.test_group(1).unwrap();
         hub.test_bank(1).unwrap();
-        assert_eq!(take(&log).len(), 5);
+        let sent = take(&log);
+        assert_eq!(sent.len(), 5);
+        assert_eq!(sent[..2], RELEASE, "override press is note 0 on channel 2");
+        assert!(
+            mock::is_bank_press(&sent[3..], 1),
+            "bank presses stay on channel 1"
+        );
         hub.set_paused(true);
         assert!(take(&log).is_empty(), "learn presses do not arm");
         hub.set_paused(false);
@@ -1058,7 +1071,7 @@ mod tests {
             .log()
             .last()
             .unwrap()
-            .contains("CC 106 = 0 (Override Scripted Tracks)  [release scripted-track override]"));
+            .contains("91 00 7F  Note 0 on / off ch2 (Override Scripted Tracks)  [release scripted-track override]"));
         hub.set_paused(true);
         s.lighting_paused = true;
         hub.apply(&s);
@@ -1067,7 +1080,10 @@ mod tests {
         take(&log);
         // resume sends no release; the relight's bank press re-arms
         hub.set_paused(false);
-        assert!(take(&log).iter().all(|m| m[1] != 106));
+        assert!(
+            take(&log).iter().all(|m| m[0] & 0x0F == 0),
+            "no channel 2 message"
+        );
         hub.set_paused(true);
         assert_eq!(take(&log), RELEASE);
         // a scripted skip releases too; a closed port sends nothing

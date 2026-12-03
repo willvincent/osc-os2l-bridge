@@ -11,7 +11,7 @@ const INSTRUCTIONS_NAME: &str = "INSTRUCTIONS.txt";
 
 pub const INSTRUCTIONS: &str = "OSC to OS2L Bridge: SoundSwitch MIDI mapping (experimental)
 
-This file maps the bridge's MIDI notes 0-127 (autoloops 1-128) and Group CCs 102-105 (Group Intensity 1-4) and CC 106 (Override Scripted Tracks) on channel 1. It is based on SoundSwitch's undocumented file format and has not been verified against every SoundSwitch version.
+This file maps the bridge's MIDI notes 0-127 (autoloops 1-128) and Group CCs 102-105 (Group Intensity 1-4) on channel 1, plus note 0 on channel 2 (Override Scripted Tracks). It is based on SoundSwitch's undocumented file format and has not been verified against every SoundSwitch version.
 
 WARNING: it REPLACES SoundSwitch's whole MIDI mapping store for the project. Mappings for other MIDI controllers in that project are lost unless you back them up. The bridge does not merge.
 
@@ -19,9 +19,9 @@ WARNING: it REPLACES SoundSwitch's whole MIDI mapping store for the project. Map
 2) In Finder open Music > SoundSwitch > your project's .ssproj package (right click > Show Package Contents) > recordable.
 3) Back up the existing 7ce5eb8b689a957b8032d703a1ace534.dat if there is one (copy it somewhere safe).
 4) Copy the exported 7ce5eb8b689a957b8032d703a1ace534.dat there, replacing it.
-5) Start SoundSwitch. Notes 0-127, Group CCs 102-105 and CC 106 from the bridge should show as mapped.
+5) Start SoundSwitch. Notes 0-127 and Group CCs 102-105 from the bridge should show as mapped.
 
-If SoundSwitch doesn't pick it up, restore your backup.
+If SoundSwitch doesn't pick it up, restore your backup. If the Override Scripted Tracks button isn't mapped after importing, map it with the 'Send Override toggle' button in the bridge's Settings > MIDI (right-click the button in SoundSwitch, choose Map, then click it).
 ";
 
 /// One mapping: (is_cc, number, 0-based channel, SoundSwitch control key).
@@ -66,11 +66,13 @@ fn group(g: u8) -> Entry {
     )
 }
 
+// Unverified: the channel is encoded as the high byte of the u16 (note | channel0 << 8); the real reference file
+// only has channel index 0, so SoundSwitch may read channel 2 differently.
 fn override_entry() -> Entry {
     (
-        true,
-        crate::midi::OVERRIDE_CC,
-        0,
+        false,
+        crate::midi::OVERRIDE_NOTE,
+        crate::midi::OVERRIDE_CH,
         "SoundSwitch.Controls.OverrideScriptedTracks".into(),
     )
 }
@@ -84,7 +86,7 @@ fn note(n: u8, key: u8) -> Entry {
     )
 }
 
-/// Notes 0..127 -> AutoLoopsPlayAutoloopN, then CC 102..105 -> GroupIntensityOverride1..4 and CC 106 -> OverrideScriptedTracks, all channel 1.
+/// Notes 0..127 -> AutoLoopsPlayAutoloopN, then CC 102..105 -> GroupIntensityOverride1..4 on channel 1, and note 0 on channel 2 -> OverrideScriptedTracks.
 pub fn build() -> Vec<u8> {
     let mut maps: Vec<Entry> = (0..128).map(|n| note(n, n)).collect();
     maps.extend((1..=4).map(group));
@@ -152,7 +154,7 @@ mod tests {
             assert_eq!(e[127 + g as usize], group(g));
         }
         let key = "SoundSwitch.Controls.OverrideScriptedTracks".to_string();
-        assert_eq!(e[132], (true, 106, 0, key));
+        assert_eq!(e[132], (false, 0, 1, key), "note 0, channel index 1");
     }
 
     #[test]
