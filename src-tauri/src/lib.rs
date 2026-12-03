@@ -249,7 +249,7 @@ pub fn run() {
             std::thread::spawn(move || {
                 let mut last: Option<(Snapshot, Instant)> = None;
                 loop {
-                    std::thread::sleep(Duration::from_millis(250)); // 4 Hz poll; rates are timed in the engine's tap, not per call
+                    std::thread::sleep(Duration::from_millis(100)); // 10 Hz poll; rates are timed in the engine's tap, not per call
                     let snap = handle.state::<App>().snapshot();
                     let now = Instant::now();
                     if should_emit(last.as_ref(), &snap, now) {
