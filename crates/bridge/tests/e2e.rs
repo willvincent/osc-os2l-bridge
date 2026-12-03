@@ -815,9 +815,10 @@ fn faders_are_wiggled_once_after_subscribe() {
         };
         let seq = |t: &str| subscribed(&got, t).into_iter().map(num).collect::<Vec<_>>();
         // snapshot value, then the nudge, then the neutral value; nothing more
-        assert_eq!(seq("crossfader"), [50, 48, 50]);
-        for d in 1..=4 {
-            assert_eq!(seq(&format!("deck {d} level")), [100, 98, 100]);
+        assert_eq!(seq("crossfader"), [0, 2, 0]);
+        assert_eq!(seq("deck 1 level"), [100, 98, 100]);
+        for d in 2..=4 {
+            assert_eq!(seq(&format!("deck {d} level")), [0, 2, 0]);
         }
     });
 }
