@@ -218,6 +218,11 @@ fn midi_test_bank(state: State<App>, bank: u8) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn midi_test_override(state: State<App>) -> Result<(), String> {
+    state.midi.test_override()
+}
+
+#[tauri::command]
 fn export_soundswitch_mapping() -> Result<String, String> {
     let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not set")?);
     let desktop = home.join("Desktop");
@@ -306,6 +311,7 @@ pub fn run() {
             stop_bridge,
             midi_test,
             midi_test_bank,
+            midi_test_override,
             export_soundswitch_mapping,
             get_status
         ])

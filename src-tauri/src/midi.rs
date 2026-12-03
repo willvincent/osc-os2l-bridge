@@ -10,6 +10,8 @@ use std::sync::{Mutex, MutexGuard};
 pub const PORT_NAME: &str = "OSC to OS2L Bridge";
 /// Group 1-4 intensity. CC 102-105 are undefined in the MIDI spec, so they collide with nothing.
 pub const GROUP_CC: [u8; 4] = [102, 103, 104, 105];
+/// SoundSwitch's "Override Scripted Tracks" toggle: a press is value 127 then 0.
+pub const OVERRIDE_CC: u8 = 106;
 
 /// Autoloops per bank. Note N on channel 1 is SoundSwitch autoloop N (0-127): bank k (1-4) owns notes
 /// 32*(k-1) ..= 32*(k-1)+31.
@@ -113,6 +115,8 @@ struct State {
     rng: Rng,
     /// Last note pressed per bank, so a bank never repeats its previous autoloop back to back.
     last_note: [Option<u8>; 4],
+    /// We believe SoundSwitch's override is on (a bank press turns it on); going quiet presses it off once.
+    override_engaged: bool,
 }
 
 impl Default for State {
@@ -130,6 +134,7 @@ impl Default for State {
             seq: 0,
             rng: Rng::from_clock(),
             last_note: [None; 4],
+            override_engaged: false,
         }
     }
 }
@@ -143,11 +148,16 @@ impl State {
     }
 
     /// Call after changing what `held` depends on, with its value from before; true if output just resumed.
-    /// Starting to hold clears `sent`, so resuming re-presses the bank.
+    /// Starting to hold clears `sent`, so resuming re-presses the bank, and releases SoundSwitch's override if we
+    /// engaged it. Every hold transition must go through here.
     fn hold_changed(&mut self, was: bool) -> bool {
         let now = self.held();
         if now && !was {
             self.sent = None;
+            if self.override_engaged && self.sink.is_some() {
+                self.override_engaged = false;
+                self.override_press("release scripted-track override");
+            }
         }
         was && !now
     }
@@ -162,7 +172,18 @@ impl State {
             .iter()
             .position(|c| *c == cc)
             .map_or(String::new(), |i| format!(" (Group {})", i + 1));
+        let what = if cc == OVERRIDE_CC {
+            " (Override Scripted Tracks)".into()
+        } else {
+            what
+        };
         self.record(src, [0xB0, cc, value], format!("CC {cc} = {value}{what}"));
+    }
+
+    /// One press of the override control: CC 106 = 127, then 0.
+    fn override_press(&mut self, src: &str) {
+        self.cc(src, OVERRIDE_CC, 127);
+        self.cc(src, OVERRIDE_CC, 0);
     }
 
     /// Writes a note on then off and records both.
@@ -244,6 +265,7 @@ impl State {
         if let Some(b) = bank.filter(|b| press && (1..=4).contains(b)) {
             let note = self.pick(b);
             self.press(section, note);
+            self.override_engaged = true;
         }
         self.sent = Some(key);
     }
@@ -306,6 +328,7 @@ impl Hub {
         let mut opened = false;
         if !s.midi_enabled {
             st.sink = None;
+            st.override_engaged = false;
             st.warning.clear();
             st.log.clear();
         } else if st.sink.is_none() {
@@ -434,6 +457,15 @@ impl Hub {
         Ok(())
     }
 
+    /// Presses SoundSwitch's Override Scripted Tracks control once, so its MIDI mapping can capture it. Does not
+    /// change what the bridge believes about the override state.
+    pub fn test_override(&self) -> Result<(), String> {
+        let mut st = self.lock();
+        st.port()?;
+        st.override_press("learn");
+        Ok(())
+    }
+
     /// Presses the first autoloop of bank `bank` (1-4) once (note on, note off), so SoundSwitch's MIDI mapping can
     /// capture it.
     pub fn test_bank(&self, bank: u8) -> Result<(), String> {
@@ -506,6 +538,9 @@ mod tests {
     use super::*;
     use crate::settings::SectionCfg;
     use std::sync::atomic::Ordering;
+
+    /// One press of the override control.
+    const RELEASE: [[u8; 3]; 2] = [[0xB0, 106, 127], [0xB0, 106, 0]];
 
     #[test]
     fn percent_conversion() {
@@ -768,6 +803,11 @@ mod tests {
         hub.set_paused(false);
         assert!(take(&log).is_empty(), "no second relight");
         hub.set_paused(true);
+        assert_eq!(
+            take(&log),
+            RELEASE,
+            "the bank press engaged override: pausing releases it"
+        );
         hub.set_paused(false);
         let sent = take(&log);
         assert_eq!(sent[0], [0xB0, 102, 76]);
@@ -804,12 +844,12 @@ mod tests {
         assert!(take(&log).is_empty(), "no second relight");
         // the driver changes from a scripted to an unscripted deck on the same section: one relight with a press
         hub.section_scripted(Some((1, "Verse")), true);
-        assert!(take(&log).is_empty());
+        assert_eq!(take(&log), RELEASE);
         hub.section_scripted(Some((0, "Verse")), false);
         relit(take(&log));
         // the scripted track appears after the section already started: stop, then relight on release
         hub.section_scripted(Some((0, "Verse")), true);
-        assert!(take(&log).is_empty());
+        assert_eq!(take(&log), RELEASE);
         // setting off: lighting runs over scripted tracks, and turning it on again holds back
         s.skip_scripted_tracks = false;
         hub.apply(&s);
@@ -819,7 +859,8 @@ mod tests {
         assert!(take(&log).is_empty() && !hub.skipped());
         s.skip_scripted_tracks = true;
         hub.apply(&s);
-        assert!(take(&log).is_empty() && hub.skipped());
+        assert!(hub.skipped());
+        assert_eq!(take(&log), RELEASE, "holding again releases the override");
         // manual pause wins and is not reported as a skip; ending the script alone does not resume
         hub.set_paused(true);
         assert!(!hub.skipped());
@@ -973,5 +1014,74 @@ mod tests {
         hub.apply(&Settings::default());
         hub.nudge();
         assert!(take(&log).is_empty(), "disabled: no-op");
+    }
+
+    #[test]
+    fn override_is_released_once_per_hold_and_only_after_a_bank_press() {
+        let (open, log, _) = mock::opener();
+        let hub = Hub::new(open);
+        let mut s = on();
+        for (name, bank) in [("Verse", Some(1)), ("Plain", None)] {
+            s.section_levels.insert(
+                name.into(),
+                SectionCfg {
+                    bank,
+                    groups: [None; 4],
+                },
+            );
+        }
+        s.lighting_paused = true;
+        hub.apply(&s); // held when the port opens
+        assert!(take(&log).is_empty());
+        hub.set_paused(false);
+        // a section without a bank never engages override
+        hub.section(Some((0, "Plain")));
+        take(&log);
+        hub.set_paused(true);
+        assert!(take(&log).is_empty(), "no bank press, no release");
+        hub.set_paused(false);
+        // test buttons neither arm nor disarm
+        hub.test_override().unwrap();
+        hub.test_group(1).unwrap();
+        hub.test_bank(1).unwrap();
+        assert_eq!(take(&log).len(), 5);
+        hub.set_paused(true);
+        assert!(take(&log).is_empty(), "learn presses do not arm");
+        hub.set_paused(false);
+        take(&log);
+        // bank press, then a pause releases exactly once
+        hub.section(Some((0, "Verse")));
+        assert!(mock::is_bank_press(&take(&log)[..], 1));
+        hub.set_paused(true);
+        assert_eq!(take(&log), RELEASE);
+        assert!(hub
+            .log()
+            .last()
+            .unwrap()
+            .contains("CC 106 = 0 (Override Scripted Tracks)  [release scripted-track override]"));
+        hub.set_paused(true);
+        s.lighting_paused = true;
+        hub.apply(&s);
+        assert!(take(&log).is_empty(), "once per hold");
+        hub.test_override().unwrap();
+        take(&log);
+        // resume sends no release; the relight's bank press re-arms
+        hub.set_paused(false);
+        assert!(take(&log).iter().all(|m| m[1] != 106));
+        hub.set_paused(true);
+        assert_eq!(take(&log), RELEASE);
+        // a scripted skip releases too; a closed port sends nothing
+        hub.set_paused(false);
+        take(&log);
+        hub.section_scripted(Some((0, "Verse")), true);
+        assert_eq!(take(&log), RELEASE);
+        hub.section_scripted(Some((0, "Verse")), false);
+        take(&log);
+        hub.apply(&Settings::default());
+        hub.apply(&s); // reopens already paused
+        assert!(
+            take(&log).is_empty(),
+            "closing the port forgets the override"
+        );
     }
 }

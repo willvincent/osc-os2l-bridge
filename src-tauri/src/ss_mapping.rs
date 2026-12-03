@@ -11,7 +11,7 @@ const INSTRUCTIONS_NAME: &str = "INSTRUCTIONS.txt";
 
 pub const INSTRUCTIONS: &str = "OSC to OS2L Bridge: SoundSwitch MIDI mapping (experimental)
 
-This file maps the bridge's MIDI notes 0-127 (autoloops 1-128) and Group CCs 102-105 (Group Intensity 1-4) on channel 1. It is based on SoundSwitch's undocumented file format and has not been verified against every SoundSwitch version.
+This file maps the bridge's MIDI notes 0-127 (autoloops 1-128) and Group CCs 102-105 (Group Intensity 1-4) and CC 106 (Override Scripted Tracks) on channel 1. It is based on SoundSwitch's undocumented file format and has not been verified against every SoundSwitch version.
 
 WARNING: it REPLACES SoundSwitch's whole MIDI mapping store for the project. Mappings for other MIDI controllers in that project are lost unless you back them up. The bridge does not merge.
 
@@ -19,7 +19,7 @@ WARNING: it REPLACES SoundSwitch's whole MIDI mapping store for the project. Map
 2) In Finder open Music > SoundSwitch > your project's .ssproj package (right click > Show Package Contents) > recordable.
 3) Back up the existing 7ce5eb8b689a957b8032d703a1ace534.dat if there is one (copy it somewhere safe).
 4) Copy the exported 7ce5eb8b689a957b8032d703a1ace534.dat there, replacing it.
-5) Start SoundSwitch. Notes 0-127 and Group CCs 102-105 from the bridge should show as mapped.
+5) Start SoundSwitch. Notes 0-127, Group CCs 102-105 and CC 106 from the bridge should show as mapped.
 
 If SoundSwitch doesn't pick it up, restore your backup.
 ";
@@ -66,6 +66,15 @@ fn group(g: u8) -> Entry {
     )
 }
 
+fn override_entry() -> Entry {
+    (
+        true,
+        crate::midi::OVERRIDE_CC,
+        0,
+        "SoundSwitch.Controls.OverrideScriptedTracks".into(),
+    )
+}
+
 fn note(n: u8, key: u8) -> Entry {
     (
         false,
@@ -75,10 +84,11 @@ fn note(n: u8, key: u8) -> Entry {
     )
 }
 
-/// Notes 0..127 -> AutoLoopsPlayAutoloopN, then CC 102..105 -> GroupIntensityOverride1..4, all channel 1.
+/// Notes 0..127 -> AutoLoopsPlayAutoloopN, then CC 102..105 -> GroupIntensityOverride1..4 and CC 106 -> OverrideScriptedTracks, all channel 1.
 pub fn build() -> Vec<u8> {
     let mut maps: Vec<Entry> = (0..128).map(|n| note(n, n)).collect();
     maps.extend((1..=4).map(group));
+    maps.push(override_entry());
     generate(DEVICE, &maps, 1)
 }
 
@@ -134,13 +144,15 @@ mod tests {
     #[test]
     fn full_export_parses_back() {
         let e = parse(&build());
-        assert_eq!(e.len(), 132);
+        assert_eq!(e.len(), 133);
         for n in 0..128u8 {
             assert_eq!(e[n as usize], note(n, n));
         }
         for g in 1..=4u8 {
             assert_eq!(e[127 + g as usize], group(g));
         }
+        let key = "SoundSwitch.Controls.OverrideScriptedTracks".to_string();
+        assert_eq!(e[132], (true, 106, 0, key));
     }
 
     #[test]

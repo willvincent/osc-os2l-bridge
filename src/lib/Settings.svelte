@@ -59,7 +59,8 @@
   async function midiTest(kind, n) {
     testMsg = "";
     try {
-      await invoke(kind === "bank" ? "midi_test_bank" : "midi_test", kind === "bank" ? { bank: n } : { group: n });
+      if (kind === "override") await invoke("midi_test_override");
+      else await invoke(kind === "bank" ? "midi_test_bank" : "midi_test", kind === "bank" ? { bank: n } : { group: n });
     } catch (e) {
       testMsg = String(e);
     }
@@ -197,7 +198,7 @@
 
       <h2>SoundSwitch mapping</h2>
       <div class="card">
-        <p class="help">Writes a ready-made SoundSwitch MIDI mapping for autoloops 1-128 (notes 0-127) and Group Intensity 1-4 (CC 102-105), so you don't have to learn each control. Experimental: based on SoundSwitch's undocumented file format.</p>
+        <p class="help">Writes a ready-made SoundSwitch MIDI mapping for autoloops 1-128 (notes 0-127) and Group Intensity 1-4 (CC 102-105) and Override Scripted Tracks (CC 106), so you don't have to learn each control. Experimental: based on SoundSwitch's undocumented file format.</p>
         <div class="btns"><button onclick={exportMapping}>Export SoundSwitch mapping</button></div>
         {#if exportErr}<p class="help err" role="alert">{exportErr}</p>{/if}
         {#if exportPath}
@@ -207,7 +208,7 @@
             <li>In Finder open Music > SoundSwitch > your project's .ssproj package (right click > Show Package Contents) > recordable.</li>
             <li>Back up the existing 7ce5eb8b689a957b8032d703a1ace534.dat if there is one (copy it somewhere safe).</li>
             <li>Copy the exported file there, replacing it.</li>
-            <li>Start SoundSwitch. Notes 0-127 and Group CCs 102-105 should show as mapped.</li>
+            <li>Start SoundSwitch. Notes 0-127 and Group CCs 102-105, plus the Override control (CC 106), should show as mapped.</li>
           </ol>
         {/if}
         <p class="help err">Warning: the file replaces SoundSwitch's whole MIDI mapping store for that project. Mappings for other MIDI controllers in it are lost unless you back them up (the bridge does not merge). If SoundSwitch doesn't pick it up, restore your backup.</p>
@@ -226,7 +227,10 @@
             <div class="btns">{#each [1, 2, 3, 4] as g}<button aria-label="Send Group {g}" onclick={() => midiTest("group", g)}>G{g}</button>{/each}</div>
             <span class="lbl">Autoloop 1 of each bank</span>
             <div class="btns">{#each [1, 2, 3, 4] as b}<button aria-label="Send Bank {b}" onclick={() => midiTest("bank", b)}>{b}</button>{/each}</div>
+            <span class="lbl">Override Scripted Tracks</span>
+            <div class="btns"><button aria-label="Send Override toggle" onclick={() => midiTest("override")}>Send Override toggle</button></div>
           </div>
+          <p class="help">Right-click SoundSwitch's Override Scripted Tracks control (Performance preferences / mixer) and map it, then click Send Override toggle. The bridge presses it once when lighting pauses or skips a scripted track.</p>
           {#if testMsg}<p class="help err" role="alert">{testMsg}</p>{/if}
         </div>
         <h2>Recent MIDI</h2>
