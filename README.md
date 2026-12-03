@@ -2,6 +2,8 @@
 
 A small macOS app that lets djay Pro 6 drive SoundSwitch. djay Pro 6 sends its playback state as OSC over UDP. SoundSwitch only listens to a few DJ programs over OS2L, a JSON-over-TCP protocol. The bridge translates between the two, so SoundSwitch treats djay as if it were VirtualDJ.
 
+NOTE: No Windows release is available at this time, but there is nothing that should prevent the code from compiling and running on a windows system.
+
 ```
 djay Pro 6 --OSC/UDP--> OSC to OS2L Bridge --OS2L/TCP--> SoundSwitch
                                                         (sees "VirtualDJ")
