@@ -23,7 +23,9 @@
     let gone = false;
     let un;
     (async () => {
-      const off = await listen("bridge-status", (e) => (status = e.payload));
+      const off = await listen("bridge-status", (e) => {
+        if (document.visibilityState !== "hidden") status = e.payload; // the heartbeat refreshes it on show
+      });
       if (gone) return off(); // unmounted before listen resolved
       un = off;
       settings = await invoke("get_settings");
@@ -222,10 +224,6 @@
   .dot { width: 14px; height: 14px; border-radius: 50%; background: var(--muted); flex: none; }
   .connected .dot { background: var(--ok); }
   .searching .dot, .reconnecting .dot { background: var(--warn); }
-  @media (prefers-reduced-motion: no-preference) {
-    .searching .dot, .reconnecting .dot { animation: pulse 1.6s ease-in-out infinite; }
-  }
-  @keyframes pulse { 50% { opacity: 0.35; } }
   .big { width: 100%; padding: var(--s3) var(--s4); font-size: 16px; }
   .primary.stop { background: var(--card); color: var(--text); border-color: var(--muted); }
   .hint { color: var(--muted); font-size: 13px; }
@@ -242,9 +240,6 @@
   .decks { display: grid; gap: var(--s2); }
   .deck { background: var(--card); border: 1px solid var(--line); border-radius: var(--r2); padding: var(--s2) var(--s3); display: grid; gap: 2px; min-width: 0; }
   .deck.playing { border-color: var(--ok); }
-  @media (prefers-reduced-motion: no-preference) {
-    .deck { transition: box-shadow 0.2s; }
-  }
   .row { display: flex; justify-content: flex-start; align-items: center; gap: var(--s2); }
   .row .play { margin-left: auto; }
   .small { justify-content: space-between; }
@@ -258,9 +253,6 @@
   .small .ok { color: var(--ok); }
   .pos { height: 4px; background: var(--line); border-radius: 2px; overflow: hidden; margin-top: var(--s1); }
   .pos span { display: block; height: 100%; background: var(--accent); }
-  @media (prefers-reduced-motion: no-preference) {
-    .pos span, .lvl span { transition: width 150ms linear; }
-  }
   .mixer { gap: var(--s2); }
   .faders { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: var(--s3); text-align: center; }
   .fader { display: grid; gap: 2px; }

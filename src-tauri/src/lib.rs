@@ -8,7 +8,7 @@ use midi::{Hub, Opener};
 use settings::Settings;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 const EVENT: &str = "bridge-status";
@@ -152,6 +152,11 @@ impl App {
     }
 }
 
+/// Emit only on change, plus a one-second heartbeat so the UI can never go stale.
+fn should_emit(last: Option<&(Snapshot, Instant)>, snap: &Snapshot, now: Instant) -> bool {
+    last.is_none_or(|(s, t)| s != snap || now.duration_since(*t) >= Duration::from_secs(1))
+}
+
 fn emit(app: &AppHandle) {
     let _ = app.emit(EVENT, app.state::<App>().snapshot());
 }
@@ -241,9 +246,17 @@ pub fn run() {
                 app.set_menu(menu)?;
             }
             let handle = app.handle().clone();
-            std::thread::spawn(move || loop {
-                std::thread::sleep(Duration::from_millis(100)); // 10 Hz; rates are timed in the engine's tap, not per call
-                emit(&handle);
+            std::thread::spawn(move || {
+                let mut last: Option<(Snapshot, Instant)> = None;
+                loop {
+                    std::thread::sleep(Duration::from_millis(250)); // 4 Hz poll; rates are timed in the engine's tap, not per call
+                    let snap = handle.state::<App>().snapshot();
+                    let now = Instant::now();
+                    if should_emit(last.as_ref(), &snap, now) {
+                        let _ = handle.emit(EVENT, &snap);
+                        last = Some((snap, now));
+                    }
+                }
             });
             Ok(())
         })
@@ -263,6 +276,31 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn identical_snapshots_are_skipped_until_the_heartbeat() {
+        let a = Snapshot::stopped(String::new());
+        let t0 = Instant::now();
+        assert!(should_emit(None, &a, t0));
+        let last = (a.clone(), t0);
+        assert!(!should_emit(
+            Some(&last),
+            &a,
+            t0 + Duration::from_millis(750)
+        ));
+        let mut b = a.clone();
+        b.reconnects = 1;
+        assert!(should_emit(
+            Some(&last),
+            &b,
+            t0 + Duration::from_millis(250)
+        ));
+        assert!(should_emit(
+            Some(&last),
+            &a,
+            t0 + Duration::from_millis(1000)
+        ));
+    }
     use settings::Target;
     use std::net::UdpSocket;
 
