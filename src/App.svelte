@@ -160,7 +160,7 @@
     {#if status.running && gotOsc && shownDecks.length}
       <section class="decks" aria-label="Decks">
         {#each shownDecks as d (d.deck)}
-          {@const tint = d.section && withAlpha(sectionColor(d.section, status.sectionColors), 0.5)}
+          {@const tint = d.section && withAlpha(sectionColor(d.section, status.sectionColors), 0.14)}
           <article class="deck" class:playing={d.playing} class:tinted={tint} style={tint ? `--tint: ${tint}` : undefined} aria-label="Deck {d.deck}">
             <div class="row">
               <span class="num">Deck {d.deck}</span>
@@ -224,7 +224,6 @@
   .deck { box-shadow: inset 0 0 0 999px transparent; --tint: transparent; background: var(--card); border: 1px solid var(--line); border-radius: var(--r2); padding: var(--s2) var(--s3); display: grid; gap: 2px; min-width: 0; }
   .deck.playing { border-color: var(--ok); }
   .deck.tinted { box-shadow: inset 0 0 0 999px var(--tint); }
-  .tinted .num, .tinted .artist, .tinted .small, .tinted .small .ok, .tinted .play { color: var(--text); }
   @media (prefers-reduced-motion: no-preference) {
     .deck { transition: box-shadow 0.2s; }
   }
