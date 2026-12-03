@@ -60,6 +60,14 @@ Until a notarized build exists, macOS Gatekeeper will refuse the first launch.
 2. Open System Settings > Privacy & Security, scroll to the message about the app, and click **Open Anyway**.
 3. Older route: right-click the app in Finder and choose **Open**.
 
+If macOS says the app is "damaged" or "can't be opened" after download, remove the download quarantine flag in Terminal:
+
+```sh
+xattr -dr com.apple.quarantine "/Applications/OSC to OS2L Bridge.app"
+```
+
+This only clears the flag macOS adds to downloaded files, so Gatekeeper stops checking the app. Only do it for software you trust.
+
 ## Scripted songs
 
 SoundSwitch matches scripts by file path. The bridge matches the title, artist and duration that djay sends over OSC, looks that track up in djay's library database, and sends SoundSwitch the file path it finds. This works for local files. Tracks from streaming services have no local file, so they have no path and no script.
