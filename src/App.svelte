@@ -5,6 +5,7 @@
   import Settings from "./lib/Settings.svelte";
   import { DEFAULTS, validate } from "./lib/validate.js";
   import { pruneDismissed } from "./lib/notices.js";
+  import { sectionColor } from "./lib/sections.js";
 
   let settings = $state({ ...DEFAULTS });
   let status = $state({ state: "stopped", running: false, discovering: false, target: "", service: "", oscMsgsPerSec: 0, lastOscAgeSecs: null, decks: [], reconnects: 0, lastError: "", warning: "" });
@@ -162,7 +163,7 @@
           <article class="deck" class:playing={d.playing} aria-label="Deck {d.deck}">
             <div class="row">
               <span class="num">Deck {d.deck}</span>
-              {#if d.section}<span class="section" title="TrackSense section">{d.section}</span>{/if}
+              {#if d.section}<span class="section" style={sectionColor(d.section) ? `background: ${sectionColor(d.section)}; color: #fff` : undefined} title="TrackSense section">{d.section}</span>{/if}
               <span class="play">{d.playing ? "Playing" : "Paused"}</span>
             </div>
             <p class="title" title={d.title}>{d.title || "No track"}</p>
