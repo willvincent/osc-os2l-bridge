@@ -640,3 +640,36 @@ fn filepath_survives_load_and_clears_on_eject() {
         assert_eq!(get(&tr), "");
     });
 }
+
+#[test]
+fn wiggle_nudges_then_settles_on_the_current_value() {
+    let mut tr = Translator::new(2);
+    let all = [
+        "crossfader".to_string(),
+        "deck 1 level".to_string(),
+        "deck 3 level".to_string(), // not followed
+        "deck 2 get_bpm".to_string(),
+    ];
+    let vals = |tr: &Translator| -> Vec<(String, f64)> {
+        tr.wiggle(&all)
+            .into_iter()
+            .map(|m| match m {
+                Message::Subscribed { trigger, value } => (trigger, n(&value)),
+                _ => unreachable!(),
+            })
+            .collect()
+    };
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+    let v = vals(&tr);
+    assert_eq!(v.len(), 4);
+    assert!(v[0].0 == "crossfader" && near(v[0].1, 0.48) && near(v[1].1, 0.5));
+    assert!(v[2].0 == "deck 1 level" && near(v[2].1, 0.98) && near(v[3].1, 1.0));
+    // a real value is the target
+    tr.handle(0.0, "/djay/mixer/turntable1/lineFader", &[Arg::F(0.5)]);
+    let v = vals(&tr);
+    assert!(near(v[2].1, 0.48) && near(v[3].1, 0.5));
+    // wiggling does not change state, so no extra Changed follows an unchanged fader
+    assert!(tr
+        .handle(1.0, "/djay/mixer/crossfader", &[Arg::F(0.5)])
+        .is_empty());
+}

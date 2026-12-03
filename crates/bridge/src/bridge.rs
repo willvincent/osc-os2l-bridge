@@ -164,10 +164,14 @@ impl Bridge {
         }
     }
 
-    /// SoundSwitch sends `subscribe` once per (re)connect: answer with the current value of every trigger.
+    /// SoundSwitch sends `subscribe` once per (re)connect: answer with the current value of every trigger,
+    /// then wiggle the faders (see `Translator::wiggle`).
     fn on_incoming(&mut self, m: Message) {
         if let Message::Subscribe { trigger, .. } = m {
             for s in self.translator.snapshot(&trigger) {
+                self.client.send(s);
+            }
+            for s in self.translator.wiggle(&trigger) {
                 self.client.send(s);
             }
         }

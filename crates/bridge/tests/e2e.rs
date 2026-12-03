@@ -801,3 +801,23 @@ fn reannounce_after_a_panic_retries_the_same_track() {
         worker.join().unwrap();
     });
 }
+
+#[test]
+fn faders_are_wiggled_once_after_subscribe() {
+    limited(|| {
+        let (mock, mut b) = setup(Fake(None));
+        assert!(b.wait_subscribe(WAIT, &AtomicBool::new(false)));
+        std::thread::sleep(Duration::from_millis(300));
+        let got = mock.received();
+        let num = |v: Value| match v {
+            Value::Num(n) => (n * 100.0).round() as i64,
+            _ => unreachable!(),
+        };
+        let seq = |t: &str| subscribed(&got, t).into_iter().map(num).collect::<Vec<_>>();
+        // snapshot value, then the nudge, then the neutral value; nothing more
+        assert_eq!(seq("crossfader"), [50, 48, 50]);
+        for d in 1..=4 {
+            assert_eq!(seq(&format!("deck {d} level")), [100, 98, 100]);
+        }
+    });
+}

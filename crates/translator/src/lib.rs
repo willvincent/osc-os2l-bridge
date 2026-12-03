@@ -412,6 +412,29 @@ impl Translator {
             .collect()
     }
 
+    /// For each requested deck level (followed decks only) and the crossfader: a value 0.02 off, then the current
+    /// one. SoundSwitch ignores a fader until it has seen it change, and djay only sends faders when they move.
+    pub fn wiggle(&self, triggers: &[String]) -> Vec<Message> {
+        let mut out = vec![];
+        for t in triggers {
+            let followed = t == "crossfader"
+                || t.strip_prefix("deck ")
+                    .and_then(|r| r.strip_suffix(" level"))
+                    .and_then(|n| n.parse::<usize>().ok())
+                    .is_some_and(|n| (1..=self.num_decks).contains(&n));
+            if let (true, Some(Value::Num(v))) = (followed, self.value(t)) {
+                let off = if v >= 0.02 { v - 0.02 } else { v + 0.02 };
+                for v in [off, v] {
+                    out.push(Message::Subscribed {
+                        trigger: t.clone(),
+                        value: Value::Num(v),
+                    });
+                }
+            }
+        }
+        out
+    }
+
     /// Deck that drives `Beat` (see `pick_driver`).
     fn audible(&mut self) -> Option<usize> {
         let gains: Vec<f64> = self.decks[..self.num_decks]
