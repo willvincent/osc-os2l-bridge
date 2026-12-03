@@ -2,5 +2,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    djay_soundswitch_bridge_lib::run()
+    osc_os2l_bridge_lib::run()
 }

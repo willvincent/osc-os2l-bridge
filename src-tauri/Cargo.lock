@@ -619,20 +619,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "djay-soundswitch-bridge"
-version = "0.1.0"
-dependencies = [
- "bridge",
- "os2l",
- "rosc",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "translator",
-]
-
-[[package]]
 name = "dlopen2"
 version = "0.8.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2267,6 +2253,20 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "osc-os2l-bridge"
+version = "0.1.0"
+dependencies = [
+ "bridge",
+ "os2l",
+ "rosc",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "translator",
 ]
 
 [[package]]

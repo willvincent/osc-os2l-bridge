@@ -1,5 +1,5 @@
 [package]
-name = "djay-soundswitch-bridge"
+name = "osc-os2l-bridge"
 version = "0.1.0"
 description = "Translates djay Pro 6 OSC into OS2L for SoundSwitch"
 license = "MIT"
@@ -9,7 +9,7 @@ edition = "2021"
 [workspace]
 
 [lib]
-name = "djay_soundswitch_bridge_lib"
+name = "osc_os2l_bridge_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

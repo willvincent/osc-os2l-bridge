@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Djay SoundSwitch Bridge",
+  "productName": "OSC → OS2L Bridge",
   "version": "0.1.0",
   "identifier": "com.willvincent.osc-os2l-bridge",
   "build": {
@@ -11,7 +11,7 @@
   },
   "app": {
     "windows": [
-      { "title": "Djay → SoundSwitch Bridge", "width": 480, "height": 720, "minWidth": 360, "minHeight": 420 }
+      { "title": "OSC → OS2L Bridge", "width": 480, "height": 720, "minWidth": 360, "minHeight": 420 }
     ],
     "security": { "csp": null }
   },
