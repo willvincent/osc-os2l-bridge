@@ -26,7 +26,7 @@ struct Deck {
     artist: String,
     playing: bool,
     bpm: f64,
-    /// Line fader as last seen; the translator assumes 1.0 (deck 1) or 0.0 (others) until djay sends one.
+    /// Line fader as last seen; the translator assumes 1.0 until djay sends one.
     line: Option<f64>,
     /// Playhead and track length in seconds (`playback/time`, `song/duration`; 0 duration = unknown).
     time: f64,
@@ -227,7 +227,7 @@ pub struct DeckSnap {
     pub path_resolved: bool,
     /// The track's file has a SoundSwitch script (SOUNDSWITCH_ID tag); false while unresolved.
     pub scripted: bool,
-    /// Line fader 0..1; 1.0 for deck 1, 0.0 for the others until djay sends one (it only sends on movement).
+    /// Line fader 0..1; 1.0 until djay sends one (it only sends on movement).
     pub level: Option<f64>,
     /// Playhead as a 0..1 fraction of the track; None while the length is unknown.
     pub position: Option<f64>,
@@ -256,7 +256,7 @@ pub struct Snapshot {
     pub osc_msgs_per_sec: u32,
     pub last_osc_age_secs: Option<f64>,
     pub decks: Vec<DeckSnap>,
-    /// 0 = decks 1 and 3 side, 1 = decks 2 and 4 side; 0.0 (full left) until djay sends one while running, None when stopped.
+    /// 0 = decks 1 and 3 side, 1 = decks 2 and 4 side; 0.5 until djay sends one while running, None when stopped.
     pub crossfader: Option<f64>,
     pub reconnects: u32,
     pub last_error: String,
@@ -457,13 +457,8 @@ impl Engine {
                     .is_some_and(|r| r.0)
                     && !d.title.is_empty(),
                 scripted: d.scripted,
-                // djay sends faders only when they move: assume deck 1 up and the rest down until seen, like the translator.
-                level: Some(quantize(
-                    d.line
-                        .unwrap_or(if i == 0 { 1.0 } else { 0.0 })
-                        .clamp(0.0, 1.0),
-                    0.01,
-                )),
+                // djay sends faders only when they move: assume full until seen, like the translator.
+                level: Some(quantize(d.line.unwrap_or(1.0).clamp(0.0, 1.0), 0.01)),
                 position: d.position().map(|p| quantize(p, 0.005)),
                 section: d.section.clone(),
                 driving: tap.driver == Some(i),
@@ -488,9 +483,9 @@ impl Engine {
             last_osc_age_secs: tap.last_osc.map(|t| t.elapsed().as_secs_f64().floor()), // whole seconds: the UI only shows those
             decks,
             crossfader: Some(quantize(
-                tap.crossfader.unwrap_or(0.0).clamp(0.0, 1.0),
+                tap.crossfader.unwrap_or(0.5).clamp(0.0, 1.0),
                 0.01,
-            )), // full left until djay sends it
+            )), // centre until djay sends it
             reconnects: tap.reconnects,
             last_error: tap.last_error.clone(),
             warning,
@@ -763,7 +758,7 @@ mod tests {
             assert!(sent.iter().all(|m| !m.is_empty()) && !t.hub.skipped());
             assert!(first.get_or_insert(sent.clone()) == &sent, "deck {n}");
         }
-        // djay's reported default crossfader (0.0, decks 1 and 3 side): decks 2 and 4 are silent by the rule
+        // with djay reporting the crossfader full left (decks 1 and 3 side), decks 2 and 4 are silent by the rule
         for n in 1..=4 {
             let (mut t, log) = lit_tap();
             t.observe("/djay/mixer/crossfader", &[Arg::F(0.0)]);
@@ -1262,12 +1257,12 @@ mod tests {
             ),
             ("Some Title", true, false)
         );
-        // no faders received: deck 1 up, the rest down, crossfader full left
+        // no faders received: all decks full, crossfader centred
         assert_eq!(
             snap.decks.iter().map(|d| d.level).collect::<Vec<_>>(),
-            [Some(1.0), Some(0.0)]
+            [Some(1.0), Some(1.0)]
         );
-        assert_eq!(snap.crossfader, Some(0.0));
+        assert_eq!(snap.crossfader, Some(0.5));
         assert_eq!(
             snap.decks.iter().map(|d| d.driving).collect::<Vec<_>>(),
             [true, false]

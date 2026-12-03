@@ -402,8 +402,9 @@ fn snapshot_answers_real_subscribe() {
                     .iter()
                     .find(|m| matches!(m, Message::Subscribed { trigger: t, .. } if *t == trigger))
                 {
-                    // levels and the crossfader are deliberately not VirtualDJ's idle values (see `Translator::new`)
-                    let numeric_idle = trigger.contains("get_bpm")
+                    let numeric_idle = trigger.contains("level")
+                        || trigger.contains("crossfader")
+                        || trigger.contains("get_bpm")
                         || trigger.contains("get_loop")
                         || trigger.contains("loop_roll");
                     let str_idle = trigger.ends_with(" play")
@@ -416,7 +417,7 @@ fn snapshot_answers_real_subscribe() {
                 }
             }
         }
-        assert!(compared == 24, "only {} idle values compared", compared);
+        assert!(compared == 29, "only {} idle values compared", compared);
         assert!(matches!(&snap[4], Message::Subscribed { value, .. } if *value == s("/x/y.mp3")));
     });
 }
@@ -696,19 +697,13 @@ fn wiggle_nudges_then_settles_on_the_current_value() {
     let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
     let v = vals(&tr);
     assert_eq!(v.len(), 4);
-    assert!(v[0].0 == "crossfader" && near(v[0].1, 0.02) && near(v[1].1, 0.0));
+    assert!(v[0].0 == "crossfader" && near(v[0].1, 0.48) && near(v[1].1, 0.5));
     assert!(v[2].0 == "deck 1 level" && near(v[2].1, 0.98) && near(v[3].1, 1.0));
-    // other decks default to down
-    let d2 = tr.wiggle(&["deck 2 level".to_string()]);
-    assert_eq!(d2.len(), 2);
-    assert!(matches!(&d2[0], Message::Subscribed { value, .. } if near(n(value), 0.02)));
-    assert!(matches!(&d2[1], Message::Subscribed { value, .. } if near(n(value), 0.0)));
     // a real value is the target
     tr.handle(0.0, "/djay/mixer/turntable1/lineFader", &[Arg::F(0.5)]);
     let v = vals(&tr);
     assert!(near(v[2].1, 0.48) && near(v[3].1, 0.5));
     // wiggling does not change state, so no extra Changed follows an unchanged fader
-    tr.handle(0.5, "/djay/mixer/crossfader", &[Arg::F(0.5)]);
     assert!(tr
         .handle(1.0, "/djay/mixer/crossfader", &[Arg::F(0.5)])
         .is_empty());

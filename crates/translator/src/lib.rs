@@ -343,9 +343,6 @@ pub struct Translator {
     num_decks: usize,
     decks: Vec<Deck>,
     crossfader: f64,
-    /// Faders djay has really sent; unseen ones count as full / centred for the beat clock, whatever default we advertise.
-    seen_line: [bool; 4],
-    seen_cross: bool,
     driver: Option<usize>,
     /// Minimum seconds between `get_time`/`get_beatpos` updates per deck (SoundSwitch asks for 25 Hz).
     pub position_interval: f64,
@@ -371,16 +368,12 @@ fn changed(trigger: String, value: Value) -> Output {
 
 impl Translator {
     /// `num_decks` (1..=4) limits which decks are followed; the crossfader is assumed to put decks 1 and 3 on
-    /// the 0.0 side and 2 and 4 on the 1.0 side, and faders to start with deck 1 up, the other decks down and the crossfader full left (djay sends no state dump).
+    /// the 0.0 side and 2 and 4 on the 1.0 side, and faders to start at their defaults (djay sends no state dump).
     pub fn new(num_decks: usize) -> Translator {
         Translator {
             num_decks: num_decks.clamp(1, 4),
-            decks: (0..4)
-                .map(|i| Deck::new(if i == 0 { 1.0 } else { 0.0 }))
-                .collect(),
-            crossfader: 0.0,
-            seen_line: [false; 4],
-            seen_cross: false,
+            decks: (0..4).map(|_| Deck::new(1.0)).collect(),
+            crossfader: 0.5,
             driver: None,
             position_interval: 0.04,
         }
@@ -466,15 +459,7 @@ impl Translator {
         let gains: Vec<f64> = self.decks[..self.num_decks]
             .iter()
             .enumerate()
-            .map(|(i, d)| {
-                let line = if self.seen_line[i] { d.line } else { 1.0 };
-                let cross = if self.seen_cross {
-                    self.crossfader
-                } else {
-                    0.5
-                };
-                deck_gain(i, d.playing, line, cross)
-            })
+            .map(|(i, d)| deck_gain(i, d.playing, d.line, self.crossfader))
             .collect();
         self.driver = pick_driver(&gains, self.driver);
         self.driver
@@ -490,7 +475,6 @@ impl Translator {
         let (n, key) = match (parts.get(1), parts.get(2), parts.get(3)) {
             (Some(&"djay"), Some(&"mixer"), Some(&"crossfader")) => {
                 if let Some(v) = num(args) {
-                    self.seen_cross = true;
                     if v != self.crossfader {
                         self.crossfader = v;
                         out.push(changed("crossfader".into(), Value::Num(v)));
@@ -514,9 +498,6 @@ impl Translator {
             return out;
         }
         let i = n - 1;
-        if key == "lineFader" && num(args).is_some() {
-            self.seen_line[i] = true;
-        }
         let before = self.decks[i].discrete();
         let mut beats = vec![];
         let mut pos = false;

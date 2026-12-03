@@ -865,16 +865,15 @@ fn faders_are_wiggled_once_after_subscribe() {
         };
         let seq = |t: &str| subscribed(&got, t).into_iter().map(num).collect::<Vec<_>>();
         // snapshot value, then the nudge, then the neutral value; nothing more
-        assert_eq!(seq("crossfader"), [0, 2, 0]);
-        assert_eq!(seq("deck 1 level"), [100, 98, 100]);
-        for d in 2..=4 {
-            assert_eq!(seq(&format!("deck {d} level")), [0, 2, 0]);
+        assert_eq!(seq("crossfader"), [50, 48, 50]);
+        for d in 1..=4 {
+            assert_eq!(seq(&format!("deck {d} level")), [100, 98, 100]);
         }
     });
 }
 
 /// A streaming track (the lookup finds no file) played on each deck through the same recording: everything
-/// SoundSwitch receives must be identical apart from the deck number and the fader/crossfader answers.
+/// SoundSwitch receives must be identical apart from the deck number.
 #[test]
 fn streaming_track_gets_the_same_answers_on_every_deck() {
     limited(|| {
@@ -896,19 +895,10 @@ fn streaming_track_gets_the_same_answers_on_every_deck() {
                 .iter()
                 .any(|m| matches!(m, Message::Beat { .. }))));
             std::thread::sleep(Duration::from_millis(300));
-            // Known asymmetry (by design, see the README): until djay sends a fader, SoundSwitch is told deck 1 is up
-            // and the others down, while the beat clock above already treated the playing deck as audible.
-            let level = subscribed(&mock.received(), &format!("deck {n} level"));
-            assert_eq!(
-                level.last(),
-                Some(&Value::Num(if n == 1 { 1.0 } else { 0.0 })),
-                "deck {n}"
-            );
-            // (message text with the deck number masked, without the fader answers)
+            // (message text with the deck number masked)
             mock.received()
                 .iter()
                 .map(|m| format!("{m:?}"))
-                .filter(|s| !s.contains("level") && !s.contains("crossfader"))
                 .map(|s| s.replace(&format!("deck {n} "), "deck N "))
                 .filter(|s| s.contains("deck N ") || s.contains("Beat")) // the other decks' idle snapshots differ per run
                 .collect::<Vec<_>>()
