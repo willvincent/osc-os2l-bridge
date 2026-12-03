@@ -200,6 +200,46 @@ pub fn run() {
         .setup(|app| {
             let settings_path = app.path().app_config_dir()?.join("settings.json");
             app.manage(App::init(settings_path));
+            #[cfg(target_os = "macos")]
+            {
+                use tauri::menu::{Menu, PredefinedMenuItem, Submenu};
+                let h = app.handle();
+                // Edit stays: webview copy/paste in text fields only works through it on macOS.
+                let menu = Menu::with_items(
+                    h,
+                    &[
+                        &Submenu::with_items(
+                            h,
+                            "OSC to OS2L Bridge",
+                            true,
+                            &[
+                                &PredefinedMenuItem::about(h, None, None)?,
+                                &PredefinedMenuItem::separator(h)?,
+                                &PredefinedMenuItem::hide(h, None)?,
+                                &PredefinedMenuItem::hide_others(h, None)?,
+                                &PredefinedMenuItem::show_all(h, None)?,
+                                &PredefinedMenuItem::separator(h)?,
+                                &PredefinedMenuItem::quit(h, None)?,
+                            ],
+                        )?,
+                        &Submenu::with_items(
+                            h,
+                            "Edit",
+                            true,
+                            &[
+                                &PredefinedMenuItem::undo(h, None)?,
+                                &PredefinedMenuItem::redo(h, None)?,
+                                &PredefinedMenuItem::separator(h)?,
+                                &PredefinedMenuItem::cut(h, None)?,
+                                &PredefinedMenuItem::copy(h, None)?,
+                                &PredefinedMenuItem::paste(h, None)?,
+                                &PredefinedMenuItem::select_all(h, None)?,
+                            ],
+                        )?,
+                    ],
+                )?;
+                app.set_menu(menu)?;
+            }
             let handle = app.handle().clone();
             std::thread::spawn(move || loop {
                 std::thread::sleep(Duration::from_millis(100)); // 10 Hz; rates are timed in the engine's tap, not per call
