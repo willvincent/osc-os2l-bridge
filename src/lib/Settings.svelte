@@ -65,7 +65,7 @@
     }
   }
 
-  const TABS = [{ id: "connection", label: "Connection" }, { id: "lighting", label: "Lighting" }, { id: "advanced", label: "Advanced" }];
+  const TABS = [{ id: "connection", label: "Connection" }, { id: "midi", label: "MIDI" }, { id: "sections", label: "Sections" }, { id: "advanced", label: "Advanced" }];
   let tab = $state(lastTab);
   let tabBtns = $state([]);
   function pick(id, focus = false) {
@@ -80,8 +80,14 @@
     pick(TABS[to].id, true);
   }
 
+  // Clone DEFAULTS, never the state proxy (structuredClone cannot copy a proxy).
+  function resetSections() {
+    settings.sectionLevels = structuredClone(DEFAULTS.sectionLevels);
+    commit();
+  }
+
   function restore() {
-    settings = { ...DEFAULTS };
+    settings = structuredClone(DEFAULTS);
     commit();
   }
 </script>
@@ -93,7 +99,6 @@
     <span class="saved" role="status">{saved ? "Saved" : ""}</span>
   </header>
 
-  {#if running}<p class="lock">Stop the bridge to change these. Changes apply the next time it starts.</p>{/if}
   {#if saveError}<p class="note bad" role="alert">Couldn't save settings. <span class="detail">{saveError}</span></p>{/if}
 
   <div class="tabs" role="tablist" aria-label="Settings sections">
@@ -104,162 +109,231 @@
   </div>
 
   <div class="tabpanel" role="tabpanel" id="panel-connection" aria-labelledby="tab-connection" hidden={tab !== "connection"}>
-    <fieldset class="plain" disabled={running}>
-      <h2>SoundSwitch</h2>
-      <div class="grid">
-        <div class="field">
-          <span class="lbl">Connection (OS2L)</span>
-          <Segmented name="target" label="SoundSwitch connection" bind:value={settings.target} onchange={commit}
-            options={[{ value: "auto", label: "Auto-discover" }, { value: "manual", label: "Manual" }]} />
-          <p class="help">{settings.target === "auto" ? "Finds SoundSwitch on your network automatically." : "Connect to a specific address instead of searching."}</p>
-        </div>
-        {#if settings.target === "manual"}
-          <div class="field">
-            <label for="addr">Address</label>
-            <input id="addr" bind:value={settings.manualAddr} onchange={commit} placeholder="192.168.1.20:5000" autocomplete="off" spellcheck="false"
-              aria-invalid={!!errors.manualAddr} aria-describedby="addr-help" />
-            <p id="addr-help" class="help" class:err={errors.manualAddr}>{errors.manualAddr || "HOST:PORT of SoundSwitch's OS2L listener."}</p>
+    <div class="body">
+      {#if running}<p class="lock">Stop the bridge to change these. Changes apply the next time it starts.</p>{/if}
+      <fieldset class="plain" disabled={running}>
+        <h2>SoundSwitch</h2>
+        <div class="card">
+          <div class="row2">
+            <span class="lbl">Connection (OS2L)</span>
+            <div class="ctl">
+              <Segmented name="target" label="SoundSwitch connection" bind:value={settings.target} onchange={commit}
+                options={[{ value: "auto", label: "Auto-discover" }, { value: "manual", label: "Manual" }]} />
+              <p class="help">{settings.target === "auto" ? "Finds SoundSwitch on your network automatically." : "Connect to a specific address instead of searching."}</p>
+            </div>
           </div>
-        {/if}
-      </div>
-      <h2 class="sep">djay</h2>
-      <div class="grid">
-        <div class="field">
-          <label for="port">OSC listen port</label>
-          <input id="port" type="number" inputmode="numeric" min="1" max="65535" bind:value={settings.oscPort} onchange={commit}
-            aria-invalid={!!errors.oscPort} aria-describedby="port-help" class="narrow" />
-          <p id="port-help" class="help" class:err={errors.oscPort}>{errors.oscPort || "The port djay sends OSC to."}</p>
+          {#if settings.target === "manual"}
+            <div class="row2">
+              <label for="addr">Address</label>
+              <div class="ctl">
+                <input id="addr" bind:value={settings.manualAddr} onchange={commit} placeholder="192.168.1.20:5000" autocomplete="off" spellcheck="false"
+                  aria-invalid={!!errors.manualAddr} aria-describedby="addr-help" />
+                <p id="addr-help" class="help" class:err={errors.manualAddr}>{errors.manualAddr || "HOST:PORT of SoundSwitch's OS2L listener."}</p>
+              </div>
+            </div>
+          {/if}
         </div>
-        <div class="field">
-          <span class="lbl">Decks</span>
-          <Segmented name="decks" label="Number of decks" bind:value={settings.decks} onchange={commit}
-            options={[{ value: 2, label: "2" }, { value: 4, label: "4" }]} />
-          <p class="help">How many decks to show and send.</p>
+        <h2>djay</h2>
+        <div class="card">
+          <div class="row2">
+            <label for="port">OSC listen port</label>
+            <div class="ctl">
+              <input id="port" type="number" inputmode="numeric" min="1" max="65535" bind:value={settings.oscPort} onchange={commit}
+                aria-invalid={!!errors.oscPort} aria-describedby="port-help" class="narrow" />
+              <p id="port-help" class="help" class:err={errors.oscPort}>{errors.oscPort || "The port djay sends OSC to."}</p>
+            </div>
+          </div>
+          <div class="row2">
+            <span class="lbl">Decks</span>
+            <div class="ctl">
+              <Segmented name="decks" label="Number of decks" bind:value={settings.decks} onchange={commit}
+                options={[{ value: 2, label: "2" }, { value: 4, label: "4" }]} />
+              <p class="help">How many decks to show and send.</p>
+            </div>
+          </div>
         </div>
-      </div>
-    </fieldset>
+      </fieldset>
+    </div>
   </div>
 
-  <div class="tabpanel lighting" role="tabpanel" id="panel-lighting" aria-labelledby="tab-lighting" hidden={tab !== "lighting"}>
-    <fieldset class="plain" disabled={running}>
-      <label class="check">
-        <input type="checkbox" bind:checked={settings.midiEnabled} onchange={commit} />
-        <span>Send MIDI on section change</span>
-      </label>
-      <p class="help">Overrides manual fader moves in SoundSwitch. Applies the next time the bridge starts.</p>
-      {#if !settings.midiEnabled}
-        <p class="help">When a deck's TrackSense section changes, the bridge can pick an autoloop bank and set group intensity levels in SoundSwitch for that section.</p>
-      {/if}
-    </fieldset>
-
-    {#if settings.midiEnabled}
-      <div class="learn">
-        <h2>MIDI learn</h2>
-        <p class="help">In SoundSwitch, right-click a Group Intensity fader or an Autoloop Bank button, map it to MIDI, then click its button here.{running ? "" : " Start the bridge first."}</p>
-        <div class="row"><span class="lbl">Groups</span>
-          {#each [1, 2, 3, 4] as g}<button class="ghost" aria-label="Send Group {g}" onclick={() => midiTest("group", g)} disabled={!running}>G{g}</button>{/each}
-        </div>
-        <div class="row"><span class="lbl">Autoloop banks</span>
-          {#each [1, 2, 3, 4] as b}<button class="ghost" aria-label="Send Bank {b}" onclick={() => midiTest("bank", b)} disabled={!running}>{b}</button>{/each}
-        </div>
-        {#if testMsg}<p class="help err" role="alert">{testMsg}</p>{/if}
+  <div class="tabpanel" role="tabpanel" id="panel-midi" aria-labelledby="tab-midi" hidden={tab !== "midi"}>
+    <div class="body">
+      <h2>Section lighting</h2>
+      <div class="card">
+        <label class="check">
+          <input type="checkbox" bind:checked={settings.midiEnabled} onchange={commit} />
+          <span>Send MIDI on section change</span>
+        </label>
+        <p class="help">Overrides manual fader moves in SoundSwitch.</p>
+        {#if settings.midiEnabled}
+          <p class="port">Port: <strong>OSC to OS2L Bridge</strong></p>
+        {:else}
+          <p class="help">When the driving deck's TrackSense section changes, the bridge can pick an autoloop bank and set group intensity levels in SoundSwitch. Turn this on to create the MIDI port.</p>
+        {/if}
       </div>
 
-      <fieldset class="plain levels" disabled={running}>
-        <h2>Per section</h2>
-        <p class="help">Autoloop banks: 1 Dynamic, 2 Upbeat, 3 Smooth, 4 Random. Blank sends nothing. Uses the deck that drives the beat clock.</p>
-        <div class="scroll">
-          <table>
-            <thead><tr><th scope="col">Section</th><th scope="col">Bank</th>{#each [1, 2, 3, 4] as g}<th scope="col">G{g} <span class="unit">%</span></th>{/each}</tr></thead>
-            <tbody>
-              {#each SECTIONS as name}
-                <tr>
-                  <th scope="row"><span class="dot" style:background={sectionColor(name)}></span>{name}</th>
-                  <td><select aria-label="{name} autoloop bank" value={bank(name) ?? ""}
-                    onchange={(e) => setCfg(name, e.currentTarget.value === "" ? null : Number(e.currentTarget.value))}>
-                    <option value="">-</option>{#each [1, 2, 3, 4] as b}<option value={b}>{b}</option>{/each}
-                  </select></td>
-                  {#each [0, 1, 2, 3] as g}
-                    <td><input type="number" min="0" max="100" step="1" aria-label="{name} Group {g + 1} percent" value={cell(name, g)}
-                      oninput={(e) => setCfg(name, undefined, g, e.currentTarget.value === "" ? null : e.currentTarget.valueAsNumber)} aria-invalid={!!levelError(cell(name, g))} /></td>
-                  {/each}
-                </tr>
-              {/each}
-            </tbody>
-          </table>
+      {#if settings.midiEnabled}
+        <h2>MIDI learn</h2>
+        <div class="card">
+          <ol class="steps">
+            <li>In SoundSwitch, right-click a Group Intensity fader or an Autoloop Bank button.</li>
+            <li>Choose to map it to MIDI.</li>
+            <li>Click the matching button here.</li>
+          </ol>
+          <div class="learn">
+            <span class="lbl">Groups</span>
+            <div class="btns">{#each [1, 2, 3, 4] as g}<button aria-label="Send Group {g}" onclick={() => midiTest("group", g)}>G{g}</button>{/each}</div>
+            <span class="lbl">Autoloop banks</span>
+            <div class="btns">{#each [1, 2, 3, 4] as b}<button aria-label="Send Bank {b}" onclick={() => midiTest("bank", b)}>{b}</button>{/each}</div>
+          </div>
+          {#if testMsg}<p class="help err" role="alert">{testMsg}</p>{/if}
         </div>
-        {#if errors.sectionLevels}<p class="help err">{errors.sectionLevels}</p>{/if}
-      </fieldset>
-    {/if}
+      {/if}
+    </div>
+  </div>
+
+  <div class="tabpanel" role="tabpanel" id="panel-sections" aria-labelledby="tab-sections" hidden={tab !== "sections"}>
+    <div class="body">
+      {#if !settings.midiEnabled}<p class="help off">Section lighting is off. Turn it on in the MIDI tab.</p>{/if}
+      <div class="toolbar">
+        <p class="help">Autoloop banks: 1 Dynamic, 2 Upbeat, 3 Smooth, 4 Random. Blank sends nothing. Uses the deck that drives the beat clock.</p>
+        <button class="small" onclick={resetSections}>Reset to defaults</button>
+      </div>
+      <div class="table">
+        <table>
+          <thead><tr><th scope="col">Section</th><th scope="col">Bank</th>{#each [1, 2, 3, 4] as g}<th scope="col">G{g} <span class="unit">%</span></th>{/each}</tr></thead>
+          <tbody>
+            {#each SECTIONS as name}
+              <tr>
+                <th scope="row"><span class="dot" style:background={sectionColor(name)}></span>{name}</th>
+                <td><select aria-label="{name} autoloop bank" value={bank(name) ?? ""}
+                  onchange={(e) => setCfg(name, e.currentTarget.value === "" ? null : Number(e.currentTarget.value))}>
+                  <option value="">-</option>{#each [1, 2, 3, 4] as b}<option value={b}>{b}</option>{/each}
+                </select></td>
+                {#each [0, 1, 2, 3] as g}
+                  <td><input type="number" min="0" max="100" step="1" aria-label="{name} Group {g + 1} percent" value={cell(name, g)}
+                    oninput={(e) => setCfg(name, undefined, g, e.currentTarget.value === "" ? null : e.currentTarget.valueAsNumber)} aria-invalid={!!levelError(cell(name, g))} /></td>
+                {/each}
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+      {#if errors.sectionLevels}<p class="help err">{errors.sectionLevels}</p>{/if}
+    </div>
   </div>
 
   <div class="tabpanel" role="tabpanel" id="panel-advanced" aria-labelledby="tab-advanced" hidden={tab !== "advanced"}>
-    <fieldset class="plain" disabled={running}>
-      <div class="field">
-        <label for="filter">SoundSwitch service name filter</label>
-        <input id="filter" bind:value={settings.serviceFilter} onchange={commit} placeholder="any" disabled={settings.target === "manual"} autocomplete="off" aria-describedby="filter-help" />
-        <p id="filter-help" class="help">{settings.target === "manual" ? "Only used with auto-discover." : "Only use a service whose name contains this. Leave empty for any."}</p>
-      </div>
-      <div class="field">
-        <label for="db">djay library database</label>
-        <input id="db" bind:value={settings.dbPath} onchange={commit} placeholder="Automatic" autocomplete="off" spellcheck="false" aria-describedby="db-help" />
-        <p id="db-help" class="help">Override the path to djay's library file. Leave empty to find it automatically.</p>
-      </div>
-      <label class="check">
-        <input type="checkbox" bind:checked={settings.autoStart} onchange={commit} />
-        <span>Start the bridge when the app opens</span>
-      </label>
-      <div class="restore"><button class="ghost danger" onclick={restore}>Restore defaults</button></div>
-    </fieldset>
+    <div class="body">
+      {#if running}<p class="lock">Stop the bridge to change these. Changes apply the next time it starts.</p>{/if}
+      <fieldset class="plain" disabled={running}>
+        <h2>Discovery and library</h2>
+        <div class="card">
+          <div class="row2">
+            <label for="filter">Service name filter</label>
+            <div class="ctl">
+              <input id="filter" bind:value={settings.serviceFilter} onchange={commit} placeholder="any" disabled={settings.target === "manual"} autocomplete="off" aria-describedby="filter-help" />
+              <p id="filter-help" class="help">{settings.target === "manual" ? "Only used with auto-discover." : "Only use a SoundSwitch service whose name contains this. Leave empty for any."}</p>
+            </div>
+          </div>
+          <div class="row2">
+            <label for="db">djay library database</label>
+            <div class="ctl">
+              <input id="db" bind:value={settings.dbPath} onchange={commit} placeholder="Automatic" autocomplete="off" spellcheck="false" aria-describedby="db-help" />
+              <p id="db-help" class="help">Override the path to djay's library file. Leave empty to find it automatically.</p>
+            </div>
+          </div>
+        </div>
+        <h2>Startup</h2>
+        <div class="card">
+          <label class="check">
+            <input type="checkbox" bind:checked={settings.autoStart} onchange={commit} />
+            <span>Start the bridge when the app opens</span>
+          </label>
+        </div>
+        <div class="restore"><button class="danger" onclick={restore}>Restore defaults</button><p class="help">Resets every setting, including MIDI and the section table.</p></div>
+      </fieldset>
+    </div>
   </div>
 </section>
 
 <style>
+  /* App's <main> caps the status view at 520px; settings use the wider window. */
+  :global(main):has(> .panel) { max-width: 640px; }
   .panel { display: flex; flex-direction: column; gap: var(--s3); height: calc(100vh - 2 * var(--s4)); min-height: 0; }
   .bar { display: flex; align-items: center; gap: var(--s3); }
   .bar h1 { flex: 1; font-size: 18px; margin: 0; }
   .saved { color: var(--ok); font-size: 13px; min-width: 48px; text-align: right; }
-  .lock { margin: 0; padding: var(--s2) var(--s3); border-radius: var(--r); background: var(--card); border: 1px dashed var(--line); color: var(--muted); }
+
   .tabs { display: flex; gap: var(--s1); border-bottom: 1px solid var(--line); }
-  .tabs button { border: 0; border-bottom: 2px solid transparent; border-radius: var(--r) var(--r) 0 0; background: none; color: var(--muted); padding: var(--s2) var(--s4); margin-bottom: -1px; }
-  .tabs button:hover { color: var(--text); }
+  .tabs button { border: 0; border-bottom: 2px solid transparent; border-radius: var(--r) var(--r) 0 0; background: none; color: var(--muted); padding: var(--s2) var(--s3); margin-bottom: -1px; }
+  .tabs button:hover { color: var(--text); background: var(--card); }
   .tabs button[aria-selected="true"] { color: var(--text); font-weight: 600; border-bottom-color: var(--accent); }
-  .tabpanel { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: var(--s4); overflow-y: auto; padding: var(--s2) 2px 2px; }
+
+  /* The tab body is the only scroller; header and tab bar stay put. */
+  .tabpanel { flex: 1; min-height: 0; overflow-y: auto; padding: var(--s2) 2px var(--s4); }
   .tabpanel[hidden] { display: none; }
-  .plain { border: 0; margin: 0; padding: 0; min-width: 0; display: grid; gap: var(--s4); align-content: start; }
+  .body { display: grid; gap: var(--s3); align-content: start; }
+  .plain { border: 0; margin: 0; padding: 0; min-width: 0; display: grid; gap: var(--s3); align-content: start; }
   .plain:disabled { opacity: 0.65; }
-  .lighting .levels { flex: 1; min-height: 0; grid-template-rows: auto auto minmax(0, 1fr) auto; }
-  h2 { margin: 0; font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
-  h2.sep { padding-top: var(--s4); border-top: 1px solid var(--line); }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: var(--s4); }
-  .field { display: grid; gap: var(--s1); justify-items: start; align-content: start; }
-  .field > :global(*) { max-width: 100%; }
-  .field input:not([type="checkbox"]) { width: 100%; }
-  .field input.narrow { width: 9em; }
+
+  h2 { margin: var(--s2) 0 calc(-1 * var(--s1)); font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
+  h2:first-child { margin-top: 0; }
+  .card { display: grid; gap: var(--s4); padding: var(--s4); background: var(--card); border: 1px solid var(--line); border-radius: var(--r2); }
+
+  /* Label column + control column; stacks on narrow windows. */
+  .row2 { display: grid; grid-template-columns: 10.5rem minmax(0, 1fr); column-gap: var(--s4); align-items: start; }
+  .row2 > label, .row2 > .lbl { padding-top: var(--s2); }
+  .ctl { display: grid; gap: var(--s1); justify-items: start; min-width: 0; }
+  .ctl > :global(*) { max-width: 100%; }
+  .ctl input:not([type="checkbox"]) { width: 100%; }
+  .ctl input.narrow { width: 9em; }
+  @media (max-width: 540px) {
+    .row2 { grid-template-columns: minmax(0, 1fr); row-gap: var(--s1); }
+    .row2 > label, .row2 > .lbl { padding-top: 0; }
+  }
+
   label, .lbl { font-weight: 600; }
   .help { margin: 0; font-size: 12px; color: var(--muted); }
   .help.err { color: var(--bad); }
-  .check { display: flex; gap: var(--s2); align-items: center; font-weight: 400; }
-  .learn { display: grid; gap: var(--s2); }
-  .row { display: flex; align-items: center; gap: var(--s2); }
-  .row .lbl { width: 8.5em; font-weight: 400; color: var(--muted); }
-  .row button { min-width: 3em; padding: var(--s1) var(--s3); border-color: var(--line); }
-  .scroll { overflow: auto; min-height: 0; border: 1px solid var(--line); border-radius: var(--r2); background: var(--card); }
+  .check { display: flex; gap: var(--s2); align-items: center; }
+  .check input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+  .check + .help { margin-top: calc(-1 * var(--s3)); padding-left: calc(16px + var(--s2)); }
+  .port { margin: 0; font-size: 13px; color: var(--muted); }
+  .port strong { color: var(--text); font-weight: 600; }
+  .lock { margin: 0; padding: var(--s2) var(--s3); border-radius: var(--r); background: var(--card); border: 1px dashed var(--line); color: var(--muted); }
+
+  .steps { margin: 0; padding-left: 1.4em; display: grid; gap: var(--s1); color: var(--muted); }
+  .learn { display: grid; grid-template-columns: 8.5rem 1fr; gap: var(--s2) var(--s4); align-items: center; }
+  .learn .lbl { font-weight: 400; color: var(--muted); }
+  .btns { display: flex; flex-wrap: wrap; gap: var(--s2); }
+  .btns button { min-width: 3.25em; padding: var(--s1) var(--s3); background: var(--bg); }
+  .btns button:hover { border-color: var(--accent); }
+
+  .off { padding: var(--s2) var(--s3); border-radius: var(--r); background: var(--card); border: 1px dashed var(--line); }
+  .toolbar { display: flex; align-items: center; gap: var(--s4); }
+  .toolbar .help { flex: 1; }
+  .small { padding: var(--s1) var(--s3); white-space: nowrap; }
+  .small:hover { border-color: var(--accent); }
+
+  /* No scroll of its own: the tab body scrolls, so the sticky header sticks to it. clip keeps the corners round. */
+  .table { overflow: clip; border: 1px solid var(--line); border-radius: var(--r2); background: var(--card); }
   table { border-collapse: separate; border-spacing: 0; width: 100%; table-layout: fixed; }
-  th:nth-child(2) { width: 56px; }
-  th:nth-child(n+3) { width: 58px; }
-  th, td { padding: 0 var(--s2); height: 36px; border-bottom: 1px solid var(--line); }
+  th:nth-child(n+2) { width: 14%; }
+  th, td { padding: 0 var(--s2); height: 40px; border-bottom: 1px solid var(--line); }
   tbody tr:last-child > * { border-bottom: 0; }
-  thead th { position: sticky; top: 0; z-index: 1; background: var(--card); height: 32px; font-size: 12px; font-weight: 600; color: var(--muted); text-align: center; }
-  thead th:first-child, tbody th { text-align: left; padding-left: var(--s3); }
-  tbody th { font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 13px; }
+  thead th { position: sticky; top: 0; z-index: 1; background: var(--card); height: 36px; font-size: 12px; font-weight: 600; color: var(--muted); text-align: center; text-transform: uppercase; letter-spacing: 0.04em; }
+  thead th:first-child, tbody th { text-align: left; padding-left: var(--s4); }
+  tbody th { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   tbody tr:hover > * { background: var(--bg); }
-  .unit { font-weight: 400; opacity: 0.8; }
+  .unit { font-weight: 400; text-transform: none; opacity: 0.8; }
   td { text-align: center; }
-  td input { width: 100%; min-width: 0; padding: var(--s1) 2px; text-align: center; appearance: textfield; -moz-appearance: textfield; }
-  td select { width: 100%; min-width: 0; font: inherit; padding: var(--s1) 0; }
-  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: var(--s2); }
-  .restore { margin-top: var(--s4); padding-top: var(--s3); border-top: 1px solid var(--line); }
+  td input, td select { width: 100%; max-width: 64px; min-width: 0; height: 30px; font: inherit; border-radius: var(--r); border: 1px solid var(--line); background: var(--bg); color: var(--text); text-align: center; }
+  td input { padding: 0 2px; appearance: textfield; -moz-appearance: textfield; }
+  td select { padding: 0 var(--s1); }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: var(--s2); vertical-align: 1px; }
+
+  .restore { display: flex; align-items: center; gap: var(--s3); margin-top: var(--s2); }
   .danger { color: var(--bad); }
   .danger:hover:not(:disabled) { border-color: var(--bad); }
   .note { margin: 0; padding: var(--s2) var(--s3); border-radius: var(--r); border: 1px solid var(--bad); color: var(--bad); }

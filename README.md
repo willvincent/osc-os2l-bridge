@@ -85,11 +85,13 @@ SoundSwitch matches scripts by file path. The bridge matches the title, artist a
 | djay library database | Automatic | Path to djay's `MediaLibrary.db`. Empty uses `~/Music/djay/djay Media Library.djayMediaLibrary/MediaLibrary.db`. |
 | Start the bridge when the app opens | off | Auto-start. |
 
-Settings are locked while the bridge is running; changes apply the next time you press Start. They are stored in `settings.json` in the app's config folder, which macOS derives from the bundle identifier `com.willvincent.osc-os2l-bridge`.
+Settings has four tabs: Connection, MIDI, Sections and Advanced. Connection and Advanced are locked while the bridge is running; their changes apply the next time you press Start. MIDI and Sections stay editable and apply immediately. They are stored in `settings.json` in the app's config folder, which macOS derives from the bundle identifier `com.willvincent.osc-os2l-bridge`.
 
 ## Section lighting (MIDI)
 
-Opt-in (Settings > Section lighting). When djay enters a TrackSense section on the deck that drives the beat clock, the bridge sends MIDI on a virtual port named "OSC to OS2L Bridge". Each section can set the four Group intensity faders (percent, 0-100) and/or press one of SoundSwitch's four Autoloop Bank buttons (1 Dynamic, 2 Upbeat, 3 Smooth, 4 Random). Blank cells send nothing; groups are sent first, then the bank. Sections on other decks are ignored.
+Opt-in (Settings > MIDI > "Send MIDI on section change"). When djay enters a TrackSense section on the deck that drives the beat clock, the bridge sends MIDI on a virtual port named "OSC to OS2L Bridge". Each section can set the four Group intensity faders (percent, 0-100) and/or press one of SoundSwitch's four Autoloop Bank buttons (1 Dynamic, 2 Upbeat, 3 Smooth, 4 Random). Blank cells send nothing; groups are sent first, then the bank. Sections on other decks are ignored. Edit the table in Settings > Sections. By default every section sets all four groups to 100% and presses no bank; "Reset to defaults" on that tab restores this.
+
+The virtual port exists whenever the setting is on, whether or not the bridge is running: it is created when you turn the setting on (or when the app opens with it on) and removed when you turn it off or quit. If the port can't be created, a warning is shown and the next save or Start tries again.
 
 | Control | MIDI (channel 1) |
 | --- | --- |
@@ -98,11 +100,11 @@ Opt-in (Settings > Section lighting). When djay enters a TrackSense section on t
 
 A bank is a momentary press: note on (velocity 127) immediately followed by note off. You may need to pick the matching mapping type for those buttons in SoundSwitch.
 
-Mapping: with the bridge running, right-click a control in SoundSwitch (a Group Intensity fader or an Autoloop Bank button), choose to map it to MIDI, then click the matching "Send Group N" or "Send Bank N" button in the bridge. Repeat for each control.
+Mapping (the bridge does not need to be running): right-click a control in SoundSwitch (a Group Intensity fader or an Autoloop Bank button), choose to map it to MIDI, then click the matching "Send Group N" or "Send Bank N" button in Settings > MIDI. Repeat for each control.
 
 Example: Chorus = Bank 2, Group 1 at 100%, Groups 3 and 4 at 0%. Whenever the driving deck enters a Chorus, the bridge sets those three groups and presses Bank 2.
 
-Warning: this overrides manual changes in SoundSwitch. The setting applies the next time the bridge starts. If SoundSwitch doesn't see the port, try restarting it.
+Warning: this overrides manual changes in SoundSwitch. Changes to the table apply live: the next section change uses them, and if you edit the section that is playing now, it is sent again once. If SoundSwitch doesn't see the port, try restarting it.
 
 ## Command line
 

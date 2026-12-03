@@ -7,7 +7,7 @@
   import { pruneDismissed } from "./lib/notices.js";
   import { sectionColor, textColor } from "./lib/sections.js";
 
-  let settings = $state({ ...DEFAULTS });
+  let settings = $state(structuredClone(DEFAULTS));
   let status = $state({ state: "stopped", running: false, discovering: false, target: "", service: "", oscMsgsPerSec: 0, lastOscAgeSecs: null, decks: [], reconnects: 0, lastError: "", warning: "", sectionColors: {} });
   let formError = $state("");
   let busy = $state(false);

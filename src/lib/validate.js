@@ -1,7 +1,12 @@
 import { SECTIONS } from "./sections.js";
 // Mirrors the backend rules in src-tauri/src/settings.rs (the backend stays the authority).
 
-export const DEFAULTS = { oscPort: 8000, decks: 4, target: "auto", serviceFilter: "", manualAddr: "", dbPath: "", autoStart: false, midiEnabled: false, sectionLevels: {} };
+// Every section starts at 100% on all four groups with no bank, as in Settings::default().
+// Clone before putting it in state (structuredClone): the nested table must never be shared.
+export const DEFAULTS = {
+  oscPort: 8000, decks: 4, target: "auto", serviceFilter: "", manualAddr: "", dbPath: "", autoStart: false, midiEnabled: false,
+  sectionLevels: Object.fromEntries(SECTIONS.map((n) => [n, { bank: null, groups: [100, 100, 100, 100] }])),
+};
 
 export function portError(v) {
   const n = typeof v === "string" ? (v.trim() === "" ? NaN : Number(v)) : v;

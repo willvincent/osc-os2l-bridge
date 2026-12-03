@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { pruneDismissed } from "./notices.js";
+import { SECTIONS } from "./sections.js";
 import { addrError, bankError, levelError, portError, sectionNameError, validate, DEFAULTS } from "./validate.js";
 
 describe("validate", () => {
@@ -20,6 +21,11 @@ describe("validate", () => {
     expect(pruneDismissed(d, ["a", "b", "c"])).toBe(d);
     expect([...pruneDismissed(d, ["b"])]).toEqual(["b"]);
     expect(pruneDismissed(d, []).size).toBe(0);
+  });
+  // Same as defaults() in src-tauri/src/settings.rs.
+  test("default section table", () => {
+    expect(Object.keys(DEFAULTS.sectionLevels)).toEqual(SECTIONS);
+    for (const cfg of Object.values(DEFAULTS.sectionLevels)) expect(cfg).toEqual({ bank: null, groups: [100, 100, 100, 100] });
   });
   test("settings", () => {
     expect(validate(DEFAULTS)).toEqual({});
