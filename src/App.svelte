@@ -144,8 +144,8 @@
     </header>
 
     {#if settings.midiEnabled}
-      <button class="lighting" class:paused={status.lightingPaused} aria-pressed={status.lightingPaused} onclick={toggleLighting} title="Pause when playing scripted tracks; SoundSwitch scripts are overridden by MIDI lighting">
-        MIDI lighting: {status.lightingPaused ? "Paused" : "On"}
+      <button class="lighting" class:paused={status.lightingPaused || status.lightingSkipped} aria-pressed={status.lightingPaused} onclick={toggleLighting} title="Pause automatic MIDI lighting">
+        MIDI lighting: {status.lightingPaused ? "Paused" : status.lightingSkipped ? "Paused (scripted track)" : "On"}
       </button>
     {/if}
 
@@ -183,6 +183,7 @@
             <div class="row">
               <span class="num">Deck {d.deck}</span>
               {#if d.section}{@const c = sectionColor(d.section, status.sectionColors)}<span class="section" style={c ? `background: ${c}; color: ${textColor(c)}` : undefined} title="TrackSense section">{d.section}</span>{/if}
+              {#if d.scripted}<span class="section" title="SoundSwitch script detected (SOUNDSWITCH_ID tag)">Scripted</span>{/if}
               <span class="play">{d.playing ? "Playing" : "Paused"}</span>
             </div>
             <p class="title" title={d.title}>{d.title || "No track"}</p>

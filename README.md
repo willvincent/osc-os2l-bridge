@@ -93,7 +93,7 @@ Opt-in (Settings > MIDI > "Send MIDI on section change"). When djay enters a Tra
 
 The virtual port exists whenever the setting is on, whether or not the bridge is running: it is created when you turn the setting on (or when the app opens with it on) and removed when you turn it off or quit. If the port can't be created, a warning is shown and the next save or Start tries again. When the port opens and when the bridge starts, it briefly nudges each Group fader (one step off, then back) so SoundSwitch registers the controls immediately.
 
-MIDI lighting overrides SoundSwitch scripted tracks, even with SoundSwitch's "override scripted tracks" setting off, because the bridge can't tell whether a track has a script. Pause it with the "MIDI lighting" button on the main window (or Settings > MIDI) when playing scripted tracks: nothing automatic is sent while paused (the port stays open, so MIDI learn still works), and resuming re-sends the current section's levels and bank.
+MIDI lighting would override SoundSwitch scripted tracks, even with SoundSwitch's "override scripted tracks" setting off. So by default ("Leave scripted tracks to their script" in Settings > MIDI, on) the bridge sends no MIDI while the deck driving the lights is playing a scripted track, and relights the current section when that changes. A track counts as scripted if its file has the `SOUNDSWITCH_ID` tag SoundSwitch writes; only tracks the bridge can resolve to a local file are checked (streaming tracks count as unscripted). This is a heuristic based on SoundSwitch's tag, not a documented API. Turn the option off to light over scripted tracks. You can also pause by hand with the "MIDI lighting" button on the main window (or Settings > MIDI): nothing automatic is sent while paused (the port stays open, so MIDI learn still works), and resuming re-sends the current section's levels and bank.
 
 | Control | MIDI (channel 1) |
 | --- | --- |
@@ -170,6 +170,7 @@ The app icon is generated from `assets/app-icon.png`: `npx tauri icon assets/app
 - Known limits:
   - djay's section and TrackSense events are not forwarded, because SoundSwitch does not subscribe to them. The window shows each deck's current section.
   - The section pill colors follow the section colors you set in djay. The bridge reads them (read-only) from djay's preferences file and falls back to djay's default colors. macOS may ask whether the bridge may access data from another app.
+  - Scripted-track detection relies on SoundSwitch's `SOUNDSWITCH_ID` file tag (not a documented API) and only covers tracks that resolve to a local file.
   - djay's library database format is undocumented and could change with a djay update.
   - djay OSC has no state dump on connect, so deck values appear only after the first updates arrive.
 

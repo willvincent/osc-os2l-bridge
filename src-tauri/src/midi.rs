@@ -103,6 +103,10 @@ struct State {
     warning: String,
     /// No automatic output while set; `send` and `nudge` do nothing and `sent` stays cleared, so resuming re-presses.
     paused: bool,
+    /// Setting: hold back automatic output while the driving deck's track is scripted.
+    skip_scripted: bool,
+    /// The driving deck's track is SoundSwitch-scripted.
+    scripted: bool,
     /// The last `LOG_LEN` messages written to the port, oldest first.
     log: VecDeque<String>,
     seq: u64,
@@ -120,6 +124,8 @@ impl Default for State {
             sent: None,
             warning: String::new(),
             paused: false,
+            skip_scripted: true,
+            scripted: false,
             log: VecDeque::new(),
             seq: 0,
             rng: Rng::from_clock(),
@@ -131,6 +137,21 @@ impl Default for State {
 const LOG_LEN: usize = 12;
 
 impl State {
+    /// No automatic output: paused by hand, or skipping the driver's scripted track.
+    fn held(&self) -> bool {
+        self.paused || (self.skip_scripted && self.scripted)
+    }
+
+    /// Call after changing what `held` depends on, with its value from before; true if output just resumed.
+    /// Starting to hold clears `sent`, so resuming re-presses the bank.
+    fn hold_changed(&mut self, was: bool) -> bool {
+        let now = self.held();
+        if now && !was {
+            self.sent = None;
+        }
+        was && !now
+    }
+
     /// Writes one CC and records it in the log.
     fn cc(&mut self, src: &str, cc: u8, value: u8) {
         let Some(sink) = self.sink.as_mut() else {
@@ -190,7 +211,7 @@ impl State {
     /// SoundSwitch ignores a mapped fader until it has seen it move. `last` and `sent` stay as they are: the
     /// targets are what that section's relight would send, so nothing is stale and no bank is pressed.
     fn nudge(&mut self) {
-        if self.paused {
+        if self.held() {
             return;
         }
         let levels = self
@@ -210,7 +231,7 @@ impl State {
     fn send(&mut self, section: &str, press: bool) {
         let key = section.to_lowercase();
         let (true, Some(&(bank, levels))) =
-            (self.sink.is_some() && !self.paused, self.table.get(&key))
+            (self.sink.is_some() && !self.held(), self.table.get(&key))
         else {
             self.sent = None;
             return;
@@ -299,8 +320,10 @@ impl Hub {
                 }
             }
         }
-        let resumed = st.paused && !s.lighting_paused;
+        let was = st.held();
         st.paused = s.lighting_paused;
+        st.skip_scripted = s.skip_scripted_tracks;
+        let resumed = st.hold_changed(was);
         let table: HashMap<String, Levels> = s
             .section_levels
             .iter()
@@ -325,10 +348,20 @@ impl Hub {
     }
 
     /// The driving deck and its section; sends that section's messages when this differs from last time.
+    #[cfg(test)]
     pub fn section(&self, now: Option<(usize, &str)>) {
+        self.section_scripted(now, false);
+    }
+
+    /// `section`, also saying whether the driving deck's track is scripted. While that is held back (setting on),
+    /// nothing is sent; when it ends, the current section is relit like a section change.
+    pub fn section_scripted(&self, now: Option<(usize, &str)>, scripted: bool) {
         #[cfg(test)]
         self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let mut st = self.lock();
+        let was = st.held();
+        st.scripted = scripted;
+        let resumed = st.hold_changed(was);
         if now != st.last.as_ref().map(|(i, s)| (*i, s.as_str())) {
             match now {
                 Some((_, section)) => {
@@ -338,14 +371,17 @@ impl Hub {
                 None => st.sent = None,
             }
             st.last = now.map(|(i, s)| (i, s.to_string()));
+        } else if let Some((_, sec)) = now.filter(|_| resumed) {
+            st.send(sec, true);
         }
     }
 
     /// Pauses or resumes automatic output. Resuming re-sends the current section as if it had just changed.
     pub fn set_paused(&self, paused: bool) {
         let mut st = self.lock();
-        let resumed = st.paused && !paused;
+        let was = st.held();
         st.paused = paused;
+        let resumed = st.hold_changed(was);
         if let Some(sec) = st.last.as_ref().map(|l| l.1.clone()).filter(|_| resumed) {
             st.send(&sec, true);
         }
@@ -353,6 +389,12 @@ impl Hub {
 
     pub fn paused(&self) -> bool {
         self.lock().paused
+    }
+
+    /// Automatic lighting is held back only because the driving deck's track is scripted (not paused by hand).
+    pub fn skipped(&self) -> bool {
+        let st = self.lock();
+        !st.paused && st.held()
     }
 
     /// Forgets the last section, so a stopped bridge's section is never re-sent and a new run starts fresh.
@@ -731,6 +773,60 @@ mod tests {
         assert_eq!(sent[0], [0xB0, 102, 76]);
         assert!(mock::is_bank_press(&sent[1..], 2), "{sent:?}");
         assert_eq!(closed.load(Ordering::SeqCst), 0, "port never closed");
+    }
+
+    #[test]
+    fn scripted_driver_holds_lighting_back_and_relights_once_when_it_ends() {
+        let (open, log, _) = mock::opener();
+        let hub = Hub::new(open);
+        let mut s = on();
+        s.section_levels.insert(
+            "Verse".into(),
+            SectionCfg {
+                bank: Some(2),
+                groups: [Some(50), None, None, None],
+            },
+        );
+        hub.apply(&s);
+        take(&log);
+        hub.section_scripted(Some((0, "Verse")), true);
+        hub.section_scripted(Some((1, "Verse")), true); // handover between scripted tracks
+        hub.nudge();
+        assert!(take(&log).is_empty() && hub.skipped() && !hub.paused());
+        let relit = |sent: Vec<[u8; 3]>| {
+            assert_eq!(sent[0], [0xB0, 102, 64]);
+            assert!(mock::is_bank_press(&sent[1..], 2), "{sent:?}");
+        };
+        hub.section_scripted(Some((1, "Verse")), false); // the tag result says unscripted / track replaced
+        relit(take(&log));
+        assert!(!hub.skipped());
+        hub.section_scripted(Some((1, "Verse")), false);
+        assert!(take(&log).is_empty(), "no second relight");
+        // the driver changes from a scripted to an unscripted deck on the same section: one relight with a press
+        hub.section_scripted(Some((1, "Verse")), true);
+        assert!(take(&log).is_empty());
+        hub.section_scripted(Some((0, "Verse")), false);
+        relit(take(&log));
+        // the scripted track appears after the section already started: stop, then relight on release
+        hub.section_scripted(Some((0, "Verse")), true);
+        assert!(take(&log).is_empty());
+        // setting off: lighting runs over scripted tracks, and turning it on again holds back
+        s.skip_scripted_tracks = false;
+        hub.apply(&s);
+        relit(take(&log));
+        hub.section_scripted(Some((0, "Verse")), true);
+        hub.section_scripted(Some((0, "Verse")), true);
+        assert!(take(&log).is_empty() && !hub.skipped());
+        s.skip_scripted_tracks = true;
+        hub.apply(&s);
+        assert!(take(&log).is_empty() && hub.skipped());
+        // manual pause wins and is not reported as a skip; ending the script alone does not resume
+        hub.set_paused(true);
+        assert!(!hub.skipped());
+        hub.section_scripted(Some((0, "Verse")), false);
+        assert!(take(&log).is_empty() && hub.paused());
+        hub.set_paused(false);
+        relit(take(&log));
     }
 
     fn hub_with_bank_section(bank: u8, seed: u64) -> (Hub, mock::Log) {

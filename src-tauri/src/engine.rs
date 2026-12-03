@@ -5,6 +5,7 @@
 //! `crates/` is changed for that.
 
 use crate::midi::Hub;
+use crate::scripted;
 use crate::section_colors;
 use crate::settings::{Settings, Target};
 use bridge::bridge::{join_threads, lock};
@@ -31,6 +32,8 @@ struct Deck {
     time: f64,
     duration: f64,
     section: String,
+    /// Its track resolved to a file carrying a SoundSwitch script tag (set from the lookup results, off the OSC path).
+    scripted: bool,
 }
 
 impl Deck {
@@ -81,6 +84,7 @@ impl Tap {
             ("song/title", Some(Arg::S(s))) => {
                 if *s != d.title {
                     d.section.clear(); // a new track: the old section no longer applies
+                    d.scripted = false; // until the lookup for the new track reports
                     d.time = 0.0;
                     d.duration = 0.0;
                 }
@@ -94,6 +98,7 @@ impl Tap {
                 d.time = 0.0;
                 d.duration = 0.0;
                 d.section.clear();
+                d.scripted = false;
             }
             ("playback/time", _) => d.time = num(args).map_or(d.time, |v| v.max(0.0)),
             ("song/duration", _) => d.duration = num(args).map_or(d.duration, |v| v.max(0.0)),
@@ -131,8 +136,27 @@ impl Tap {
             *g = translator::deck_gain(i, d.playing, d.line.unwrap_or(1.0), cross);
         }
         self.driver = translator::pick_driver(&gains[..self.followed], self.driver);
-        self.hub
-            .section(self.driver.map(|i| (i, self.decks[i].section.as_str())));
+        let scripted = self.driver.is_some_and(|i| self.decks[i].scripted);
+        self.hub.section_scripted(
+            self.driver.map(|i| (i, self.decks[i].section.as_str())),
+            scripted,
+        );
+    }
+
+    /// Takes each deck's scripted flag from the lookup results (they arrive on the bridge's worker thread) and
+    /// relights if one changed.
+    fn sync_scripted(&mut self, results: &HashMap<(String, String), (bool, bool)>) {
+        let mut changed = false;
+        for d in &mut self.decks {
+            let s = !d.title.is_empty()
+                && results
+                    .get(&(d.title.clone(), d.artist.clone()))
+                    .is_some_and(|r| r.1);
+            changed |= std::mem::replace(&mut d.scripted, s) != s;
+        }
+        if changed {
+            self.relight();
+        }
     }
 
     /// Called every ~100 ms with the bridge's connection flag and error text.
@@ -168,19 +192,22 @@ fn deck_key(address: &str) -> Option<(usize, &str)> {
     Some((n, key))
 }
 
-/// Wraps the library lookup to remember which (title, artist) pairs resolved to a file.
+/// Wraps the library lookup to remember which (title, artist) pairs resolved to a file, and whether that file
+/// carries a SoundSwitch script tag. Lookups run on the bridge's worker thread, so the tag read does too.
 struct Tracked {
     inner: DjayLibrary,
-    results: Mutex<HashMap<(String, String), bool>>,
+    results: Mutex<HashMap<(String, String), (bool, bool)>>,
+    tags: scripted::Cache,
 }
 
 impl PathResolver for Tracked {
     fn resolve(&self, title: &str, artist: &str, duration: f64) -> Option<String> {
         let r = self.inner.resolve(title, artist, duration);
+        let scripted = r.as_deref().is_some_and(|p| self.tags.scripted(p));
         self.results
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert((title.into(), artist.into()), r.is_some());
+            .insert((title.into(), artist.into()), (r.is_some(), scripted));
         r
     }
 }
@@ -198,6 +225,8 @@ pub struct DeckSnap {
     pub playing: bool,
     pub bpm: f64,
     pub path_resolved: bool,
+    /// The track's file has a SoundSwitch script (SOUNDSWITCH_ID tag); false while unresolved.
+    pub scripted: bool,
     /// Line fader 0..1; 1.0 for deck 1, 0.0 for the others until djay sends one (it only sends on movement).
     pub level: Option<f64>,
     /// Playhead as a 0..1 fraction of the track; None while the length is unknown.
@@ -236,6 +265,8 @@ pub struct Snapshot {
     pub midi_log: Vec<String>,
     /// Automatic MIDI lighting is paused (filled in by the app).
     pub lighting_paused: bool,
+    /// Automatic MIDI lighting is held back by the scripted-track skip (filled in by the app).
+    pub lighting_skipped: bool,
 }
 
 impl Snapshot {
@@ -256,6 +287,7 @@ impl Snapshot {
             section_colors: BTreeMap::new(),
             midi_log: vec![],
             lighting_paused: false,
+            lighting_skipped: false,
         }
     }
 }
@@ -315,6 +347,7 @@ impl Engine {
         let resolver = Arc::new(Tracked {
             inner: DjayLibrary::new(db),
             results: Default::default(),
+            tags: Default::default(),
         });
         let mut b = Bridge::new(client, decks, resolver.clone());
         let status = b.status();
@@ -333,7 +366,8 @@ impl Engine {
         let worker_stop = stop.clone();
         let worker = std::thread::spawn(move || b.run(&rx_out, &worker_stop));
         let tap_thread = {
-            let (tap, stop, status) = (tap.clone(), stop.clone(), status.clone());
+            let (tap, stop, status, resolver) =
+                (tap.clone(), stop.clone(), status.clone(), resolver.clone());
             std::thread::spawn(move || {
                 let mut window = Instant::now();
                 while !stop.load(Ordering::SeqCst) {
@@ -355,7 +389,9 @@ impl Engine {
                     if over {
                         window = Instant::now();
                     }
-                    guard(&tap).tick(connected, &error, over);
+                    let mut t = guard(&tap);
+                    t.tick(connected, &error, over);
+                    t.sync_scripted(&guard(&resolver.results)); // lock order: tap, then results (as in snapshot)
                 }
             })
         };
@@ -415,9 +451,9 @@ impl Engine {
                 bpm: d.bpm,
                 path_resolved: results
                     .get(&(d.title.clone(), d.artist.clone()))
-                    .copied()
-                    .unwrap_or(false)
+                    .is_some_and(|r| r.0)
                     && !d.title.is_empty(),
+                scripted: d.scripted,
                 // djay sends faders only when they move: assume deck 1 up and the rest down until seen, like the translator.
                 level: Some(quantize(
                     d.line
@@ -457,6 +493,7 @@ impl Engine {
             section_colors: guard(&self.section_colors).get(&section_colors::default_plist()),
             midi_log: vec![],
             lighting_paused: false,
+            lighting_skipped: false,
         }
     }
 
@@ -633,6 +670,39 @@ mod tests {
             &format!("/djay/mixer/turntable{n}/lineFader"),
             &[Arg::F(fader as f32)],
         );
+    }
+
+    #[test]
+    fn scripted_driver_sends_nothing_until_the_lookup_says_otherwise() {
+        let (mut t, log) = lit_tap();
+        let title = "/djay/turntable1/song/title";
+        t.observe(title, &[Arg::S("T".into())]);
+        play(&mut t, 1, 1.0);
+        let mut results = HashMap::new();
+        results.insert(("T".to_string(), String::new()), (true, true));
+        t.sync_scripted(&results); // tag result arrives after the track loaded
+        assert!(t.decks[0].scripted);
+        let (a, v) = seg(1, "Verse");
+        t.observe(&a, &v);
+        assert!(take(&log).is_empty(), "scripted driver: nothing sent");
+        t.observe("/djay/mixer/crossfader", &[Arg::F(1.0)]);
+        play(&mut t, 2, 1.0);
+        let (a2, v2) = seg(2, "Chorus");
+        t.observe(&a2, &v2); // deck 2 has no resolved track: unscripted
+        t.observe("/djay/turntable2/song/title", &[Arg::S("U".into())]);
+        assert!(!t.decks[1].scripted);
+        t.observe("/djay/turntable1/playback/playing", &[Arg::F(0.0)]); // handover to deck 2
+        t.observe(&a2, &v2);
+        assert_eq!(t.driver, Some(1));
+        assert!(!take(&log).is_empty(), "unscripted driver lights normally");
+        t.observe("/djay/turntable1/playback/playing", &[Arg::F(1.0)]);
+        t.observe("/djay/mixer/crossfader", &[Arg::F(0.0)]); // back to the scripted deck
+        assert!(take(&log).is_empty());
+        t.observe("/djay/turntable1/song/loaded", &[Arg::F(0.0)]); // eject
+        assert!(!t.decks[0].scripted);
+        results.insert(("T".to_string(), String::new()), (true, false));
+        t.sync_scripted(&results);
+        assert!(!t.decks[0].scripted);
     }
 
     #[test]

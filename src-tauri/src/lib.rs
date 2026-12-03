@@ -1,5 +1,6 @@
 mod engine;
 mod midi;
+mod scripted;
 mod section_colors;
 mod settings;
 mod ss_mapping;
@@ -82,6 +83,7 @@ impl App {
         };
         snap.midi_log = self.midi.log();
         snap.lighting_paused = self.midi.paused();
+        snap.lighting_skipped = self.midi.skipped();
         let (midi, save) = (self.midi.warning(), guard(&self.warning).clone());
         snap.warning = [snap.warning.as_str(), &midi, &save]
             .into_iter()

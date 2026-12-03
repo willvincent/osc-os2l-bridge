@@ -181,7 +181,12 @@
             <input type="checkbox" bind:checked={settings.lightingPaused} onchange={commit} />
             <span>Pause MIDI lighting</span>
           </label>
-          <p class="help">Pause when playing scripted tracks; SoundSwitch scripts are overridden by MIDI lighting, even with its "override scripted tracks" setting off. Also available on the main screen. The port stays open for MIDI learn.</p>
+          <p class="help">Pause by hand, e.g. for a scripted track the bridge can't detect; MIDI lighting overrides SoundSwitch scripts, even with its "override scripted tracks" setting off. Also available on the main screen. The port stays open for MIDI learn.</p>
+          <label class="check">
+            <input type="checkbox" bind:checked={settings.skipScriptedTracks} onchange={commit} />
+            <span>Leave scripted tracks to their script</span>
+          </label>
+          <p class="help">When on, the bridge sends no MIDI lighting while the deck driving the lights is playing a SoundSwitch-scripted track (detected by SoundSwitch's SOUNDSWITCH_ID tag in the file). When off, MIDI lighting also runs over scripted tracks.</p>
         {/if}
         {#if settings.midiEnabled}
           <p class="port">Port: <strong>OSC to OS2L Bridge</strong></p>
