@@ -469,6 +469,22 @@ mod tests {
     }
 
     #[test]
+    fn msgs_per_sec_is_a_window_total_not_a_per_call_count() {
+        let mut t = Tap::default();
+        for i in 0..25 {
+            t.observe("/djay/turntable1/playback/bpm", &[Arg::F(120.0)]);
+            if i % 3 == 0 {
+                t.tick(true, "", false); // sub-second ticks never reset the window
+            }
+        }
+        assert_eq!(t.msgs_per_sec, 0);
+        t.tick(true, "", true);
+        assert_eq!((t.msgs_per_sec, t.window_count), (25, 0));
+        t.tick(true, "", true);
+        assert_eq!(t.msgs_per_sec, 0);
+    }
+
+    #[test]
     fn port_in_use_is_an_error_not_a_panic() {
         let held = UdpSocket::bind("0.0.0.0:0").unwrap();
         let port = held.local_addr().unwrap().port();

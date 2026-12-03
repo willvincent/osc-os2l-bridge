@@ -173,7 +173,7 @@ pub fn run() {
             app.manage(App::init(settings_path));
             let handle = app.handle().clone();
             std::thread::spawn(move || loop {
-                std::thread::sleep(Duration::from_secs(1));
+                std::thread::sleep(Duration::from_millis(100)); // 10 Hz; rates are timed in the engine's tap, not per call
                 emit(&handle);
             });
             Ok(())
