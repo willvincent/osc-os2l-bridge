@@ -103,11 +103,13 @@ The virtual port exists whenever the setting is on, whether or not the bridge is
 
 Notes 0-127 on channel 1 map to SoundSwitch's 128 individual autoloop buttons (AutoLoops 1-128, four banks of 32). When a section selects a bank, the bridge presses one note chosen at random from that bank's range, never the same note twice in a row for that bank. Each press is momentary: note on (velocity 127) immediately followed by note off. You may need to pick the matching mapping type for those buttons in SoundSwitch.
 
-For the bank feature to work, all 128 notes must be mapped to the matching Autoloop buttons in SoundSwitch (note N to autoloop N+1). A mapping file export is planned. To try it first, map just one note per bank: the "Autoloop 1 of each bank" learn buttons send notes 0, 32, 64 and 96; a section then only triggers autoloops that are mapped.
+For the bank feature to work, all 128 notes must be mapped to the matching Autoloop buttons in SoundSwitch (note N to autoloop N+1). Settings > MIDI can export a ready-made mapping (below). To try it by hand first, map just one note per bank: the "Autoloop 1 of each bank" learn buttons send notes 0, 32, 64 and 96; a section then only triggers autoloops that are mapped.
 
 Mapping (the bridge does not need to be running): right-click a control in SoundSwitch (a Group Intensity fader or an Autoloop button), choose to map it to MIDI, then click the matching "Send Group N" button, or the "Send Bank N" button for the first autoloop of that bank in Settings > MIDI. Repeat for each control.
 
 Example: Chorus = Bank 2, Group 1 at 100%, Groups 3 and 4 at 0%. Whenever the driving deck enters a Chorus, the bridge sets those three groups and plays a random autoloop from Bank 2.
+
+Or skip the learning: Settings > MIDI > "Export SoundSwitch mapping" writes a ready-made mapping file (notes 0-127 for autoloops 1-128, CC 102-105 for Group Intensity 1-4, channel 1) to a folder on your Desktop, with an `INSTRUCTIONS.txt`. To use it: quit SoundSwitch, open your project's `.ssproj` package (Show Package Contents) > `recordable`, back up any existing `7ce5eb8b689a957b8032d703a1ace534.dat`, copy the exported file over it, and start SoundSwitch. The file replaces the project's whole MIDI mapping store, so mappings for other MIDI controllers are lost unless you back them up (the bridge does not merge). This is experimental: it relies on SoundSwitch's undocumented file format and has not yet been verified against a real SoundSwitch load. If SoundSwitch doesn't pick it up, restore your backup.
 
 Warning: this overrides manual changes in SoundSwitch. Changes to the table apply live: the next section change uses them, and if you edit the section that is playing now, it is sent again once. If SoundSwitch doesn't see the port, try restarting it.
 

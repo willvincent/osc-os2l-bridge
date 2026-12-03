@@ -2,6 +2,7 @@ mod engine;
 mod midi;
 mod section_colors;
 mod settings;
+mod ss_mapping;
 
 use engine::{Engine, Snapshot};
 use midi::{Hub, Opener};
@@ -195,6 +196,21 @@ fn midi_test_bank(state: State<App>, bank: u8) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn export_soundswitch_mapping() -> Result<String, String> {
+    let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not set")?);
+    let desktop = home.join("Desktop");
+    let base = if desktop.is_dir() { desktop } else { home };
+    let path = ss_mapping::write_export(&base.join("OSC-to-OS2L-Bridge-SoundSwitch-mapping"))
+        .map_err(|e| format!("Couldn't write the mapping file: {e}"))?;
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open")
+        .arg("-R")
+        .arg(&path)
+        .spawn(); // reveal in Finder; non-fatal
+    Ok(path.display().to_string())
+}
+
+#[tauri::command]
 fn get_status(state: State<App>) -> Snapshot {
     state.snapshot()
 }
@@ -267,6 +283,7 @@ pub fn run() {
             stop_bridge,
             midi_test,
             midi_test_bank,
+            export_soundswitch_mapping,
             get_status
         ])
         .run(tauri::generate_context!())

@@ -43,6 +43,7 @@ const commands = {
   stop_bridge: () => { running = false; emit(); },
   midi_test: () => { if (!settings.midiEnabled) throw "The MIDI port isn't open. Turn on \"Send MIDI on section change\"."; },
   midi_test_bank: ({ bank }) => commands.midi_test({ group: bank }),
+  export_soundswitch_mapping: () => "/fake/Desktop/OSC-to-OS2L-Bridge-SoundSwitch-mapping/7ce5eb8b689a957b8032d703a1ace534.dat",
   get_status: () => snapshot(),
 };
 

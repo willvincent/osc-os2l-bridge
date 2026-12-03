@@ -65,6 +65,17 @@
     }
   }
 
+  let exportPath = $state("");
+  let exportErr = $state("");
+  async function exportMapping() {
+    exportPath = exportErr = "";
+    try {
+      exportPath = await invoke("export_soundswitch_mapping");
+    } catch (e) {
+      exportErr = String(e);
+    }
+  }
+
   const TABS = [{ id: "connection", label: "Connection" }, { id: "midi", label: "MIDI" }, { id: "sections", label: "Sections" }, { id: "advanced", label: "Advanced" }];
   let tab = $state(lastTab);
   let tabBtns = $state([]);
@@ -170,6 +181,24 @@
         {:else}
           <p class="help">When the driving deck's TrackSense section changes, the bridge can pick an autoloop bank and set group intensity levels in SoundSwitch. Turn this on to create the MIDI port.</p>
         {/if}
+      </div>
+
+      <h2>SoundSwitch mapping</h2>
+      <div class="card">
+        <p class="help">Writes a ready-made SoundSwitch MIDI mapping for autoloops 1-128 (notes 0-127) and Group Intensity 1-4 (CC 102-105), so you don't have to learn each control. Experimental: based on SoundSwitch's undocumented file format.</p>
+        <div class="btns"><button onclick={exportMapping}>Export SoundSwitch mapping</button></div>
+        {#if exportErr}<p class="help err" role="alert">{exportErr}</p>{/if}
+        {#if exportPath}
+          <p class="help">Written to {exportPath}</p>
+          <ol class="steps">
+            <li>Quit SoundSwitch.</li>
+            <li>In Finder open Music > SoundSwitch > your project's .ssproj package (right click > Show Package Contents) > recordable.</li>
+            <li>Back up the existing 7ce5eb8b689a957b8032d703a1ace534.dat if there is one (copy it somewhere safe).</li>
+            <li>Copy the exported file there, replacing it.</li>
+            <li>Start SoundSwitch. Notes 0-127 and Group CCs 102-105 should show as mapped.</li>
+          </ol>
+        {/if}
+        <p class="help err">Warning: the file replaces SoundSwitch's whole MIDI mapping store for that project. Mappings for other MIDI controllers in it are lost unless you back them up (the bridge does not merge). If SoundSwitch doesn't pick it up, restore your backup.</p>
       </div>
 
       {#if settings.midiEnabled}
