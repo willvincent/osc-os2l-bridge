@@ -167,6 +167,7 @@ The app icon is generated from `assets/app-icon.png`: `npx tauri icon assets/app
 ## How it works
 
 - OS2L is JSON messages over TCP. SoundSwitch is the server; the bridge connects to it as a client. SoundSwitch subscribes to the values it wants, and the bridge answers those subscriptions and sends beat messages derived from djay's bar, beat and phase OSC.
+- The bridge reads SoundSwitch's `SOUNDSWITCH_ID` tag from the playing file (the CLI too) and answers SoundSwitch's `%SOUNDSWITCH_ID` request with it, so scripts match even when the file path doesn't. A loaded track without the tag gets the all-zero id, as in VirtualDJ.
 - SoundSwitch ignores a deck level or the crossfader until it has seen it change, and djay only sends them when they move. So on each connect the bridge nudges every deck level and the crossfader slightly and then sends the current value (deck 1 up, the other decks down and the crossfader full left until djay sends real ones).
 - Known limits:
   - djay's section and TrackSense events are not forwarded, because SoundSwitch does not subscribe to them. The window shows each deck's current section.

@@ -159,6 +159,55 @@ fn load_eject_sends_path_then_empty() {
     });
 }
 
+/// A minimal MP3 whose ID3v2.3 tag holds one `SOUNDSWITCH_ID` TXXX frame.
+fn tagged_mp3(path: &std::path::Path, id: &str) {
+    let mut body = vec![0u8];
+    body.extend(b"SOUNDSWITCH_ID\0");
+    body.extend(id.as_bytes());
+    let mut frame = b"TXXX".to_vec();
+    frame.extend((body.len() as u32).to_be_bytes());
+    frame.extend([0, 0]);
+    frame.extend(&body);
+    let n = frame.len();
+    let mut f = b"ID3\x03\x00\x00".to_vec();
+    f.extend([
+        (n >> 21) as u8 & 0x7f,
+        (n >> 14) as u8 & 0x7f,
+        (n >> 7) as u8 & 0x7f,
+        n as u8 & 0x7f,
+    ]);
+    f.extend(frame);
+    f.extend([0xFF, 0xFB, 0x90, 0x00]);
+    f.extend(vec![0u8; 413]);
+    std::fs::write(path, f).unwrap();
+}
+
+#[test]
+fn soundswitch_id_is_sent_once_per_load_with_the_tag_value() {
+    limited(|| {
+        const NIL: &str = "{00000000-0000-0000-0000-000000000000}";
+        const ID: &str = "{AAAAAAAA-0000-0000-0000-00000000000B}";
+        let dir = std::env::temp_dir().join(format!("e2e-id-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("it's a track.mp3"); // spaces and apostrophes are fine
+        tagged_mp3(&file, ID);
+        let path: &'static str = Box::leak(file.to_str().unwrap().to_string().into_boxed_str());
+        let (mock, mut b) = setup(Fake(Some(("Test Track", "Test Artist", path))));
+        replay_file(&mut b, "11-loadeject.jsonl");
+        assert!(
+            mock.wait_for(WAIT, |m| subscribed(m, "deck 1 get_text '%SOUNDSWITCH_ID'")
+                .last()
+                == Some(&on(""))
+                && subscribed(m, "deck 1 get_filepath").last() == Some(&on("")))
+        );
+        assert_eq!(
+            subscribed(&mock.received(), "deck 1 get_text '%SOUNDSWITCH_ID'"),
+            vec![on(""), on(NIL), on(ID), on("")],
+            "snapshot, load (no tag yet), tag read, eject: each once"
+        );
+    });
+}
+
 #[test]
 fn unresolvable_title_warns_and_sends_no_path() {
     limited(|| {

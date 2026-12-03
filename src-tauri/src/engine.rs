@@ -5,10 +5,10 @@
 //! `crates/` is changed for that.
 
 use crate::midi::Hub;
-use crate::scripted;
 use crate::section_colors;
 use crate::settings::{Settings, Target};
 use bridge::bridge::{join_threads, lock};
+use bridge::scripted;
 use bridge::{osc, Bridge, Discovery, DjayLibrary, PathResolver, Status};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
@@ -203,7 +203,7 @@ struct Tracked {
 impl PathResolver for Tracked {
     fn resolve(&self, title: &str, artist: &str, duration: f64) -> Option<String> {
         let r = self.inner.resolve(title, artist, duration);
-        let scripted = r.as_deref().is_some_and(|p| self.tags.scripted(p));
+        let scripted = r.as_deref().is_some_and(|p| !self.tags.id(p).is_empty());
         self.results
             .lock()
             .unwrap_or_else(|e| e.into_inner())

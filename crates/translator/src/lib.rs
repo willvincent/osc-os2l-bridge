@@ -50,8 +50,9 @@ pub enum Output {
 
 const STRENGTH: f64 = 0.5;
 /// Triggers (after `deck N `) that are diffed after every message.
-const DISCRETE: [&str; 7] = [
+const DISCRETE: [&str; 8] = [
     "get_filepath",
+    "get_text '%SOUNDSWITCH_ID'",
     "level",
     "get_firstbeat",
     "get_bpm",
@@ -79,6 +80,8 @@ struct Deck {
     bpm: f64,
     song_bpm: f64,
     path: String,
+    /// SoundSwitch's `SOUNDSWITCH_ID` answer for the loaded track (empty: nothing loaded).
+    ss_id: String,
     loop_on: bool,
     loop_in: f64,
     loop_out: f64,
@@ -112,6 +115,7 @@ impl Deck {
             bpm: 0.0,
             song_bpm: 0.0,
             path: String::new(),
+            ss_id: String::new(),
             loop_on: false,
             loop_in: 0.0,
             loop_out: -1.0,
@@ -169,7 +173,7 @@ impl Deck {
         let on = |b: bool| Value::Str(if b { "on" } else { "off" }.into());
         Some(match key {
             "get_filepath" => Value::Str(self.path.clone()),
-            "get_text '%SOUNDSWITCH_ID'" => Value::Str(String::new()),
+            "get_text '%SOUNDSWITCH_ID'" => Value::Str(self.ss_id.clone()),
             "level" => Value::Num(self.line),
             "get_time elapsed absolute" => Value::Num((self.time * 1000.0).round()),
             "get_beatpos" => Value::Num(self.beatpos),
@@ -396,6 +400,21 @@ impl Translator {
         }
     }
 
+    /// The bridge supplies the `SOUNDSWITCH_ID` answer for the deck's track (verbatim tag value, or the nil id
+    /// for a loaded track without one). Returns the resulting `Changed`.
+    pub fn set_soundswitch_id(&mut self, deck: usize, id: &str) -> Vec<Output> {
+        match self.decks.get_mut(deck.wrapping_sub(1)) {
+            Some(d) if d.ss_id != id => {
+                d.ss_id = id.to_string();
+                vec![changed(
+                    format!("deck {} get_text '%SOUNDSWITCH_ID'", deck),
+                    Value::Str(id.to_string()),
+                )]
+            }
+            _ => vec![],
+        }
+    }
+
     /// Current value of a requested trigger, or None for one we do not know.
     fn value(&self, trigger: &str) -> Option<Value> {
         if trigger == "crossfader" {
@@ -525,11 +544,17 @@ impl Translator {
                 ("song/loaded", Some(v)) => {
                     // Path lifetime: kept across a load (1.0) so a `set_filepath` that lands before this message
                     // is not lost; cleared on eject (0.0). (The bridge itself clears it on each new load.)
-                    let (line, playing, path) = (d.line, d.playing, std::mem::take(&mut d.path));
+                    let (line, playing, path, id) = (
+                        d.line,
+                        d.playing,
+                        std::mem::take(&mut d.path),
+                        std::mem::take(&mut d.ss_id),
+                    );
                     *d = Deck::new(line);
                     if v > 0.5 {
                         d.playing = playing;
                         d.path = path;
+                        d.ss_id = id;
                     }
                 }
                 ("loop/active", Some(v)) => d.loop_on = v > 0.5,

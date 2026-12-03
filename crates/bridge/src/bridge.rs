@@ -6,7 +6,11 @@
 //! moment of the beat, a few ms before now; it is ignored because OS2L `beat` has no timestamp (shortcut: the
 //! beat is stamped by arrival at SoundSwitch, i.e. ~now plus loop and network latency).
 
-use crate::{djaylib::PathResolver, Event};
+use crate::{
+    djaylib::PathResolver,
+    scripted::{self, NIL_ID},
+    Event,
+};
 use os2l::{Client, Message};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -34,6 +38,8 @@ pub struct Status {
 }
 
 type Shared = Arc<Mutex<Status>>;
+/// A lookup result: (file path, `SOUNDSWITCH_ID` tag value; empty when untagged).
+type Found = (String, String);
 
 /// Locks the status, ignoring poison: a panicked holder must not take the status line (or the bridge) down too.
 pub fn lock(m: &Mutex<Status>) -> MutexGuard<'_, Status> {
@@ -67,6 +73,8 @@ pub struct Bridge {
     translator: Translator,
     client: Client,
     resolver: Arc<dyn PathResolver>,
+    /// SoundSwitch tag per resolved file (read on the lookup thread, after the path).
+    tags: Arc<scripted::Cache>,
     status: Shared,
     songs: [Song; 4],
     /// Bumped on every `song/loaded` so a late lookup result for an earlier load is discarded.
@@ -80,8 +88,8 @@ pub struct Bridge {
     decks: usize,
     /// Incremented by the OSC reader when its bounded queue is full.
     pub osc_drops: Arc<AtomicU64>,
-    paths_tx: Sender<(usize, u64, Option<String>)>,
-    paths_rx: Receiver<(usize, u64, Option<String>)>,
+    paths_tx: Sender<(usize, u64, Option<Found>)>,
+    paths_rx: Receiver<(usize, u64, Option<Found>)>,
     /// Lookup attempts per load and the pause between them (djay's DB rows can appear ~60 ms after the load).
     pub retries: u32,
     pub retry_delay: Duration,
@@ -97,6 +105,7 @@ impl Bridge {
             translator: Translator::new(decks),
             client,
             resolver,
+            tags: Default::default(),
             status: Shared::default(),
             songs: Default::default(),
             generation: Default::default(),
@@ -177,15 +186,18 @@ impl Bridge {
         }
     }
 
-    fn on_path(&mut self, deck: usize, gen: u64, path: Option<String>) {
+    fn on_path(&mut self, deck: usize, gen: u64, found: Option<Found>) {
         if deck > self.decks || self.generation[deck - 1].load(Ordering::SeqCst) != gen {
             return; // superseded
         }
         self.in_flight[deck - 1] = false;
-        let retry = std::mem::take(&mut self.reannounced[deck - 1]) && path.is_none();
-        match path {
-            Some(p) => {
-                let outs = self.translator.set_filepath(deck, &p);
+        let retry = std::mem::take(&mut self.reannounced[deck - 1]) && found.is_none();
+        match found {
+            Some((p, id)) => {
+                // path and tag go out together; a loaded track without the tag answers the nil id (as VirtualDJ does)
+                let mut outs = self.translator.set_filepath(deck, &p);
+                let id = if id.is_empty() { NIL_ID } else { &id };
+                outs.extend(self.translator.set_soundswitch_id(deck, id));
                 self.emit(outs);
             }
             None => self.loaded[deck - 1] = None, // failed: a re-announced `loaded` may retry
@@ -240,11 +252,13 @@ impl Bridge {
             return; // the translator clears the path on eject
         }
         // a new load without an eject must not keep telling SoundSwitch the old track's path
-        let outs = self.translator.set_filepath(deck, "");
+        let mut outs = self.translator.set_filepath(deck, "");
+        outs.extend(self.translator.set_soundswitch_id(deck, NIL_ID));
         self.emit(outs);
         if self.inline_resolve {
             let path = guarded_lookup(
                 &*self.resolver,
+                &self.tags,
                 deck,
                 &song,
                 self.retries,
@@ -256,15 +270,17 @@ impl Bridge {
             self.on_path(deck, gen, path);
         } else {
             self.in_flight[deck - 1] = true;
-            let (resolver, status, tx) = (
+            let (resolver, tags, status, tx) = (
                 self.resolver.clone(),
+                self.tags.clone(),
                 self.status.clone(),
                 self.paths_tx.clone(),
             );
             let (tries, delay) = (self.retries, self.retry_delay);
             std::thread::spawn(move || {
-                let path =
-                    guarded_lookup(&*resolver, deck, &song, tries, delay, &status, &gens, gen);
+                let path = guarded_lookup(
+                    &*resolver, &tags, deck, &song, tries, delay, &status, &gens, gen,
+                );
                 let _ = tx.send((deck, gen, path));
             });
         }
@@ -299,6 +315,7 @@ impl Bridge {
 #[allow(clippy::too_many_arguments)]
 fn guarded_lookup(
     r: &dyn PathResolver,
+    tags: &scripted::Cache,
     deck: usize,
     s: &Song,
     tries: u32,
@@ -306,8 +323,10 @@ fn guarded_lookup(
     status: &Shared,
     gens: &[AtomicU64; 4],
     gen: u64,
-) -> Option<String> {
-    let run = || lookup(r, deck, s, tries, delay, status, gens, gen);
+) -> Option<Found> {
+    // the tag read is inside the panic guard too: a failing read must still report back
+    let run =
+        || lookup(r, deck, s, tries, delay, status, gens, gen).map(|p| (p.clone(), tags.id(&p)));
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or_else(|_| {
         warn(status, format!("deck {deck}: the path lookup panicked"));
         None

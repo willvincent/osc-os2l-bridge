@@ -421,6 +421,41 @@ fn snapshot_answers_real_subscribe() {
     });
 }
 
+#[test]
+fn soundswitch_id_follows_the_track_like_the_path() {
+    const T: &str = "deck 1 get_text '%SOUNDSWITCH_ID'";
+    const NIL: &str = "{00000000-0000-0000-0000-000000000000}";
+    const ID: &str = "{AAAAAAAA-0000-0000-0000-00000000000B}";
+    let snap = |tr: &Translator| tr.snapshot(&[T.to_string()]);
+    let one = |m: Vec<Message>| match m.as_slice() {
+        [Message::Subscribed { value, .. }] => value.clone(),
+        m => panic!("{m:?}"),
+    };
+    let mut tr = Translator::new(2);
+    assert_eq!(one(snap(&tr)), s(""), "nothing loaded");
+    assert_eq!(tr.set_soundswitch_id(1, NIL).len(), 1, "loaded, no tag yet");
+    assert_eq!(
+        tr.set_soundswitch_id(1, ID).len(),
+        1,
+        "the tag arrives later"
+    );
+    assert!(
+        tr.set_soundswitch_id(1, ID).is_empty(),
+        "unchanged: nothing sent"
+    );
+    assert_eq!(one(snap(&tr)), s(ID), "snapshot after a reconnect");
+    let out = tr.handle(1.0, "/djay/turntable1/song/loaded", &f(1.0));
+    assert!(out.is_empty(), "id kept across the load message");
+    assert_eq!(tr.set_soundswitch_id(1, NIL).len(), 1, "new track: cleared");
+    tr.set_soundswitch_id(1, ID);
+    let out = tr.handle(2.0, "/djay/turntable1/song/loaded", &f(0.0));
+    assert!(
+        matches!(&out[..], [Output::Changed(Message::Subscribed { trigger, value })]
+        if trigger == T && *value == s("")),
+        "eject clears it: {out:?}"
+    );
+}
+
 fn f(v: f32) -> Vec<Arg> {
     vec![Arg::F(v)]
 }

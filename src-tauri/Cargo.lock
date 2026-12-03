@@ -184,6 +184,7 @@ dependencies = [
 name = "bridge"
 version = "0.1.0"
 dependencies = [
+ "lofty",
  "mdns-sd",
  "os2l",
  "rosc",
@@ -2451,7 +2452,6 @@ name = "osc-os2l-bridge"
 version = "0.4.0"
 dependencies = [
  "bridge",
- "lofty",
  "midir",
  "os2l",
  "plist",

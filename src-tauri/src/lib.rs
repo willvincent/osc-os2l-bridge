@@ -1,6 +1,5 @@
 mod engine;
 mod midi;
-mod scripted;
 mod section_colors;
 mod settings;
 mod ss_mapping;
