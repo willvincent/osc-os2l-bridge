@@ -6,9 +6,10 @@
   import { DEFAULTS, validate } from "./lib/validate.js";
   import { pruneDismissed } from "./lib/notices.js";
   import { sectionColor, textColor } from "./lib/sections.js";
+  import { mixerOrder, pct } from "./lib/mixer.js";
 
   let settings = $state(structuredClone(DEFAULTS));
-  let status = $state({ state: "stopped", running: false, discovering: false, target: "", service: "", oscMsgsPerSec: 0, lastOscAgeSecs: null, decks: [], reconnects: 0, lastError: "", warning: "", sectionColors: {} });
+  let status = $state({ state: "stopped", running: false, discovering: false, target: "", service: "", oscMsgsPerSec: 0, lastOscAgeSecs: null, decks: [], crossfader: null, reconnects: 0, lastError: "", warning: "", sectionColors: {} });
   let formError = $state("");
   let busy = $state(false);
   let loaded = $state(false);
@@ -108,7 +109,9 @@
 
   const shownDecks = $derived(status.decks.filter((d) => d.deck <= settings.decks));
   const gotOsc = $derived(status.lastOscAgeSecs != null);
-  const pct = (l) => Math.round(Math.min(1, Math.max(0, l)) * 100);
+  const mixer = $derived(mixerOrder(settings.decks).map((n) => shownDecks.find((d) => d.deck === n)).filter(Boolean));
+  const xf = $derived(status.crossfader);
+  const two = $derived(settings.decks < 4);
 </script>
 
 <svelte:window {onkeydown} />
@@ -172,11 +175,29 @@
               <span>{d.bpm ? d.bpm.toFixed(1) : "-"} BPM</span>
               <span class:ok={d.pathResolved}>{d.pathResolved ? "File found" : "File not found"}</span>
             </div>
-            <div class="meter" role="meter" aria-label="Deck {d.deck} level" aria-valuemin="0" aria-valuemax="1" aria-valuenow={pct(d.level) / 100} aria-valuetext="{pct(d.level)} percent">
-              <span style="width: {pct(d.level)}%"></span>
+            <div class="pos" role="progressbar" aria-label="Deck {d.deck} position" aria-valuemin="0" aria-valuemax="100" aria-valuenow={d.position == null ? undefined : Math.round(d.position * 100)}>
+              {#if d.position != null}<span style="width: {d.position * 100}%"></span>{/if}
             </div>
           </article>
         {/each}
+        <article class="deck mixer" aria-label="Mixer">
+          <div class="faders">
+            {#each mixer as d (d.deck)}
+              <div class="fader">
+                <span class="num">Fader {d.deck}</span>
+                <span class="val">{pct(d.level)}</span>
+                <div class="lvl"><span style="width: {d.level == null ? 0 : d.level * 100}%"></span></div>
+              </div>
+            {/each}
+          </div>
+          <div class="xf">
+            <span class="num">{two ? "1" : "1 · 3"}</span>
+            <div class="line" class:dim={xf == null} role="img" aria-label={xf == null ? "Crossfader unknown" : `Crossfader ${Math.round(xf * 100)}% toward ${two ? "deck 2" : "decks 2 and 4"}`}>
+              {#if xf != null}<span class="tick" style="left: {xf * 100}%"></span>{/if}
+            </div>
+            <span class="num">{two ? "2" : "2 · 4"}</span>
+          </div>
+        </article>
       </section>
     {:else}
       <p class="empty">
@@ -235,10 +256,18 @@
   .artist { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .small { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
   .small .ok { color: var(--ok); }
-  .meter { height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; margin-top: var(--s1); }
-  .meter span { display: block; height: 100%; background: var(--accent); }
-  @media (prefers-reduced-motion: no-preference) {
-    .meter span { transition: width 0.25s linear; }
-  }
+  .pos { height: 4px; background: var(--line); border-radius: 2px; overflow: hidden; margin-top: var(--s1); }
+  .pos span { display: block; height: 100%; background: var(--accent); }
+  .mixer { gap: var(--s2); }
+  .faders { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: var(--s3); text-align: center; }
+  .fader { display: grid; gap: 2px; }
+  .val { font-size: 20px; font-weight: 600; line-height: 1.2; font-variant-numeric: tabular-nums; }
+  .lvl { height: 3px; background: var(--line); border-radius: 2px; overflow: hidden; }
+  .lvl span { display: block; height: 100%; background: var(--accent); }
+  .xf { display: flex; align-items: center; gap: var(--s2); }
+  .line { flex: 1; position: relative; height: 16px; }
+  .line::before { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 2px; margin-top: -1px; background: var(--muted); border-radius: 1px; }
+  .line.dim::before { background: var(--line); }
+  .tick { position: absolute; top: 0; bottom: 0; width: 3px; margin-left: -1.5px; border-radius: 2px; background: var(--accent); }
   .empty { padding: var(--s5) var(--s4); text-align: center; color: var(--muted); border: 1px dashed var(--line); border-radius: var(--r2); }
 </style>

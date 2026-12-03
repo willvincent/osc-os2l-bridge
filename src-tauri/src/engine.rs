@@ -25,10 +25,19 @@ struct Deck {
     artist: String,
     playing: bool,
     bpm: f64,
-    level: f64,
     /// Line fader as last seen; the translator assumes 1.0 until djay sends one.
     line: Option<f64>,
+    /// Playhead and track length in seconds (`playback/time`, `song/duration`; 0 duration = unknown).
+    time: f64,
+    duration: f64,
     section: String,
+}
+
+impl Deck {
+    /// Playhead as a 0..1 fraction of the track; None while the length is unknown.
+    fn position(&self) -> Option<f64> {
+        (self.duration > 0.0).then(|| (self.time / self.duration).clamp(0.0, 1.0))
+    }
 }
 
 #[derive(Default)]
@@ -80,14 +89,17 @@ impl Tap {
                 d.title.clear();
                 d.artist.clear();
                 d.bpm = 0.0;
+                d.time = 0.0;
+                d.duration = 0.0;
                 d.section.clear();
             }
+            ("playback/time", _) => d.time = num(args).map_or(d.time, |v| v.max(0.0)),
+            ("song/duration", _) => d.duration = num(args).map_or(d.duration, |v| v.max(0.0)),
             ("playback/segment/type", Some(Arg::S(s))) => d.section = s.clone(),
             ("playback/segment/type", _) => d.section.clear(),
             ("playback/playing", _) => d.playing = num(args).is_some_and(|v| v > 0.5),
             ("playback/bpm", _) => d.bpm = num(args).map_or(d.bpm, |v| v.max(0.0)),
             ("lineFader", _) => {
-                d.level = num(args).map_or(d.level, |v| v.clamp(0.0, 1.0));
                 d.line = num(args).or(d.line);
             }
             _ => {}
@@ -171,7 +183,10 @@ pub struct DeckSnap {
     pub playing: bool,
     pub bpm: f64,
     pub path_resolved: bool,
-    pub level: f64,
+    /// Line fader 0..1; None until djay has sent one.
+    pub level: Option<f64>,
+    /// Playhead as a 0..1 fraction of the track; None while the length is unknown.
+    pub position: Option<f64>,
     pub section: String,
 }
 
@@ -190,6 +205,8 @@ pub struct Snapshot {
     pub osc_msgs_per_sec: u32,
     pub last_osc_age_secs: Option<f64>,
     pub decks: Vec<DeckSnap>,
+    /// 0 = decks 1 and 3 side, 1 = decks 2 and 4 side; None until djay has sent one.
+    pub crossfader: Option<f64>,
     pub reconnects: u32,
     pub last_error: String,
     pub warning: String,
@@ -208,6 +225,7 @@ impl Snapshot {
             osc_msgs_per_sec: 0,
             last_osc_age_secs: None,
             decks: vec![],
+            crossfader: None,
             reconnects: 0,
             last_error,
             warning: String::new(),
@@ -374,7 +392,8 @@ impl Engine {
                     .copied()
                     .unwrap_or(false)
                     && !d.title.is_empty(),
-                level: d.level,
+                level: d.line.map(|v| v.clamp(0.0, 1.0)),
+                position: d.position(),
                 section: d.section.clone(),
             })
             .collect();
@@ -396,6 +415,7 @@ impl Engine {
             osc_msgs_per_sec: tap.msgs_per_sec,
             last_osc_age_secs: tap.last_osc.map(|t| t.elapsed().as_secs_f64()),
             decks,
+            crossfader: tap.crossfader.map(|v| v.clamp(0.0, 1.0)),
             reconnects: tap.reconnects,
             last_error: tap.last_error.clone(),
             warning,
@@ -452,12 +472,37 @@ mod tests {
         t.observe("/djay/mixer/turntable1/lineFader", &[Arg::F(0.5)]);
         let d = &t.decks[0];
         assert_eq!(
-            (d.title.as_str(), d.playing, d.bpm, d.level),
-            ("T", true, 128.0, 0.5)
+            (d.title.as_str(), d.playing, d.bpm, d.line),
+            ("T", true, 128.0, Some(0.5))
         );
         t.observe("/djay/turntable1/song/loaded", &[Arg::F(0.0)]);
         assert!(t.decks[0].title.is_empty());
         assert_eq!(t.window_count, 5);
+    }
+
+    #[test]
+    fn tap_tracks_position_and_crossfader() {
+        let (time, dur) = (
+            "/djay/turntable1/playback/time",
+            "/djay/turntable1/song/duration",
+        );
+        let mut t = Tap::default();
+        t.observe(time, &[Arg::F(30.0)]);
+        assert_eq!(t.decks[0].position(), None); // length unknown
+        t.observe(dur, &[Arg::F(120.0)]);
+        assert_eq!(t.decks[0].position(), Some(0.25));
+        t.observe(time, &[Arg::F(500.0)]);
+        assert_eq!(t.decks[0].position(), Some(1.0));
+        t.observe(time, &[Arg::F(-3.0)]);
+        assert_eq!(t.decks[0].position(), Some(0.0));
+        t.observe(time, &[Arg::F(60.0)]);
+        t.observe("/djay/turntable1/song/loaded", &[Arg::F(0.0)]); // eject
+        assert_eq!((t.decks[0].position(), t.decks[0].time), (None, 0.0));
+        t.observe(dur, &[Arg::F(0.0)]);
+        assert_eq!(t.decks[0].position(), None);
+        assert_eq!(t.crossfader, None);
+        t.observe("/djay/mixer/crossfader", &[Arg::F(0.35)]);
+        assert_eq!(t.crossfader, Some(0.35_f32 as f64));
     }
 
     #[test]
