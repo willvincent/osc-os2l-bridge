@@ -410,7 +410,8 @@ impl Engine {
                     .copied()
                     .unwrap_or(false)
                     && !d.title.is_empty(),
-                level: d.line.map(|v| v.clamp(0.0, 1.0)),
+                // djay sends faders only when they move: assume full until seen, like the translator.
+                level: Some(d.line.unwrap_or(1.0).clamp(0.0, 1.0)),
                 position: d.position(),
                 section: d.section.clone(),
             })
@@ -433,7 +434,7 @@ impl Engine {
             osc_msgs_per_sec: tap.msgs_per_sec,
             last_osc_age_secs: tap.last_osc.map(|t| t.elapsed().as_secs_f64()),
             decks,
-            crossfader: tap.crossfader.map(|v| v.clamp(0.0, 1.0)),
+            crossfader: Some(tap.crossfader.unwrap_or(0.5).clamp(0.0, 1.0)), // centre until djay sends it
             reconnects: tap.reconnects,
             last_error: tap.last_error.clone(),
             warning,
