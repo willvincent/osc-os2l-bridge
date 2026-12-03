@@ -4,7 +4,7 @@
 //! UDP reader and the bridge) and the path resolver is wrapped to see whether lookups succeed. Nothing in
 //! `crates/` is changed for that.
 
-use crate::midi::{self, percent_to_cc, Sink, GROUP_CC};
+use crate::midi::{self, percent_to_cc, Sink, BANK_NOTE, GROUP_CC};
 use crate::section_colors;
 use crate::settings::{Settings, Target};
 use bridge::bridge::{join_threads, lock};
@@ -33,8 +33,8 @@ struct Deck {
 
 /// Section lighting: sends CC for the section of the deck that drives the beat clock.
 struct Lighting {
-    /// lowercase section name -> CC value per group
-    table: HashMap<String, [Option<u8>; 4]>,
+    /// lowercase section name -> (autoloop bank 1-4, CC value per group)
+    table: HashMap<String, (Option<u8>, [Option<u8>; 4])>,
     sink: Sink,
     /// Decks followed (the rest never drive).
     decks: usize,
@@ -44,7 +44,7 @@ struct Lighting {
 
 impl Lighting {
     fn send(&self, section: &str) {
-        let Some(levels) = self.table.get(&section.to_lowercase()) else {
+        let Some((bank, levels)) = self.table.get(&section.to_lowercase()) else {
             return;
         };
         let mut sink = guard(&self.sink);
@@ -52,6 +52,9 @@ impl Lighting {
             if let Some(v) = v {
                 sink.cc(*cc, *v);
             }
+        }
+        if let Some(b) = bank {
+            sink.press(BANK_NOTE[usize::from(*b - 1)]); // 1..=4 is validated at start
         }
     }
 }
@@ -331,7 +334,12 @@ impl Engine {
             table: s
                 .section_levels
                 .iter()
-                .map(|(k, v)| (k.to_lowercase(), v.map(|p| p.map(percent_to_cc))))
+                .map(|(k, v)| {
+                    (
+                        k.to_lowercase(),
+                        (v.bank, v.groups.map(|p| p.map(percent_to_cc))),
+                    )
+                })
                 .collect(),
             sink,
             decks,
@@ -469,12 +477,23 @@ impl Engine {
         let cc = *GROUP_CC
             .get(usize::from(group).wrapping_sub(1))
             .ok_or("Group must be 1 to 4")?;
-        let sink = self
-            .midi
-            .as_ref()
-            .ok_or("The MIDI port isn't open. Turn on \"Send MIDI on section change\" and start the bridge.")?;
-        guard(sink).cc(cc, 127);
+        guard(self.port()?).cc(cc, 127);
         Ok(())
+    }
+
+    /// Presses autoloop bank `bank` (1-4) once (note on, note off), so SoundSwitch's MIDI mapping can capture it.
+    pub fn midi_test_bank(&self, bank: u8) -> Result<(), String> {
+        let note = *BANK_NOTE
+            .get(usize::from(bank).wrapping_sub(1))
+            .ok_or("Bank must be 1 to 4")?;
+        guard(self.port()?).press(note);
+        Ok(())
+    }
+
+    fn port(&self) -> Result<&Sink, String> {
+        self.midi.as_ref().ok_or_else(|| {
+            "The MIDI port isn't open. Turn on \"Send MIDI on section change\" and start the bridge.".into()
+        })
     }
 
     /// Stops all threads and drops the OS2L client and discovery. Returns the last error text, if a thread panicked.
@@ -562,15 +581,24 @@ mod tests {
         assert_eq!(t.decks[1].section, "Verse");
     }
 
-    /// A tap with section lighting: Verse = G1 100%, Chorus = G2 100% / G3 50%, Drop has no cells.
+    /// A tap with section lighting: Verse = G1 100%, Chorus = G2 100% / G3 50%, Drop has no cells,
+    /// Bridge = bank 2 only, Break = bank 3 plus G1.
     fn lit_tap() -> (Tap, mock::Log) {
         let (sink, log) = mock::sink();
         let t = Tap {
             lighting: Some(Lighting {
                 table: HashMap::from([
-                    ("verse".into(), [Some(127), Some(0), Some(0), Some(0)]),
-                    ("chorus".into(), [Some(0), Some(127), Some(64), None]),
-                    ("drop".into(), [None; 4]),
+                    (
+                        "verse".into(),
+                        (None, [Some(127), Some(0), Some(0), Some(0)]),
+                    ),
+                    (
+                        "chorus".into(),
+                        (None, [Some(0), Some(127), Some(64), None]),
+                    ),
+                    ("drop".into(), (None, [None; 4])),
+                    ("bridge".into(), (Some(2), [None; 4])),
+                    ("break".into(), (Some(3), [Some(127), None, None, None])),
                 ]),
                 sink,
                 decks: 4,
@@ -599,7 +627,7 @@ mod tests {
         );
     }
 
-    fn take(log: &mock::Log) -> Vec<(u8, u8)> {
+    fn take(log: &mock::Log) -> Vec<[u8; 3]> {
         std::mem::take(&mut *log.lock().unwrap())
     }
 
@@ -609,7 +637,15 @@ mod tests {
         play(&mut t, 1, 1.0);
         let (a, v) = seg(1, "VERSE");
         t.observe(&a, &v);
-        assert_eq!(take(&log), [(102, 127), (103, 0), (104, 0), (105, 0)]);
+        assert_eq!(
+            take(&log),
+            [
+                [0xB0, 102, 127],
+                [0xB0, 103, 0],
+                [0xB0, 104, 0],
+                [0xB0, 105, 0]
+            ]
+        );
         t.observe(&a, &v);
         t.observe("/djay/turntable1/playback/bpm", &[Arg::F(120.0)]);
         assert!(take(&log).is_empty(), "same section again sends nothing");
@@ -617,7 +653,7 @@ mod tests {
         t.observe(&a, &v);
         assert_eq!(
             take(&log),
-            [(102, 0), (103, 127), (104, 64)],
+            [[0xB0, 102, 0], [0xB0, 103, 127], [0xB0, 104, 64]],
             "blank G4 sends nothing"
         );
     }
@@ -662,7 +698,7 @@ mod tests {
         t.observe("/djay/mixer/turntable1/lineFader", &[Arg::F(0.0)]);
         assert_eq!(
             take(&log)[0],
-            (102, 127),
+            [0xB0, 102, 127],
             "deck 2 takes over and its current section (Verse) is sent at once"
         );
         let (a, v) = seg(1, "Chorus");
@@ -670,7 +706,27 @@ mod tests {
         assert!(take(&log).is_empty(), "deck 1 no longer drives");
         let (a, v) = seg(2, "Chorus");
         t.observe(&a, &v);
-        assert_eq!(take(&log)[1], (103, 127));
+        assert_eq!(take(&log)[1], [0xB0, 103, 127]);
+    }
+
+    #[test]
+    fn lighting_bank_note_and_ordering() {
+        let (mut t, log) = lit_tap();
+        play(&mut t, 1, 1.0);
+        let (a, v) = seg(1, "Bridge"); // bank only
+        t.observe(&a, &v);
+        assert_eq!(take(&log), [[0x90, 61, 127], [0x80, 61, 0]]);
+        t.observe(&a, &v);
+        assert!(take(&log).is_empty(), "change-only");
+        let (a, v) = seg(1, "Break"); // groups first, then the bank
+        t.observe(&a, &v);
+        assert_eq!(
+            take(&log),
+            [[0xB0, 102, 127], [0x90, 62, 127], [0x80, 62, 0]]
+        );
+        let (a, v) = seg(1, "Verse"); // groups only: no note
+        t.observe(&a, &v);
+        assert!(take(&log).iter().all(|m| m[0] == 0xB0));
     }
 
     #[test]
@@ -701,13 +757,26 @@ mod tests {
         let e = Engine::start_with(&lit_settings(port), || Ok(sink)).unwrap();
         e.midi_test(2).unwrap();
         e.midi_test(4).unwrap();
-        assert_eq!(take(&log), [(103, 127), (105, 127)]);
+        assert_eq!(take(&log), [[0xB0, 103, 127], [0xB0, 105, 127]]);
         assert!(e.midi_test(0).is_err() && e.midi_test(5).is_err());
+        e.midi_test_bank(1).unwrap();
+        e.midi_test_bank(4).unwrap();
+        assert_eq!(
+            take(&log),
+            [
+                [0x90, 60, 127],
+                [0x80, 60, 0],
+                [0x90, 63, 127],
+                [0x80, 63, 0]
+            ]
+        );
+        assert!(e.midi_test_bank(0).is_err() && e.midi_test_bank(5).is_err());
         assert_eq!(e.stop(), None);
 
         let e = Engine::start_with(&lit_settings(port), || Err("no CoreMIDI".into())).unwrap();
         assert!(e.snapshot().warning.contains("no CoreMIDI"));
         assert!(e.midi_test(1).is_err(), "no port, no test message");
+        assert!(e.midi_test_bank(1).is_err());
         e.stop();
     }
 

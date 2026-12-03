@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { pruneDismissed } from "./notices.js";
-import { addrError, levelError, portError, sectionNameError, validate, DEFAULTS } from "./validate.js";
+import { addrError, bankError, levelError, portError, sectionNameError, validate, DEFAULTS } from "./validate.js";
 
 describe("validate", () => {
   test("ports", () => {
@@ -31,12 +31,22 @@ describe("validate", () => {
   test("section levels", () => {
     for (const [name, v] of [["Verse", 0], ["chorus", 100], ["PRE-CHORUS", 50], ["Trim", 1]]) {
       expect(sectionNameError(name) || levelError(v), `${name} ${v}`).toBe("");
-      expect(validate({ ...DEFAULTS, sectionLevels: { [name]: [v, null, null, null] } })).toEqual({});
+      expect(validate({ ...DEFAULTS, sectionLevels: { [name]: { bank: null, groups: [v, null, null, null] } } })).toEqual({});
     }
     expect(levelError(null)).toBe("");
     expect(levelError("")).toBe("");
     for (const [name, v] of [["Verse", 101], ["Nope", 50], ["", 50], ["Pre Chorus", 50], ["Verse", -1], ["Verse", 50.5]]) {
-      expect(validate({ ...DEFAULTS, sectionLevels: { [name]: [v, null, null, null] } }).sectionLevels, `${name} ${v}`).toBeTruthy();
+      expect(validate({ ...DEFAULTS, sectionLevels: { [name]: { bank: null, groups: [v, null, null, null] } } }).sectionLevels, `${name} ${v}`).toBeTruthy();
+    }
+  });
+  // Same cases as bank_validation in src-tauri/src/settings.rs.
+  test("section banks", () => {
+    for (const b of [null, 1, 2, 3, 4]) {
+      expect(validate({ ...DEFAULTS, sectionLevels: { Verse: { bank: b, groups: [null, null, null, null] } } }), `${b}`).toEqual({});
+    }
+    expect(bankError("")).toBe("");
+    for (const b of [0, 5, 255, -1, 1.5]) {
+      expect(validate({ ...DEFAULTS, sectionLevels: { Verse: { bank: b, groups: [null, null, null, null] } } }).sectionLevels, `${b}`).toBeTruthy();
     }
   });
 });

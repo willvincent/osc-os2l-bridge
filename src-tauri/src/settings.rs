@@ -26,6 +26,16 @@ fn canonical_section(name: &str) -> Option<&'static str> {
     SECTIONS.into_iter().find(|s| s.eq_ignore_ascii_case(name))
 }
 
+/// What one section triggers. Blank = nothing.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(default)]
+pub struct SectionCfg {
+    /// Autoloop bank 1-4.
+    pub bank: Option<u8>,
+    /// Percent (0-100) for Group 1-4.
+    pub groups: [Option<u8>; 4],
+}
+
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Target {
@@ -49,8 +59,8 @@ pub struct Settings {
     pub auto_start: bool,
     /// Send MIDI CC on section change (opens a virtual MIDI port while the bridge runs).
     pub midi_enabled: bool,
-    /// Section name -> percent (0-100) for Group 1-4; a blank cell sends nothing for that group.
-    pub section_levels: BTreeMap<String, [Option<u8>; 4]>,
+    /// Section name -> autoloop bank and Group 1-4 percents; blank sends nothing.
+    pub section_levels: BTreeMap<String, SectionCfg>,
 }
 
 impl Default for Settings {
@@ -84,8 +94,11 @@ impl Settings {
             if canonical_section(name).is_none() {
                 return Err(format!("Unknown section name: {name}"));
             }
-            if levels.iter().flatten().any(|&p| p > 100) {
+            if levels.groups.iter().flatten().any(|&p| p > 100) {
                 return Err("Section levels must be 0-100".into());
+            }
+            if levels.bank.is_some_and(|b| !(1..=4).contains(&b)) {
+                return Err("Bank must be 1 to 4".into());
             }
         }
         Ok(())
@@ -295,7 +308,14 @@ mod tests {
     #[test]
     fn section_level_validation() {
         let with = |name: &str, v: Option<u8>| Settings {
-            section_levels: [(name.to_string(), [v, None, None, None])].into(),
+            section_levels: [(
+                name.to_string(),
+                SectionCfg {
+                    bank: None,
+                    groups: [v, None, None, None],
+                },
+            )]
+            .into(),
             ..Default::default()
         };
         for (name, v) in [
@@ -312,11 +332,54 @@ mod tests {
         }
         // negatives and fractions never reach validate: they do not parse into u8
         for bad in ["-1", "50.5", "\"x\""] {
-            let j = format!(r#"{{"sectionLevels":{{"Verse":[{bad},null,null,null]}}}}"#);
+            let j =
+                format!(r#"{{"sectionLevels":{{"Verse":{{"groups":[{bad},null,null,null]}}}}}}"#);
             assert!(serde_json::from_str::<Settings>(&j).is_err(), "{bad}");
         }
         let mut s = with("pre-chorus", Some(5));
         s.normalize();
         assert_eq!(s.section_levels.keys().collect::<Vec<_>>(), ["Pre-Chorus"]);
+    }
+
+    // Same cases as src/lib/validate.test.js ("section banks").
+    #[test]
+    fn bank_validation() {
+        let with = |b: Option<u8>| Settings {
+            section_levels: [(
+                "Verse".to_string(),
+                SectionCfg {
+                    bank: b,
+                    groups: [None; 4],
+                },
+            )]
+            .into(),
+            ..Default::default()
+        };
+        for b in [None, Some(1), Some(2), Some(3), Some(4)] {
+            assert!(with(b).validate().is_ok(), "{b:?}");
+        }
+        for b in [0, 5, 255] {
+            assert!(with(Some(b)).validate().is_err(), "{b}");
+        }
+    }
+
+    #[test]
+    fn section_cfg_round_trips() {
+        let mut s = Settings::default();
+        s.section_levels.insert(
+            "Chorus".into(),
+            SectionCfg {
+                bank: Some(2),
+                groups: [Some(100), None, Some(0), None],
+            },
+        );
+        let j = serde_json::to_string(&s).unwrap();
+        assert!(
+            j.contains(r#""Chorus":{"bank":2,"groups":[100,null,0,null]}"#),
+            "{j}"
+        );
+        assert_eq!(serde_json::from_str::<Settings>(&j).unwrap(), s);
+        let p: Settings = serde_json::from_str(r#"{"sectionLevels":{"Drop":{"bank":3}}}"#).unwrap();
+        assert_eq!(p.section_levels["Drop"].bank, Some(3));
     }
 }

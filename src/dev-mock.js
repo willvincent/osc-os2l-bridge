@@ -39,6 +39,7 @@ const commands = {
   start_bridge: ({ settings: s }) => { settings = s; running = true; t0 = Date.now(); emit(); },
   stop_bridge: () => { running = false; emit(); },
   midi_test: ({ group }) => { if (!running || !settings.midiEnabled) throw "The MIDI port isn't open. Turn on \"Send MIDI on section change\" and start the bridge."; },
+  midi_test_bank: ({ bank }) => commands.midi_test({ group: bank }),
   get_status: () => snapshot(),
 };
 

@@ -56,6 +56,12 @@ export function levelError(v) {
   return Number.isInteger(v) && v >= 0 && v <= 100 ? "" : "Enter a whole number from 0 to 100.";
 }
 
+/** A section bank: blank, or a whole number 1-4. */
+export function bankError(v) {
+  if (v === null || v === undefined || v === "") return "";
+  return Number.isInteger(v) && v >= 1 && v <= 4 ? "" : "Bank must be 1 to 4.";
+}
+
 export function sectionNameError(name) {
   return SECTIONS.some((s) => s.toLowerCase() === String(name).toLowerCase()) ? "" : `Unknown section: ${name}`;
 }
@@ -70,8 +76,8 @@ export function validate(s) {
     const a = addrError(s.manualAddr ?? "");
     if (a) e.manualAddr = a;
   }
-  for (const [name, cells] of Object.entries(s.sectionLevels ?? {})) {
-    const m = sectionNameError(name) || (cells ?? []).map(levelError).find(Boolean);
+  for (const [name, cfg] of Object.entries(s.sectionLevels ?? {})) {
+    const m = sectionNameError(name) || bankError(cfg?.bank) || (cfg?.groups ?? []).map(levelError).find(Boolean);
     if (m) e.sectionLevels = m;
   }
   return e;

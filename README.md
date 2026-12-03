@@ -89,18 +89,20 @@ Settings are locked while the bridge is running; changes apply the next time you
 
 ## Section lighting (MIDI)
 
-Opt-in (Settings > Section lighting). When djay enters a TrackSense section on the deck that drives the beat clock, the bridge sends MIDI control changes on a virtual port named "OSC to OS2L Bridge", so MIDI-mapped Group intensity faders in SoundSwitch can change per section. Set a percent (0-100) per group for each section; blank cells send nothing. Sections on other decks are ignored.
+Opt-in (Settings > Section lighting). When djay enters a TrackSense section on the deck that drives the beat clock, the bridge sends MIDI on a virtual port named "OSC to OS2L Bridge". Each section can set the four Group intensity faders (percent, 0-100) and/or press one of SoundSwitch's four Autoloop Bank buttons (1 Dynamic, 2 Upbeat, 3 Smooth, 4 Random). Blank cells send nothing; groups are sent first, then the bank. Sections on other decks are ignored.
 
-| Group | MIDI CC (channel 1) |
+| Control | MIDI (channel 1) |
 | --- | --- |
-| 1 | 102 |
-| 2 | 103 |
-| 3 | 104 |
-| 4 | 105 |
+| Group 1-4 intensity | CC 102, 103, 104, 105 |
+| Bank 1-4 | notes 60, 61, 62, 63 (C4 to D#4) |
 
-MIDI learn: in SoundSwitch right-click Group 2 Intensity, choose MIDI learn, then click "Send Group 2" in the bridge (the bridge must be running). Repeat for each group.
+A bank is a momentary press: note on (velocity 127) immediately followed by note off. You may need to pick the matching mapping type for those buttons in SoundSwitch.
 
-Warning: this overrides manual fader moves in SoundSwitch. The setting applies the next time the bridge starts. If SoundSwitch doesn't see the port, restart SoundSwitch after enabling (something to try, not a confirmed fix).
+Mapping: with the bridge running, right-click a control in SoundSwitch (a Group Intensity fader or an Autoloop Bank button), choose to map it to MIDI, then click the matching "Send Group N" or "Send Bank N" button in the bridge. Repeat for each control.
+
+Example: Chorus = Bank 2, Group 1 at 100%, Groups 3 and 4 at 0%. Whenever the driving deck enters a Chorus, the bridge sets those three groups and presses Bank 2.
+
+Warning: this overrides manual changes in SoundSwitch. The setting applies the next time the bridge starts. If SoundSwitch doesn't see the port, try restarting it.
 
 ## Command line
 

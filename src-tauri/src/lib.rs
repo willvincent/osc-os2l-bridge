@@ -136,6 +136,13 @@ impl App {
         }
     }
 
+    fn midi_test_bank(&self, bank: u8) -> Result<(), String> {
+        match guard(&self.engine).as_ref() {
+            Some(e) => e.midi_test_bank(bank),
+            None => Err("The bridge isn't running. Start it first.".into()),
+        }
+    }
+
     fn stop(&self) {
         let _l = guard(&self.lifecycle);
         let e = guard(&self.engine).take();
@@ -178,6 +185,11 @@ fn midi_test(state: State<App>, group: u8) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn midi_test_bank(state: State<App>, bank: u8) -> Result<(), String> {
+    state.midi_test_bank(bank)
+}
+
+#[tauri::command]
 fn get_status(state: State<App>) -> Snapshot {
     state.snapshot()
 }
@@ -201,6 +213,7 @@ pub fn run() {
             start_bridge,
             stop_bridge,
             midi_test,
+            midi_test_bank,
             get_status
         ])
         .run(tauri::generate_context!())
@@ -395,6 +408,7 @@ mod tests {
     fn midi_test_errors_when_not_running() {
         let app = App::init(cfg("miditest"));
         assert!(app.midi_test(1).unwrap_err().contains("isn't running"));
+        assert!(app.midi_test_bank(1).unwrap_err().contains("isn't running"));
     }
 
     #[test]

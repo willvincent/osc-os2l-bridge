@@ -37,21 +37,24 @@
     }
   }
 
-  const cell = (name, g) => settings.sectionLevels?.[name]?.[g] ?? null;
-  function setCell(name, g, v) {
-    const row = [...(settings.sectionLevels?.[name] ?? [null, null, null, null])];
-    row[g] = v;
-    const levels = { ...settings.sectionLevels, [name]: row };
-    if (row.every((x) => x === null)) delete levels[name];
+  const cell = (name, g) => settings.sectionLevels?.[name]?.groups?.[g] ?? null;
+  const bank = (name) => settings.sectionLevels?.[name]?.bank ?? null;
+  function setCfg(name, bank, g, v) {
+    const cur = settings.sectionLevels?.[name];
+    const cfg = { bank: cur?.bank ?? null, groups: [...(cur?.groups ?? [null, null, null, null])] };
+    if (bank !== undefined) cfg.bank = bank;
+    else cfg.groups[g] = v;
+    const levels = { ...settings.sectionLevels, [name]: cfg };
+    if (cfg.bank === null && cfg.groups.every((x) => x === null)) delete levels[name];
     settings.sectionLevels = levels;
     commit();
   }
 
   let testMsg = $state("");
-  async function midiTest(group) {
+  async function midiTest(kind, n) {
     testMsg = "";
     try {
-      await invoke("midi_test", { group });
+      await invoke(kind === "bank" ? "midi_test_bank" : "midi_test", kind === "bank" ? { bank: n } : { group: n });
     } catch (e) {
       testMsg = String(e);
     }
@@ -116,17 +119,21 @@
     <p class="help">Overrides manual fader moves in SoundSwitch. Applies the next time the bridge starts.</p>
     {#if settings.midiEnabled}
       <details class="levels">
-        <summary>Group levels per section (%)</summary>
-        <p class="help">Blank sends nothing for that group. Uses the deck that drives the beat clock.</p>
+        <summary>Per section: autoloop bank and group levels (%)</summary>
+        <p class="help">Autoloop banks: 1 Dynamic, 2 Upbeat, 3 Smooth, 4 Random. Blank sends nothing. Uses the deck that drives the beat clock.</p>
         <table>
-          <thead><tr><th></th>{#each [1, 2, 3, 4] as g}<th>G{g}</th>{/each}</tr></thead>
+          <thead><tr><th></th><th>Bank</th>{#each [1, 2, 3, 4] as g}<th>G{g}</th>{/each}</tr></thead>
           <tbody>
             {#each SECTIONS as name}
               <tr>
                 <th scope="row"><span class="dot" style:background={sectionColor(name)}></span>{name}</th>
+                <td><select aria-label="{name} autoloop bank" value={bank(name) ?? ""}
+                  onchange={(e) => setCfg(name, e.currentTarget.value === "" ? null : Number(e.currentTarget.value))}>
+                  <option value="">-</option>{#each [1, 2, 3, 4] as b}<option value={b}>{b}</option>{/each}
+                </select></td>
                 {#each [0, 1, 2, 3] as g}
                   <td><input type="number" min="0" max="100" step="1" aria-label="{name} Group {g + 1} percent" value={cell(name, g)}
-                    oninput={(e) => setCell(name, g, e.currentTarget.value === "" ? null : e.currentTarget.valueAsNumber)} aria-invalid={!!levelError(cell(name, g))} /></td>
+                    oninput={(e) => setCfg(name, undefined, g, e.currentTarget.value === "" ? null : e.currentTarget.valueAsNumber)} aria-invalid={!!levelError(cell(name, g))} /></td>
                 {/each}
               </tr>
             {/each}
@@ -140,9 +147,10 @@
   {#if settings.midiEnabled}
     <div class="learn">
       <span class="lbl">MIDI learn</span>
-      <p class="help">In SoundSwitch, right-click a Group Intensity fader, choose MIDI learn, then click its button here.{running ? "" : " Start the bridge first."}</p>
+      <p class="help">In SoundSwitch, right-click a Group Intensity fader or an Autoloop Bank button, map it to MIDI, then click its button here.{running ? "" : " Start the bridge first."}</p>
       <div class="btns">
-        {#each [1, 2, 3, 4] as g}<button class="ghost" onclick={() => midiTest(g)} disabled={!running}>Send Group {g}</button>{/each}
+        {#each [1, 2, 3, 4] as g}<button class="ghost" onclick={() => midiTest("group", g)} disabled={!running}>Send Group {g}</button>{/each}
+        {#each [1, 2, 3, 4] as b}<button class="ghost" onclick={() => midiTest("bank", b)} disabled={!running}>Send Bank {b}</button>{/each}
       </div>
       {#if testMsg}<p class="help err" role="alert">{testMsg}</p>{/if}
     </div>
@@ -194,6 +202,7 @@
   .levels th { font-weight: 400; text-align: left; padding: 2px var(--s2) 2px 0; font-size: 13px; }
   .levels thead th { text-align: center; color: var(--muted); }
   .levels td input { width: 4.5em; box-sizing: border-box; }
+  .levels td select { width: 3.5em; }
   .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: var(--s2); }
   .learn { display: grid; gap: var(--s1); }
   .btns { display: flex; flex-wrap: wrap; gap: var(--s2); }
