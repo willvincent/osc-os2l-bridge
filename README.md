@@ -162,6 +162,8 @@ The app icon is generated from `assets/app-icon.png`: `npx tauri icon assets/app
 
 **No file path found for a track.** The bridge could not match the track to exactly one local file. Typical reasons: the track is not in djay's library database, it comes from a streaming service (no local file), or title, artist and duration match several different files. The app warns "djay's library database wasn't found" if the database file is missing; set its path in Settings. The CLI does not check for the database, so there a missing file just means no paths are found.
 
+**Tracks not found even though the files exist.** Run `python3 tools/djay_library_survey.py` (Python 3, nothing to install). It reads a temporary copy of djay's library database, so it is safe while djay is open, and prints anonymous counts only: how djay stores file locations, how many resolve to files that exist. It prints no titles, artists, paths or volume names, so you can paste the output into a bug report. `--json` prints JSON and `--db PATH` points it at another database.
+
 **Does the bridge need access to my music?** It only opens djay's `MediaLibrary.db` read-only to look up file paths, and never writes to it. One side effect: a read-only open of a database in WAL mode can create `-wal` and `-shm` files next to it in djay's folder when djay is not running. The bridge does not touch your audio files.
 
 ## How it works
