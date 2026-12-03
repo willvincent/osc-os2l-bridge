@@ -77,6 +77,7 @@ impl App {
             Some(e) => e.snapshot(),
             None => Snapshot::stopped(guard(&self.error).clone()),
         };
+        snap.midi_log = self.midi.log();
         let (midi, save) = (self.midi.warning(), guard(&self.warning).clone());
         snap.warning = [snap.warning.as_str(), &midi, &save]
             .into_iter()

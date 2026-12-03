@@ -118,7 +118,7 @@
 
 <main>
   {#if view === "settings"}
-    <Settings bind:settings running={status.running} onback={closeSettings} />
+    <Settings bind:settings running={status.running} midiLog={status.midiLog} onback={closeSettings} />
   {:else}
     <header class="top">
       <div class="state {status.state}">
@@ -258,6 +258,9 @@
   .small .ok { color: var(--ok); }
   .pos { height: 4px; background: var(--line); border-radius: 2px; overflow: hidden; margin-top: var(--s1); }
   .pos span { display: block; height: 100%; background: var(--accent); }
+  @media (prefers-reduced-motion: no-preference) {
+    .pos span, .lvl span { transition: width 150ms linear; }
+  }
   .mixer { gap: var(--s2); }
   .faders { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: var(--s3); text-align: center; }
   .fader { display: grid; gap: 2px; }

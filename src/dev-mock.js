@@ -11,7 +11,7 @@ let nextId = 1;
 const TRACKS = [["Test Track A", "Fake Artist One", 124.0], ["Test Track B With A Very Long Title That Must Truncate Nicely", "Fake Artist Two Featuring Someone Else", 128.5], ["Test Track C", "", 0], ["Test Track D", "Fake Artist Four", 140.2]];
 
 function snapshot() {
-  if (!running) return { state: "stopped", running: false, discovering: false, target: "", service: "", oscMsgsPerSec: 0, lastOscAgeSecs: null, decks: [], crossfader: null, reconnects: 0, lastError: q.has("error") ? "OSC port 8000 is already in use" : "", warning: "", sectionColors: {} };
+  if (!running) return { state: "stopped", running: false, discovering: false, target: "", service: "", oscMsgsPerSec: 0, lastOscAgeSecs: null, decks: [], crossfader: null, reconnects: 0, lastError: q.has("error") ? "OSC port 8000 is already in use" : "", warning: "", sectionColors: {}, midiLog: [] };
   const t = (Date.now() - t0) / 1000;
   const cycle = ["searching", "connected", "connected", "connected", "reconnecting"];
   const state = q.get("state") || cycle[Math.floor(t / 4) % cycle.length];
@@ -25,6 +25,7 @@ function snapshot() {
     service: state === "searching" ? "" : "Fake SoundSwitch", oscMsgsPerSec: q.get("state") === "idle" ? 0 : 42,
     lastOscAgeSecs: q.get("state") === "idle" ? null : 0.3, decks, crossfader: 0.5 + 0.5 * Math.sin(t / 2), reconnects: Math.floor(t / 20),
     sectionColors: { Chorus: "#eb143a" },
+    midiLog: settings.midiEnabled ? ["#1 12:00:00.100Z B0 66 7F  CC 102 = 127 (Group 1)  [Verse]", "#2 12:00:00.100Z B0 67 00  CC 103 = 0 (Group 2)  [Verse]", "#3 12:00:00.101Z 90 3C 7F  Note 60 on (Bank 1)  [Verse]", "#4 12:00:00.101Z 80 3C 00  Note 60 off (Bank 1)  [Verse]"] : [],
     lastError: "", warning: q.has("warn") ? "djay library database not found at /fake/path" : "",
   };
 }

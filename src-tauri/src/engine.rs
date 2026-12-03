@@ -81,6 +81,8 @@ impl Tap {
             ("song/title", Some(Arg::S(s))) => {
                 if *s != d.title {
                     d.section.clear(); // a new track: the old section no longer applies
+                    d.time = 0.0;
+                    d.duration = 0.0;
                 }
                 d.title = s.clone();
             }
@@ -225,6 +227,8 @@ pub struct Snapshot {
     pub warning: String,
     /// Section name -> "#rrggbb" for colors the user customised in djay (defaults are absent).
     pub section_colors: BTreeMap<String, String>,
+    /// Recent MIDI messages written to the port, newest last (filled in by the app).
+    pub midi_log: Vec<String>,
 }
 
 impl Snapshot {
@@ -243,6 +247,7 @@ impl Snapshot {
             last_error,
             warning: String::new(),
             section_colors: BTreeMap::new(),
+            midi_log: vec![],
         }
     }
 }
@@ -433,6 +438,7 @@ impl Engine {
             last_error: tap.last_error.clone(),
             warning,
             section_colors: guard(&self.section_colors).get(&section_colors::default_plist()),
+            midi_log: vec![],
         }
     }
 
@@ -488,9 +494,15 @@ mod tests {
             (d.title.as_str(), d.playing, d.bpm, d.line),
             ("T", true, 128.0, Some(0.5))
         );
+        t.observe("/djay/turntable1/playback/time", &[Arg::F(30.0)]);
+        t.observe("/djay/turntable1/song/duration", &[Arg::F(200.0)]);
+        t.observe("/djay/turntable1/song/title", &[Arg::S("T".into())]);
+        assert_eq!((t.decks[0].time, t.decks[0].duration), (30.0, 200.0));
+        t.observe("/djay/turntable1/song/title", &[Arg::S("U".into())]);
+        assert_eq!((t.decks[0].time, t.decks[0].duration), (0.0, 0.0));
         t.observe("/djay/turntable1/song/loaded", &[Arg::F(0.0)]);
         assert!(t.decks[0].title.is_empty());
-        assert_eq!(t.window_count, 5);
+        assert_eq!(t.window_count, 9);
     }
 
     #[test]

@@ -4,7 +4,7 @@
 //! works and the section table applies live whether or not the bridge runs.
 
 use crate::settings::Settings;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, MutexGuard};
 
 pub const PORT_NAME: &str = "OSC to OS2L Bridge";
@@ -73,24 +73,82 @@ struct State {
     /// Lowercase section whose levels we last sent, so a driver handover on the same section never re-presses its bank.
     sent: Option<String>,
     warning: String,
+    /// The last `LOG_LEN` messages written to the port, oldest first.
+    log: VecDeque<String>,
+    seq: u64,
 }
 
+const LOG_LEN: usize = 12;
+
 impl State {
+    /// Writes one CC and records it in the log.
+    fn cc(&mut self, src: &str, cc: u8, value: u8) {
+        let Some(sink) = self.sink.as_mut() else {
+            return;
+        };
+        sink.cc(cc, value);
+        let what = GROUP_CC
+            .iter()
+            .position(|c| *c == cc)
+            .map_or(String::new(), |i| format!(" (Group {})", i + 1));
+        self.record(src, [0xB0, cc, value], format!("CC {cc} = {value}{what}"));
+    }
+
+    /// Writes a note on then off and records both.
+    fn press(&mut self, src: &str, note: u8) {
+        let Some(sink) = self.sink.as_mut() else {
+            return;
+        };
+        sink.press(note);
+        let bank = BANK_NOTE
+            .iter()
+            .position(|n| *n == note)
+            .map_or(0, |i| i + 1);
+        self.record(
+            src,
+            [0x90, note, 127],
+            format!("Note {note} on (Bank {bank})"),
+        );
+        self.record(
+            src,
+            [0x80, note, 0],
+            format!("Note {note} off (Bank {bank})"),
+        );
+    }
+
+    fn record(&mut self, src: &str, raw: [u8; 3], what: String) {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        // UTC time of day: std has no local time zone.
+        let ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis())
+            % 86_400_000;
+        let (h, m, sec, ms) = (ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000);
+        self.seq += 1;
+        if self.log.len() == LOG_LEN {
+            self.log.pop_front();
+        }
+        self.log.push_back(format!(
+            "#{} {h:02}:{m:02}:{sec:02}.{ms:03}Z {:02X} {:02X} {:02X}  {what}  [{src}]",
+            self.seq, raw[0], raw[1], raw[2]
+        ));
+    }
+
     /// Sends the section's group levels and, if `press` is set, its bank.
     fn send(&mut self, section: &str, press: bool) {
         let key = section.to_lowercase();
-        let (Some(sink), Some(&(bank, levels))) = (self.sink.as_mut(), self.table.get(&key)) else {
+        let (true, Some(&(bank, levels))) = (self.sink.is_some(), self.table.get(&key)) else {
             self.sent = None;
             return;
         };
         for (cc, v) in GROUP_CC.iter().zip(levels) {
             if let Some(v) = v {
-                sink.cc(*cc, v);
+                self.cc(section, *cc, v);
             }
         }
         let note = bank.and_then(|b| BANK_NOTE.get(usize::from(b).wrapping_sub(1)));
         if let Some(n) = note.filter(|_| press) {
-            sink.press(*n);
+            self.press(section, *n);
         }
         self.sent = Some(key);
     }
@@ -146,6 +204,7 @@ impl Hub {
         if !s.midi_enabled {
             st.sink = None;
             st.warning.clear();
+            st.log.clear();
         } else if st.sink.is_none() {
             match (self.open)() {
                 Ok(sink) => {
@@ -208,6 +267,11 @@ impl Hub {
         self.lock().warning.clone()
     }
 
+    /// Recent messages written to the port, newest last; empty once the port is closed.
+    pub fn log(&self) -> Vec<String> {
+        self.lock().log.iter().cloned().collect()
+    }
+
     #[cfg(test)]
     pub fn is_open(&self) -> bool {
         self.lock().sink.is_some()
@@ -218,7 +282,9 @@ impl Hub {
         let cc = *GROUP_CC
             .get(usize::from(group).wrapping_sub(1))
             .ok_or("Group must be 1 to 4")?;
-        self.lock().port()?.cc(cc, 127);
+        let mut st = self.lock();
+        st.port()?;
+        st.cc("learn", cc, 127);
         Ok(())
     }
 
@@ -227,7 +293,9 @@ impl Hub {
         let note = *BANK_NOTE
             .get(usize::from(bank).wrapping_sub(1))
             .ok_or("Bank must be 1 to 4")?;
-        self.lock().port()?.press(note);
+        let mut st = self.lock();
+        st.port()?;
+        st.press("learn", note);
         Ok(())
     }
 }
@@ -331,6 +399,49 @@ mod tests {
         assert!(!hub.is_open());
         assert_eq!(closed.load(Ordering::SeqCst), 1);
         assert!(hub.test_bank(1).is_err());
+    }
+
+    #[test]
+    fn verse_sends_four_ccs_including_zeros_then_the_bank() {
+        let (open, log, _) = mock::opener();
+        let hub = Hub::new(open);
+        let mut s = on();
+        s.section_levels.insert(
+            "Verse".into(),
+            SectionCfg {
+                bank: Some(1),
+                groups: [Some(100), Some(0), Some(0), Some(0)],
+            },
+        );
+        hub.apply(&s);
+        hub.section(Some((0, "Verse")));
+        assert_eq!(
+            take(&log),
+            [
+                [0xB0, 102, 127],
+                [0xB0, 103, 0],
+                [0xB0, 104, 0],
+                [0xB0, 105, 0],
+                [0x90, 60, 127],
+                [0x80, 60, 0]
+            ]
+        );
+        let l = hub.log();
+        assert_eq!(l.len(), 6);
+        assert!(
+            l[1].contains("B0 67 00  CC 103 = 0 (Group 2)  [Verse]"),
+            "{}",
+            l[1]
+        );
+        assert!(l[4].contains("90 3C 7F  Note 60 on (Bank 1)"), "{}", l[4]);
+        for _ in 0..3 {
+            hub.test_bank(2).unwrap();
+        }
+        assert_eq!(hub.log().len(), LOG_LEN, "bounded");
+        assert!(
+            hub.log().last().unwrap().starts_with("#12 "),
+            "newest last, sequence keeps counting"
+        );
     }
 
     #[test]

@@ -10,7 +10,7 @@
   import { DEFAULTS, validate, levelError } from "./validate.js";
   import { SECTIONS, sectionColor } from "./sections.js";
 
-  let { settings = $bindable(), running, onback } = $props();
+  let { settings = $bindable(), running, midiLog = [], onback } = $props();
 
   let saved = $state(false);
   let saveError = $state("");
@@ -188,6 +188,14 @@
           </div>
           {#if testMsg}<p class="help err" role="alert">{testMsg}</p>{/if}
         </div>
+        <h2>Recent MIDI</h2>
+        <div class="card">
+          {#if midiLog.length}
+            <ol class="log">{#each midiLog as line}<li>{line}</li>{/each}</ol>
+          {:else}
+            <p class="help">Nothing sent yet.</p>
+          {/if}
+        </div>
       {/if}
     </div>
   </div>
@@ -306,6 +314,7 @@
   .steps { margin: 0; padding-left: 1.4em; display: grid; gap: var(--s1); color: var(--muted); }
   .learn { display: grid; grid-template-columns: 8.5rem 1fr; gap: var(--s2) var(--s4); align-items: center; }
   .learn .lbl { font-weight: 400; color: var(--muted); }
+  .log { margin: 0; padding: 0; list-style: none; font: 11px/1.5 ui-monospace, monospace; color: var(--muted); overflow-wrap: anywhere; }
   .btns { display: flex; flex-wrap: wrap; gap: var(--s2); }
   .btns button { min-width: 3.25em; padding: var(--s1) var(--s3); background: var(--bg); }
   .btns button:hover { border-color: var(--accent); }
