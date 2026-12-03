@@ -1,6 +1,6 @@
 [package]
 name = "osc-os2l-bridge"
-version = "0.3.0"
+version = "0.4.0"
 description = "Translates djay Pro 6 OSC into OS2L for SoundSwitch"
 license = "MIT"
 edition = "2021"

@@ -2407,7 +2407,7 @@ dependencies = [
 
 [[package]]
 name = "osc-os2l-bridge"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bridge",
  "midir",
