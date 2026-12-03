@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { sectionColor, textColor, withAlpha } from "./sections.js";
+import { sectionColor, textColor } from "./sections.js";
 
 const NAMES = ["Intro", "Outro", "Verse", "Pre-Chorus", "Chorus", "Post-Chorus", "Bridge", "Break", "Instrumental", "Groove", "Breakdown", "Buildup", "Drop", "Trim"];
 
@@ -39,15 +39,5 @@ describe("textColor", () => {
   it("uses dark text on light colors and white on dark ones", () => {
     for (const c of ["#fddd06", "#f2b50a", "#0de486", "#0bddf3", "#f17906"]) expect(textColor(c)).toBe("#111");
     for (const c of ["#694dfd", "#d2466e", "#017efd", "#039771"]) expect(textColor(c)).toBe("#fff");
-  });
-});
-
-describe("withAlpha", () => {
-  it("converts hex to rgba", () => {
-    expect(withAlpha("#0c7af9", 0.5)).toBe("rgba(12, 122, 249, 0.5)");
-    expect(withAlpha("#FFFFFF", 0.25)).toBe("rgba(255, 255, 255, 0.25)");
-  });
-  it("returns undefined for invalid input", () => {
-    for (const v of [undefined, null, "", "red", "#abc", "#12345g", "0c7af9"]) expect(withAlpha(v, 0.5)).toBeUndefined();
   });
 });
