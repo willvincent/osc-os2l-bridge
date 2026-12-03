@@ -70,15 +70,17 @@ struct State {
     table: HashMap<String, Levels>,
     /// (driving deck, its section) last seen, so only changes are sent.
     last: Option<(usize, String)>,
+    /// Lowercase section whose levels we last sent, so a driver handover on the same section never re-presses its bank.
+    sent: Option<String>,
     warning: String,
 }
 
 impl State {
     /// Sends the section's group levels and, if `press` is set, its bank.
     fn send(&mut self, section: &str, press: bool) {
-        let (Some(sink), Some(&(bank, levels))) =
-            (self.sink.as_mut(), self.table.get(&section.to_lowercase()))
-        else {
+        let key = section.to_lowercase();
+        let (Some(sink), Some(&(bank, levels))) = (self.sink.as_mut(), self.table.get(&key)) else {
+            self.sent = None;
             return;
         };
         for (cc, v) in GROUP_CC.iter().zip(levels) {
@@ -90,6 +92,7 @@ impl State {
         if let Some(n) = note.filter(|_| press) {
             sink.press(*n);
         }
+        self.sent = Some(key);
     }
 
     fn port(&mut self) -> Result<&mut Sink, String> {
@@ -109,6 +112,8 @@ impl State {
 pub struct Hub {
     state: Mutex<State>,
     open: Opener,
+    #[cfg(test)]
+    pub calls: std::sync::atomic::AtomicUsize,
 }
 
 impl Default for Hub {
@@ -123,6 +128,8 @@ impl Hub {
         Hub {
             state: Mutex::default(),
             open,
+            #[cfg(test)]
+            calls: Default::default(),
         }
     }
 
@@ -174,19 +181,27 @@ impl Hub {
     }
 
     /// The driving deck and its section; sends that section's messages when this differs from last time.
-    pub fn section(&self, now: Option<(usize, String)>) {
+    pub fn section(&self, now: Option<(usize, &str)>) {
+        #[cfg(test)]
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let mut st = self.lock();
-        if now != st.last {
-            if let Some((_, section)) = &now {
-                st.send(section, true);
+        if now != st.last.as_ref().map(|(i, s)| (*i, s.as_str())) {
+            match now {
+                Some((_, section)) => {
+                    let press = st.sent.as_deref() != Some(&section.to_lowercase());
+                    st.send(section, press);
+                }
+                None => st.sent = None,
             }
-            st.last = now;
+            st.last = now.map(|(i, s)| (i, s.to_string()));
         }
     }
 
     /// Forgets the last section, so a stopped bridge's section is never re-sent and a new run starts fresh.
     pub fn clear_last(&self) {
-        self.lock().last = None;
+        let mut st = self.lock();
+        st.last = None;
+        st.sent = None;
     }
 
     pub fn warning(&self) -> String {
@@ -340,7 +355,7 @@ mod tests {
         let hub = Hub::new(open);
         let mut s = on();
         hub.apply(&s);
-        hub.section(Some((0, "Verse".into())));
+        hub.section(Some((0, "Verse")));
         assert_eq!(
             take(&log),
             [
@@ -404,5 +419,48 @@ mod tests {
         hub.apply(&Settings::default());
         hub.apply(&s);
         assert!(take(&log).is_empty(), "nothing stale after clear_last");
+    }
+
+    #[test]
+    fn driver_handover_on_the_same_section_does_not_repress_the_bank() {
+        let (open, log, _) = mock::opener();
+        let hub = Hub::new(open);
+        let mut s = on();
+        s.section_levels.insert(
+            "Chorus".into(),
+            SectionCfg {
+                bank: Some(1),
+                groups: [Some(0), None, None, None],
+            },
+        );
+        hub.apply(&s);
+        let ccs = [[0xB0, 102, 0]];
+        let press = [[0x90, 60, 127], [0x80, 60, 0]];
+        hub.section(Some((0, "Chorus")));
+        assert_eq!(take(&log).len(), 3);
+        hub.section(Some((1, "chorus")));
+        assert_eq!(take(&log), ccs, "handover: levels re-sent, no bank press");
+        hub.section(Some((1, "Verse")));
+        take(&log); // verse
+        hub.section(Some((0, "Chorus")));
+        assert_eq!(
+            take(&log),
+            [ccs.as_slice(), press.as_slice()].concat(),
+            "different section: CCs and bank"
+        );
+        hub.section(Some((0, "")));
+        hub.section(Some((0, "Chorus")));
+        assert_eq!(
+            take(&log).len(),
+            3,
+            "after an empty section the bank is pressed again"
+        );
+        hub.section(None);
+        hub.section(Some((1, "Chorus")));
+        assert_eq!(
+            take(&log).len(),
+            3,
+            "after driver loss the bank is pressed again"
+        );
     }
 }

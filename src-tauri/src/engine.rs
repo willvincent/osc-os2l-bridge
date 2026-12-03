@@ -104,20 +104,33 @@ impl Tap {
             }
             _ => {}
         }
-        self.relight();
+        if matches!(
+            key,
+            "playback/segment/type"
+                | "playback/playing"
+                | "lineFader"
+                | "song/loaded"
+                | "song/title"
+        ) {
+            self.relight();
+        }
     }
 
     /// Picks the driving deck with the translator's beat-clock rule and sends its section if that changed.
     fn relight(&mut self) {
         let cross = self.crossfader.unwrap_or(0.5);
-        let gains: Vec<f64> = self.decks[..self.followed]
-            .iter()
+        let mut gains = [0.0; 4];
+        for (i, (g, d)) in gains
+            .iter_mut()
+            .zip(&self.decks)
             .enumerate()
-            .map(|(i, d)| translator::deck_gain(i, d.playing, d.line.unwrap_or(1.0), cross))
-            .collect();
-        self.driver = translator::pick_driver(&gains, self.driver);
+            .take(self.followed)
+        {
+            *g = translator::deck_gain(i, d.playing, d.line.unwrap_or(1.0), cross);
+        }
+        self.driver = translator::pick_driver(&gains[..self.followed], self.driver);
         self.hub
-            .section(self.driver.map(|i| (i, self.decks[i].section.clone())));
+            .section(self.driver.map(|i| (i, self.decks[i].section.as_str())));
     }
 
     /// Called every ~100 ms with the bridge's connection flag and error text.
@@ -680,6 +693,33 @@ mod tests {
         let (a, v) = seg(1, "Verse"); // groups only: no note
         t.observe(&a, &v);
         assert!(take(&log).iter().all(|m| m[0] == 0xB0));
+    }
+
+    #[test]
+    fn only_lighting_relevant_messages_reach_the_hub() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (mut t, _) = lit_tap();
+        fn calls(t: &Tap) -> usize {
+            t.hub.calls.load(SeqCst)
+        }
+        for key in [
+            "playback/time",
+            "playback/bpm",
+            "song/duration",
+            "song/artist",
+        ] {
+            t.observe(&format!("/djay/turntable1/{key}"), &[Arg::F(1.0)]);
+        }
+        assert_eq!(calls(&t), 0, "high-rate messages never touch the hub");
+        t.observe("/djay/turntable1/playback/playing", &[Arg::F(1.0)]);
+        assert_eq!(calls(&t), 1);
+        let (a, args) = seg(1, "Verse");
+        t.observe(&a, &args);
+        t.observe("/djay/turntable1/lineFader", &[Arg::F(0.9)]);
+        t.observe("/djay/mixer/crossfader", &[Arg::F(0.4)]);
+        t.observe("/djay/turntable1/song/title", &[Arg::S("x".into())]);
+        t.observe("/djay/turntable1/song/loaded", &[Arg::F(0.0)]);
+        assert_eq!(calls(&t), 6);
     }
 
     #[test]
