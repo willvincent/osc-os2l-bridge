@@ -93,10 +93,13 @@ impl Instances {
 }
 
 fn best_addr(addrs: &[IpAddr]) -> Option<IpAddr> {
-    let mut v: Vec<&IpAddr> = addrs.iter().filter(|a| match a {
-        IpAddr::V6(v6) => (v6.segments()[0] & 0xffc0) != 0xfe80,
-        IpAddr::V4(v4) => !v4.is_link_local(), // 169.254/16: self-assigned, usually the wrong NIC
-    }).collect();
+    let mut v: Vec<&IpAddr> = addrs
+        .iter()
+        .filter(|a| match a {
+            IpAddr::V6(v6) => (v6.segments()[0] & 0xffc0) != 0xfe80,
+            IpAddr::V4(v4) => !v4.is_link_local(), // 169.254/16: self-assigned, usually the wrong NIC
+        })
+        .collect();
     v.sort_by_key(|a| (a.is_loopback(), a.is_ipv6(), **a)); // non-loopback v4, non-loopback v6, then loopback; deterministic
     v.first().map(|a| **a)
 }
@@ -120,7 +123,9 @@ impl Discovery {
     /// `filter`: case-insensitive substring of the instance name (the `--service` option).
     pub fn start(filter: Option<String>) -> Result<Discovery, String> {
         let daemon = ServiceDaemon::new().map_err(|e| format!("mDNS: {e}"))?;
-        let rx = daemon.browse(SERVICE_TYPE).map_err(|e| format!("mDNS browse: {e}"))?;
+        let rx = daemon
+            .browse(SERVICE_TYPE)
+            .map_err(|e| format!("mDNS browse: {e}"))?;
         let state = Arc::new(Mutex::new(Instances::default()));
         let st = state.clone();
         let thread = Some(thread::spawn(move || {
@@ -129,15 +134,27 @@ impl Discovery {
                 match ev {
                     ServiceEvent::ServiceResolved(r) => {
                         let addrs = r.get_addresses().iter().map(ScopedIp::to_ip_addr).collect();
-                        let inst = Instance { name: instance_name_unescaped(r.get_fullname()), host: r.get_hostname().to_string(), port: r.get_port(), addrs };
+                        let inst = Instance {
+                            name: instance_name_unescaped(r.get_fullname()),
+                            host: r.get_hostname().to_string(),
+                            port: r.get_port(),
+                            addrs,
+                        };
                         st.lock().unwrap().upsert(r.get_fullname(), inst);
                     }
-                    ServiceEvent::ServiceRemoved(_, fullname) => st.lock().unwrap().remove(&fullname),
+                    ServiceEvent::ServiceRemoved(_, fullname) => {
+                        st.lock().unwrap().remove(&fullname)
+                    }
                     _ => {}
                 }
             }
         }));
-        Ok(Discovery { state, filter, daemon, thread })
+        Ok(Discovery {
+            state,
+            filter,
+            daemon,
+            thread,
+        })
     }
 
     pub fn pick(&self) -> Option<Pick> {
@@ -164,7 +181,12 @@ mod tests {
     use super::*;
 
     fn inst(name: &str, port: u16, addrs: &[&str]) -> Instance {
-        Instance { name: name.into(), host: "h.local.".into(), port, addrs: addrs.iter().map(|a| a.parse().unwrap()).collect() }
+        Instance {
+            name: name.into(),
+            host: "h.local.".into(),
+            port,
+            addrs: addrs.iter().map(|a| a.parse().unwrap()).collect(),
+        }
     }
 
     #[test]
@@ -175,13 +197,22 @@ mod tests {
     #[test]
     fn prefers_ipv4_and_brackets_ipv6() {
         let mut i = Instances::default();
-        i.upsert("a", inst("SoundSwitch @ Mac", 5000, &["fd00::1", "192.168.1.5"]));
+        i.upsert(
+            "a",
+            inst("SoundSwitch @ Mac", 5000, &["fd00::1", "192.168.1.5"]),
+        );
         assert_eq!(i.pick(None).unwrap().addr, "192.168.1.5:5000");
-        i.upsert("a", inst("SoundSwitch @ Mac", 5000, &["fe80::1", "fd00::1"]));
+        i.upsert(
+            "a",
+            inst("SoundSwitch @ Mac", 5000, &["fe80::1", "fd00::1"]),
+        );
         assert_eq!(i.pick(None).unwrap().addr, "[fd00::1]:5000");
         i.upsert("a", inst("SoundSwitch @ Mac", 5000, &["fe80::1"]));
         assert_eq!(i.pick(None), None); // link-local only: unusable
-        i.upsert("a", inst("SoundSwitch @ Mac", 5000, &["169.254.3.4", "fd00::1"]));
+        i.upsert(
+            "a",
+            inst("SoundSwitch @ Mac", 5000, &["169.254.3.4", "fd00::1"]),
+        );
         assert_eq!(i.pick(None).unwrap().addr, "[fd00::1]:5000"); // IPv4 link-local is skipped like fe80::
         i.upsert("a", inst("SoundSwitch @ Mac", 5000, &["169.254.3.4"]));
         assert_eq!(i.pick(None), None);
@@ -194,12 +225,21 @@ mod tests {
             i.upsert("a", inst("SoundSwitch @ Mac", 5000, a));
             i.pick(None).map(|p| p.addr)
         };
-        assert_eq!(addr(&["127.0.0.1", "192.0.2.52"]).unwrap(), "192.0.2.52:5000");
-        assert_eq!(addr(&["192.0.2.52", "127.0.0.1"]).unwrap(), "192.0.2.52:5000");
+        assert_eq!(
+            addr(&["127.0.0.1", "192.0.2.52"]).unwrap(),
+            "192.0.2.52:5000"
+        );
+        assert_eq!(
+            addr(&["192.0.2.52", "127.0.0.1"]).unwrap(),
+            "192.0.2.52:5000"
+        );
         assert_eq!(addr(&["127.0.0.1"]).unwrap(), "127.0.0.1:5000");
         assert_eq!(addr(&["::1", "192.168.1.5"]).unwrap(), "192.168.1.5:5000");
         assert_eq!(addr(&["::1", "2001:db8::5"]).unwrap(), "[2001:db8::5]:5000");
-        assert_eq!(addr(&["127.0.0.1", "2001:db8::5"]).unwrap(), "[2001:db8::5]:5000");
+        assert_eq!(
+            addr(&["127.0.0.1", "2001:db8::5"]).unwrap(),
+            "[2001:db8::5]:5000"
+        );
         assert_eq!(addr(&["fe80::1"]), None);
     }
 

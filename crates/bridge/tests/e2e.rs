@@ -18,7 +18,8 @@ fn limited<F: FnOnce() + Send + 'static>(f: F) {
         f();
         let _ = tx.send(());
     });
-    rx.recv_timeout(Duration::from_secs(60)).expect("test timed out or panicked");
+    rx.recv_timeout(Duration::from_secs(60))
+        .expect("test timed out or panicked");
 }
 
 struct Fake(Option<(&'static str, &'static str, &'static str)>); // (title, artist, path)
@@ -36,8 +37,16 @@ fn setup(resolver: Fake) -> (MockSoundSwitch, Bridge) {
 
 fn setup_with(resolver: impl PathResolver + 'static, decks: usize) -> (MockSoundSwitch, Bridge) {
     let mock = MockSoundSwitch::start();
-    let cfg = Config { backoff_min: Duration::from_millis(20), backoff_max: Duration::from_millis(100), connect_timeout: Duration::from_secs(1) };
-    let mut b = Bridge::new(Client::connect(&mock.addr().to_string(), cfg), decks, Arc::new(resolver));
+    let cfg = Config {
+        backoff_min: Duration::from_millis(20),
+        backoff_max: Duration::from_millis(100),
+        connect_timeout: Duration::from_secs(1),
+    };
+    let mut b = Bridge::new(
+        Client::connect(&mock.addr().to_string(), cfg),
+        decks,
+        Arc::new(resolver),
+    );
     b.retries = 2;
     b.retry_delay = Duration::from_millis(1);
     (mock, b)
@@ -45,10 +54,17 @@ fn setup_with(resolver: impl PathResolver + 'static, decks: usize) -> (MockSound
 
 /// Waits for the subscribe, then replays `file` instantly (inline path lookups) and returns when it is consumed.
 fn replay_file(b: &mut Bridge, file: &str) {
-    assert!(b.wait_subscribe(WAIT, &AtomicBool::new(false)), "no subscribe from the mock");
+    assert!(
+        b.wait_subscribe(WAIT, &AtomicBool::new(false)),
+        "no subscribe from the mock"
+    );
     b.inline_resolve = true;
     let (tx, rx) = mpsc::channel();
-    replay::feed(replay::load(&format!("{DATA}/osc/{file}")).unwrap(), &tx, false);
+    replay::feed(
+        replay::load(&format!("{DATA}/osc/{file}")).unwrap(),
+        &tx,
+        false,
+    );
     drop(tx);
     b.run(&rx, &AtomicBool::new(false));
 }
@@ -70,19 +86,44 @@ fn playing_replay(file: &'static str, deck: usize) {
     limited(move || {
         let (mock, mut b) = setup(Fake(None));
         replay_file(&mut b, file);
-        let Message::Subscribe { trigger, .. } = real_subscribe() else { unreachable!() };
+        let Message::Subscribe { trigger, .. } = real_subscribe() else {
+            unreachable!()
+        };
         assert_eq!(trigger.len(), 45);
-        assert!(mock.wait_for(WAIT, |m| m.iter().any(|m| matches!(m, Message::Beat { .. }))));
+        assert!(mock.wait_for(WAIT, |m| m
+            .iter()
+            .any(|m| matches!(m, Message::Beat { .. }))));
         std::thread::sleep(Duration::from_millis(300)); // let the queue drain
         let got = mock.received();
         for t in &trigger {
             assert!(!subscribed(&got, t).is_empty(), "no answer for {t}");
         }
-        assert_eq!(subscribed(&got, &format!("deck {deck} play")).last(), Some(&on("on")));
-        let beats: Vec<_> = got.iter().filter_map(|m| if let Message::Beat { change, pos, bpm, .. } = m { Some((*change, *pos, *bpm)) } else { None }).collect();
+        assert_eq!(
+            subscribed(&got, &format!("deck {deck} play")).last(),
+            Some(&on("on"))
+        );
+        let beats: Vec<_> = got
+            .iter()
+            .filter_map(|m| {
+                if let Message::Beat {
+                    change, pos, bpm, ..
+                } = m
+                {
+                    Some((*change, *pos, *bpm))
+                } else {
+                    None
+                }
+            })
+            .collect();
         assert!(beats.len() > 20, "only {} beats", beats.len());
-        assert!(beats.iter().all(|b| (60.0..200.0).contains(&b.2)), "bpm out of range");
-        assert!(beats.windows(2).all(|w| w[1].1 == w[0].1 + 1 || w[1].0), "pos must count up unless change");
+        assert!(
+            beats.iter().all(|b| (60.0..200.0).contains(&b.2)),
+            "bpm out of range"
+        );
+        assert!(
+            beats.windows(2).all(|w| w[1].1 == w[0].1 + 1 || w[1].0),
+            "pos must count up unless change"
+        );
         assert!(beats[0].0, "first beat is a change");
         let st = b.status();
         assert!(st.lock().unwrap().beats_sent as usize >= beats.len());
@@ -104,10 +145,17 @@ fn load_eject_sends_path_then_empty() {
     limited(|| {
         let (mock, mut b) = setup(Fake(Some(("Test Track", "Test Artist", "/tmp/x.mp3"))));
         replay_file(&mut b, "11-loadeject.jsonl");
-        assert!(mock.wait_for(WAIT, |m| subscribed(m, "deck 1 get_filepath").last() == Some(&on(""))
-            && subscribed(m, "deck 1 get_filepath").contains(&on("/tmp/x.mp3"))));
+        assert!(
+            mock.wait_for(WAIT, |m| subscribed(m, "deck 1 get_filepath").last()
+                == Some(&on(""))
+                && subscribed(m, "deck 1 get_filepath").contains(&on("/tmp/x.mp3")))
+        );
         let v = subscribed(&mock.received(), "deck 1 get_filepath");
-        assert_eq!(v, vec![on(""), on("/tmp/x.mp3"), on("")], "snapshot, load, eject");
+        assert_eq!(
+            v,
+            vec![on(""), on("/tmp/x.mp3"), on("")],
+            "snapshot, load, eject"
+        );
     });
 }
 
@@ -118,8 +166,13 @@ fn unresolvable_title_warns_and_sends_no_path() {
         replay_file(&mut b, "11-loadeject.jsonl");
         std::thread::sleep(Duration::from_millis(300));
         let w = b.status().lock().unwrap().warning.clone();
-        assert!(w.contains("deck 1") && w.contains("Test Track"), "warning: {w:?}");
-        assert!(subscribed(&mock.received(), "deck 1 get_filepath").iter().all(|v| *v == on("")));
+        assert!(
+            w.contains("deck 1") && w.contains("Test Track"),
+            "warning: {w:?}"
+        );
+        assert!(subscribed(&mock.received(), "deck 1 get_filepath")
+            .iter()
+            .all(|v| *v == on("")));
     });
 }
 
@@ -143,14 +196,28 @@ fn reconnect_gets_a_fresh_snapshot() {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(mock.connection_count(), 2);
-        assert!(mock.wait_for(WAIT, |m| n(m) == 2), "no snapshot on the new connection");
+        assert!(
+            mock.wait_for(WAIT, |m| n(m) == 2),
+            "no snapshot on the new connection"
+        );
         // the new snapshot is complete and the stream continues
-        let Message::Subscribe { trigger, .. } = real_subscribe() else { unreachable!() };
-        assert!(mock.wait_for(WAIT, |m| trigger.iter().all(|t| subscribed(m, t).len() >= 2)));
+        let Message::Subscribe { trigger, .. } = real_subscribe() else {
+            unreachable!()
+        };
+        assert!(mock.wait_for(WAIT, |m| trigger
+            .iter()
+            .all(|t| subscribed(m, t).len() >= 2)));
         c.iter().for_each(|e| tx.send(e.clone()).unwrap());
         // the events sent after the drop (the file's end is at 20.8 s) reach the mock on the new connection
-        let late = |m: &[Message]| subscribed(m, "deck 2 get_time elapsed absolute").iter().any(|v| matches!(v, Value::Num(n) if *n >= 20000.0));
-        assert!(mock.wait_for(WAIT, late), "events after the reconnect never arrived");
+        let late = |m: &[Message]| {
+            subscribed(m, "deck 2 get_time elapsed absolute")
+                .iter()
+                .any(|v| matches!(v, Value::Num(n) if *n >= 20000.0))
+        };
+        assert!(
+            mock.wait_for(WAIT, late),
+            "events after the reconnect never arrived"
+        );
         drop(tx);
         stop.store(true, Ordering::SeqCst);
         worker.join().unwrap();
@@ -167,17 +234,39 @@ fn real_udp_packets_reach_the_mock() {
         let dest = sock.local_addr().unwrap();
         let (tx, rx) = mpsc::sync_channel::<Event>(64);
         let stop = Arc::new(AtomicBool::new(false));
-        let reader = osc::spawn_reader(sock, tx, Arc::new(AtomicU64::new(0)), Instant::now(), stop.clone());
+        let reader = osc::spawn_reader(
+            sock,
+            tx,
+            Arc::new(AtomicU64::new(0)),
+            Instant::now(),
+            stop.clone(),
+        );
         let (stop2, status) = (stop.clone(), b.status());
         let worker = std::thread::spawn(move || b.run(&rx, &stop2));
-        let m = |addr: &str, args| OscPacket::Message(OscMessage { addr: addr.into(), args });
+        let m = |addr: &str, args| {
+            OscPacket::Message(OscMessage {
+                addr: addr.into(),
+                args,
+            })
+        };
         let bundle = OscPacket::Bundle(OscBundle {
             timetag: (0, 1).into(),
-            content: vec![m("/djay/turntable1/playback/bpm", vec![OscType::Int(5)]), m("/djay/turntable1/playback/playing", vec![OscType::Float(1.0)])],
+            content: vec![
+                m("/djay/turntable1/playback/bpm", vec![OscType::Int(5)]),
+                m(
+                    "/djay/turntable1/playback/playing",
+                    vec![OscType::Float(1.0)],
+                ),
+            ],
         });
         let tx_sock = UdpSocket::bind("127.0.0.1:0").unwrap();
-        tx_sock.send_to(&encoder::encode(&bundle).unwrap(), dest).unwrap();
-        assert!(mock.wait_for(WAIT, |m| subscribed(m, "deck 1 play").contains(&on("on"))), "play never arrived");
+        tx_sock
+            .send_to(&encoder::encode(&bundle).unwrap(), dest)
+            .unwrap();
+        assert!(
+            mock.wait_for(WAIT, |m| subscribed(m, "deck 1 play").contains(&on("on"))),
+            "play never arrived"
+        );
         assert!(status.lock().unwrap().last_osc.is_some());
         stop.store(true, Ordering::SeqCst);
         worker.join().unwrap();
@@ -186,18 +275,31 @@ fn real_udp_packets_reach_the_mock() {
 }
 
 fn ev(t: f64, address: &str, a: translator::Arg) -> Event {
-    Event { t, address: address.into(), args: vec![a] }
+    Event {
+        t,
+        address: address.into(),
+        args: vec![a],
+    }
 }
 
 /// djay's load sequence for `deck`: title, artist, duration, loaded = 1.0.
 fn load(deck: usize, title: &str, t: f64) -> Vec<Event> {
     use translator::Arg::{F, S};
     let a = |k: &str| format!("/djay/turntable{deck}/song/{k}");
-    vec![ev(t, &a("title"), S(title.into())), ev(t, &a("artist"), S("Test Artist".into())), ev(t, &a("duration"), F(245.56)), ev(t, &a("loaded"), F(1.0))]
+    vec![
+        ev(t, &a("title"), S(title.into())),
+        ev(t, &a("artist"), S("Test Artist".into())),
+        ev(t, &a("duration"), F(245.56)),
+        ev(t, &a("loaded"), F(1.0)),
+    ]
 }
 
 fn eject(deck: usize, t: f64) -> Event {
-    ev(t, &format!("/djay/turntable{deck}/song/loaded"), translator::Arg::F(0.0))
+    ev(
+        t,
+        &format!("/djay/turntable{deck}/song/loaded"),
+        translator::Arg::F(0.0),
+    )
 }
 
 /// Takes 300 ms per lookup and answers "/p/<title>".
@@ -212,7 +314,13 @@ impl PathResolver for Slow {
 }
 
 /// Runs the bridge on a thread fed through the returned sender; set the flag and join to finish.
-fn spawn_run(mut b: Bridge) -> (mpsc::Sender<Event>, Arc<AtomicBool>, std::thread::JoinHandle<()>) {
+fn spawn_run(
+    mut b: Bridge,
+) -> (
+    mpsc::Sender<Event>,
+    Arc<AtomicBool>,
+    std::thread::JoinHandle<()>,
+) {
     let (tx, rx) = mpsc::channel();
     let stop = Arc::new(AtomicBool::new(false));
     let stop2 = stop.clone();
@@ -229,13 +337,28 @@ fn superseded_lookup_is_dropped() {
         let (tx, stop, worker) = spawn_run(b);
         let paths = || subscribed(&mock.received(), "deck 1 get_filepath");
         // reload: A's lookup finishes after B was announced, so only B may be sent
-        load(1, "A", 0.0).into_iter().chain(load(1, "B", 0.1)).for_each(|e| tx.send(e).unwrap());
-        assert!(mock.wait_for(WAIT, |m| subscribed(m, "deck 1 get_filepath").contains(&on("/p/B"))));
+        load(1, "A", 0.0)
+            .into_iter()
+            .chain(load(1, "B", 0.1))
+            .for_each(|e| tx.send(e).unwrap());
+        assert!(mock.wait_for(WAIT, |m| subscribed(m, "deck 1 get_filepath")
+            .contains(&on("/p/B"))));
         // eject during a lookup: C must never be sent
-        load(1, "C", 1.0).into_iter().chain([eject(1, 1.05)]).for_each(|e| tx.send(e).unwrap());
+        load(1, "C", 1.0)
+            .into_iter()
+            .chain([eject(1, 1.05)])
+            .for_each(|e| tx.send(e).unwrap());
         std::thread::sleep(Duration::from_millis(900));
-        assert_eq!(paths(), vec![on(""), on("/p/B"), on("")], "A and C are superseded");
-        assert_eq!(status.lock().unwrap().warning, "", "a superseded lookup is silent");
+        assert_eq!(
+            paths(),
+            vec![on(""), on("/p/B"), on("")],
+            "A and C are superseded"
+        );
+        assert_eq!(
+            status.lock().unwrap().warning,
+            "",
+            "a superseded lookup is silent"
+        );
         stop.store(true, Ordering::SeqCst);
         worker.join().unwrap();
     });
@@ -263,16 +386,33 @@ fn superseded_failed_lookup_is_silent_and_newer_state_stands() {
         let status = b.status();
         let (tx, stop, worker) = spawn_run(b);
         // A (slow, None) is superseded by B: no warning for A, B's path stands
-        load(1, "A", 0.0).into_iter().chain(load(1, "B", 0.1)).for_each(|e| tx.send(e).unwrap());
-        assert!(mock.wait_for(WAIT, |m| subscribed(m, "deck 1 get_filepath").contains(&on("/p/B"))));
+        load(1, "A", 0.0)
+            .into_iter()
+            .chain(load(1, "B", 0.1))
+            .for_each(|e| tx.send(e).unwrap());
+        assert!(mock.wait_for(WAIT, |m| subscribed(m, "deck 1 get_filepath")
+            .contains(&on("/p/B"))));
         std::thread::sleep(Duration::from_millis(500)); // A's lookup ends now
-        assert_eq!(status.lock().unwrap().warning, "", "superseded failure must not warn");
-        assert_eq!(subscribed(&mock.received(), "deck 1 get_filepath").last(), Some(&on("/p/B")));
+        assert_eq!(
+            status.lock().unwrap().warning,
+            "",
+            "superseded failure must not warn"
+        );
+        assert_eq!(
+            subscribed(&mock.received(), "deck 1 get_filepath").last(),
+            Some(&on("/p/B"))
+        );
         // A again, ejected mid-lookup: still silent, and the deck stays empty
-        load(1, "A", 1.0).into_iter().chain([eject(1, 1.05)]).for_each(|e| tx.send(e).unwrap());
+        load(1, "A", 1.0)
+            .into_iter()
+            .chain([eject(1, 1.05)])
+            .for_each(|e| tx.send(e).unwrap());
         std::thread::sleep(Duration::from_millis(500));
         assert_eq!(status.lock().unwrap().warning, "");
-        assert_eq!(subscribed(&mock.received(), "deck 1 get_filepath").last(), Some(&on("")));
+        assert_eq!(
+            subscribed(&mock.received(), "deck 1 get_filepath").last(),
+            Some(&on(""))
+        );
         stop.store(true, Ordering::SeqCst);
         worker.join().unwrap();
     });
@@ -286,10 +426,14 @@ fn new_load_without_eject_clears_the_old_path() {
         b.inline_resolve = true;
         let (tx, rx) = mpsc::channel();
         // the second track is not in the library: the first one's path must not linger
-        load(1, "Test Track", 0.0).into_iter().chain(load(1, "Unknown", 1.0)).for_each(|e| tx.send(e).unwrap());
+        load(1, "Test Track", 0.0)
+            .into_iter()
+            .chain(load(1, "Unknown", 1.0))
+            .for_each(|e| tx.send(e).unwrap());
         drop(tx);
         b.run(&rx, &AtomicBool::new(false));
-        assert!(mock.wait_for(WAIT, |m| subscribed(m, "deck 1 get_filepath") == vec![on(""), on("/tmp/x.mp3"), on("")]));
+        assert!(mock.wait_for(WAIT, |m| subscribed(m, "deck 1 get_filepath")
+            == vec![on(""), on("/tmp/x.mp3"), on("")]));
         assert!(b.status().lock().unwrap().warning.contains("Unknown"));
     });
 }
@@ -310,11 +454,22 @@ fn failed_lookup_is_retried_on_reannounce_but_not_while_in_flight() {
         assert!(b.wait_subscribe(WAIT, &AtomicBool::new(false)));
         let status = b.status();
         let (tx, stop, worker) = spawn_run(b);
-        load(1, "T", 0.0).into_iter().for_each(|e| tx.send(e).unwrap());
-        assert!(wait_until(|| !status.lock().unwrap().warning.is_empty()), "first lookup should fail");
+        load(1, "T", 0.0)
+            .into_iter()
+            .for_each(|e| tx.send(e).unwrap());
+        assert!(
+            wait_until(|| !status.lock().unwrap().warning.is_empty()),
+            "first lookup should fail"
+        );
         std::thread::sleep(Duration::from_millis(100)); // the bridge thread takes the failure
-        load(1, "T", 1.0).into_iter().for_each(|e| tx.send(e).unwrap()); // djay re-announces, no eject
-        assert!(mock.wait_for(WAIT, |m| subscribed(m, "deck 1 get_filepath").contains(&on("/p/T"))), "no retry");
+        load(1, "T", 1.0)
+            .into_iter()
+            .for_each(|e| tx.send(e).unwrap()); // djay re-announces, no eject
+        assert!(
+            mock.wait_for(WAIT, |m| subscribed(m, "deck 1 get_filepath")
+                .contains(&on("/p/T"))),
+            "no retry"
+        );
         stop.store(true, Ordering::SeqCst);
         worker.join().unwrap();
     });
@@ -338,15 +493,28 @@ fn decks_above_the_limit_are_ignored() {
         assert!(b.wait_subscribe(WAIT, &AtomicBool::new(false)));
         b.inline_resolve = true;
         let (tx, rx) = mpsc::channel();
-        let play = |d: usize| ev(0.0, &format!("/djay/turntable{d}/playback/playing"), translator::Arg::F(1.0));
-        for e in std::iter::once(play(3)).chain(load(3, "Test Track", 0.1)).chain([play(1)]) {
+        let play = |d: usize| {
+            ev(
+                0.0,
+                &format!("/djay/turntable{d}/playback/playing"),
+                translator::Arg::F(1.0),
+            )
+        };
+        for e in std::iter::once(play(3))
+            .chain(load(3, "Test Track", 0.1))
+            .chain([play(1)])
+        {
             tx.send(e).unwrap();
         }
         drop(tx);
         b.run(&rx, &AtomicBool::new(false));
         assert!(mock.wait_for(WAIT, |m| subscribed(m, "deck 1 play").contains(&on("on"))));
         let got = mock.received();
-        assert_eq!(subscribed(&got, "deck 3 play"), vec![on("off")], "only the snapshot");
+        assert_eq!(
+            subscribed(&got, "deck 3 play"),
+            vec![on("off")],
+            "only the snapshot"
+        );
         assert_eq!(subscribed(&got, "deck 3 get_filepath"), vec![on("")]);
     });
 }
@@ -368,7 +536,10 @@ fn repeated_loaded_for_the_same_track_looks_up_once() {
         assert!(b.wait_subscribe(WAIT, &AtomicBool::new(false)));
         b.inline_resolve = true;
         let (tx, rx) = mpsc::channel();
-        load(1, "T", 0.0).into_iter().chain(load(1, "T", 0.1)).for_each(|e| tx.send(e).unwrap());
+        load(1, "T", 0.0)
+            .into_iter()
+            .chain(load(1, "T", 0.1))
+            .for_each(|e| tx.send(e).unwrap());
         drop(tx);
         b.run(&rx, &AtomicBool::new(false));
         assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -396,10 +567,18 @@ fn reannounce_during_a_failing_lookup_is_retried_when_it_ends() {
         b.retries = 1;
         let (tx, stop, worker) = spawn_run(b);
         // A's lookup is in flight (and will fail) when djay announces A again: that must not be swallowed
-        load(1, "A", 0.0).into_iter().for_each(|e| tx.send(e).unwrap());
+        load(1, "A", 0.0)
+            .into_iter()
+            .for_each(|e| tx.send(e).unwrap());
         std::thread::sleep(Duration::from_millis(100));
-        load(1, "A", 0.1).into_iter().for_each(|e| tx.send(e).unwrap());
-        assert!(mock.wait_for(WAIT, |m| subscribed(m, "deck 1 get_filepath").contains(&on("/p/A"))), "re-announce lost");
+        load(1, "A", 0.1)
+            .into_iter()
+            .for_each(|e| tx.send(e).unwrap());
+        assert!(
+            mock.wait_for(WAIT, |m| subscribed(m, "deck 1 get_filepath")
+                .contains(&on("/p/A"))),
+            "re-announce lost"
+        );
         stop.store(true, Ordering::SeqCst);
         worker.join().unwrap();
     });
@@ -426,11 +605,18 @@ fn newer_load_wins_over_a_blocked_older_lookup() {
         let (mock, mut b) = setup_with(BlockA(release.clone()), 4);
         assert!(b.wait_subscribe(WAIT, &AtomicBool::new(false)));
         let (tx, stop, worker) = spawn_run(b);
-        load(1, "A", 0.0).into_iter().chain(load(1, "B", 0.1)).for_each(|e| tx.send(e).unwrap());
-        assert!(mock.wait_for(WAIT, |m| subscribed(m, "deck 1 get_filepath").contains(&on("/p/B"))));
+        load(1, "A", 0.0)
+            .into_iter()
+            .chain(load(1, "B", 0.1))
+            .for_each(|e| tx.send(e).unwrap());
+        assert!(mock.wait_for(WAIT, |m| subscribed(m, "deck 1 get_filepath")
+            .contains(&on("/p/B"))));
         release.store(true, Ordering::SeqCst);
         std::thread::sleep(Duration::from_millis(300));
-        assert_eq!(subscribed(&mock.received(), "deck 1 get_filepath"), vec![on(""), on("/p/B")]);
+        assert_eq!(
+            subscribed(&mock.received(), "deck 1 get_filepath"),
+            vec![on(""), on("/p/B")]
+        );
         stop.store(true, Ordering::SeqCst);
         worker.join().unwrap();
     });
@@ -453,12 +639,24 @@ fn panicking_resolver_is_reported_and_the_deck_recovers() {
         assert!(b.wait_subscribe(WAIT, &AtomicBool::new(false)));
         let status = b.status();
         let (tx, stop, worker) = spawn_run(b);
-        load(1, "Boom", 0.0).into_iter().for_each(|e| tx.send(e).unwrap());
-        assert!(wait_until(|| status.lock().unwrap().warning.contains("panicked")), "panic not surfaced");
-        assert_eq!(subscribed(&mock.received(), "deck 1 get_filepath"), vec![on("")], "path stays cleared");
+        load(1, "Boom", 0.0)
+            .into_iter()
+            .for_each(|e| tx.send(e).unwrap());
+        assert!(
+            wait_until(|| status.lock().unwrap().warning.contains("panicked")),
+            "panic not surfaced"
+        );
+        assert_eq!(
+            subscribed(&mock.received(), "deck 1 get_filepath"),
+            vec![on("")],
+            "path stays cleared"
+        );
         // the loops still run: another track on the deck resolves
-        load(1, "Fine", 1.0).into_iter().for_each(|e| tx.send(e).unwrap());
-        assert!(mock.wait_for(WAIT, |m| subscribed(m, "deck 1 get_filepath").contains(&on("/p/Fine"))));
+        load(1, "Fine", 1.0)
+            .into_iter()
+            .for_each(|e| tx.send(e).unwrap());
+        assert!(mock.wait_for(WAIT, |m| subscribed(m, "deck 1 get_filepath")
+            .contains(&on("/p/Fine"))));
         stop.store(true, Ordering::SeqCst);
         worker.join().unwrap();
     });
@@ -472,11 +670,15 @@ fn panicking_resolver_on_the_inline_path_does_not_kill_the_bridge() {
         b.inline_resolve = true;
         let status = b.status();
         let (tx, rx) = mpsc::channel();
-        load(1, "Boom", 0.0).into_iter().chain(load(1, "Fine", 1.0)).for_each(|e| tx.send(e).unwrap());
+        load(1, "Boom", 0.0)
+            .into_iter()
+            .chain(load(1, "Fine", 1.0))
+            .for_each(|e| tx.send(e).unwrap());
         drop(tx);
         b.run(&rx, &AtomicBool::new(false)); // would unwind here without the catch
         assert!(status.lock().unwrap().warning.contains("panicked"));
-        assert!(mock.wait_for(WAIT, |m| subscribed(m, "deck 1 get_filepath") == vec![on(""), on("/p/Fine")]));
+        assert!(mock.wait_for(WAIT, |m| subscribed(m, "deck 1 get_filepath")
+            == vec![on(""), on("/p/Fine")]));
     });
 }
 
@@ -501,15 +703,30 @@ fn eject_during_a_lookup_discards_the_pending_reannounce() {
         assert!(b.wait_subscribe(WAIT, &AtomicBool::new(false)));
         b.retries = 1;
         let (tx, stop, worker) = spawn_run(b);
-        load(1, "A", 0.0).into_iter().for_each(|e| tx.send(e).unwrap());
+        load(1, "A", 0.0)
+            .into_iter()
+            .for_each(|e| tx.send(e).unwrap());
         std::thread::sleep(Duration::from_millis(100));
-        load(1, "A", 0.1).into_iter().chain([eject(1, 0.2)]).for_each(|e| tx.send(e).unwrap());
+        load(1, "A", 0.1)
+            .into_iter()
+            .chain([eject(1, 0.2)])
+            .for_each(|e| tx.send(e).unwrap());
         std::thread::sleep(Duration::from_millis(700)); // A's failure arrives stale
-        assert_eq!(calls.load(Ordering::SeqCst), 1, "no retry for an ejected load");
-        assert_eq!(subscribed(&mock.received(), "deck 1 get_filepath").last(), Some(&on("")));
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "no retry for an ejected load"
+        );
+        assert_eq!(
+            subscribed(&mock.received(), "deck 1 get_filepath").last(),
+            Some(&on(""))
+        );
         // the same track loaded again afterwards starts a clean lookup
-        load(1, "A", 2.0).into_iter().for_each(|e| tx.send(e).unwrap());
-        assert!(mock.wait_for(WAIT, |m| subscribed(m, "deck 1 get_filepath").contains(&on("/p/A"))));
+        load(1, "A", 2.0)
+            .into_iter()
+            .for_each(|e| tx.send(e).unwrap());
+        assert!(mock.wait_for(WAIT, |m| subscribed(m, "deck 1 get_filepath")
+            .contains(&on("/p/A"))));
         assert_eq!(calls.load(Ordering::SeqCst), 2);
         stop.store(true, Ordering::SeqCst);
         worker.join().unwrap();
@@ -524,13 +741,21 @@ fn reannounce_during_a_successful_lookup_does_not_look_up_again() {
         assert!(b.wait_subscribe(WAIT, &AtomicBool::new(false)));
         b.retries = 1;
         let (tx, stop, worker) = spawn_run(b);
-        load(1, "A", 0.0).into_iter().for_each(|e| tx.send(e).unwrap());
+        load(1, "A", 0.0)
+            .into_iter()
+            .for_each(|e| tx.send(e).unwrap());
         std::thread::sleep(Duration::from_millis(100));
-        load(1, "A", 0.1).into_iter().for_each(|e| tx.send(e).unwrap());
-        assert!(mock.wait_for(WAIT, |m| subscribed(m, "deck 1 get_filepath").contains(&on("/p/A"))));
+        load(1, "A", 0.1)
+            .into_iter()
+            .for_each(|e| tx.send(e).unwrap());
+        assert!(mock.wait_for(WAIT, |m| subscribed(m, "deck 1 get_filepath")
+            .contains(&on("/p/A"))));
         std::thread::sleep(Duration::from_millis(500));
         assert_eq!(calls.load(Ordering::SeqCst), 1);
-        assert_eq!(subscribed(&mock.received(), "deck 1 get_filepath"), vec![on(""), on("/p/A")]);
+        assert_eq!(
+            subscribed(&mock.received(), "deck 1 get_filepath"),
+            vec![on(""), on("/p/A")]
+        );
         stop.store(true, Ordering::SeqCst);
         worker.join().unwrap();
     });
@@ -540,7 +765,10 @@ struct PanicOnce(AtomicUsize);
 
 impl PathResolver for PanicOnce {
     fn resolve(&self, title: &str, _: &str, _: f64) -> Option<String> {
-        assert!(self.0.fetch_add(1, Ordering::SeqCst) > 0, "first call explodes");
+        assert!(
+            self.0.fetch_add(1, Ordering::SeqCst) > 0,
+            "first call explodes"
+        );
         Some(format!("/p/{title}"))
     }
 }
@@ -552,11 +780,23 @@ fn reannounce_after_a_panic_retries_the_same_track() {
         assert!(b.wait_subscribe(WAIT, &AtomicBool::new(false)));
         let status = b.status();
         let (tx, stop, worker) = spawn_run(b);
-        load(1, "T", 0.0).into_iter().for_each(|e| tx.send(e).unwrap());
-        assert!(wait_until(|| status.lock().unwrap().warning.contains("panicked")));
+        load(1, "T", 0.0)
+            .into_iter()
+            .for_each(|e| tx.send(e).unwrap());
+        assert!(wait_until(|| status
+            .lock()
+            .unwrap()
+            .warning
+            .contains("panicked")));
         std::thread::sleep(Duration::from_millis(100));
-        load(1, "T", 1.0).into_iter().for_each(|e| tx.send(e).unwrap());
-        assert!(mock.wait_for(WAIT, |m| subscribed(m, "deck 1 get_filepath").contains(&on("/p/T"))), "in-flight marker stuck");
+        load(1, "T", 1.0)
+            .into_iter()
+            .for_each(|e| tx.send(e).unwrap());
+        assert!(
+            mock.wait_for(WAIT, |m| subscribed(m, "deck 1 get_filepath")
+                .contains(&on("/p/T"))),
+            "in-flight marker stuck"
+        );
         stop.store(true, Ordering::SeqCst);
         worker.join().unwrap();
     });

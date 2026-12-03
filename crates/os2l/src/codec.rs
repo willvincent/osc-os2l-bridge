@@ -56,7 +56,9 @@ impl Decoder {
             } else if b == b'}' {
                 self.depth -= 1;
                 if self.depth == 0 {
-                    out.push(serde_json::from_slice(&self.buf).map_err(|e| self.err(e.to_string())));
+                    out.push(
+                        serde_json::from_slice(&self.buf).map_err(|e| self.err(e.to_string())),
+                    );
                 }
             }
             if self.depth > 0 && self.buf.len() > MAX_OBJECT {
@@ -68,7 +70,13 @@ impl Decoder {
     }
 
     fn err(&self, reason: String) -> DecodeError {
-        DecodeError { raw: String::from_utf8_lossy(&self.buf).chars().take(200).collect(), reason }
+        DecodeError {
+            raw: String::from_utf8_lossy(&self.buf)
+                .chars()
+                .take(200)
+                .collect(),
+            reason,
+        }
     }
 }
 
@@ -84,7 +92,12 @@ mod tests {
     fn fixture() -> Vec<Message> {
         include_str!("../../../tests/data/os2l/subscribe_exchange.jsonl")
             .lines()
-            .map(|l| serde_json::from_value(serde_json::from_str::<serde_json::Value>(l).unwrap()["msg"].clone()).unwrap())
+            .map(|l| {
+                serde_json::from_value(
+                    serde_json::from_str::<serde_json::Value>(l).unwrap()["msg"].clone(),
+                )
+                .unwrap()
+            })
             .collect()
     }
 
@@ -97,7 +110,10 @@ mod tests {
         let msgs = fixture();
         assert_eq!(msgs.len(), 166);
         for m in &msgs {
-            assert_eq!(&ok(Decoder::new().push(&encode(m))), std::slice::from_ref(m));
+            assert_eq!(
+                &ok(Decoder::new().push(&encode(m))),
+                std::slice::from_ref(m)
+            );
         }
     }
 
@@ -113,7 +129,10 @@ mod tests {
 
     #[test]
     fn skips_bad_objects_and_resyncs() {
-        let good = Message::Subscribed { trigger: "a}{\"b".into(), value: crate::Value::Num(1.0) };
+        let good = Message::Subscribed {
+            trigger: "a}{\"b".into(),
+            value: crate::Value::Num(1.0),
+        };
         let mut wire = br#"{"evt":"nope","x":1} junk {"evt":"beat"} {"evt":"subscribe"}"#.to_vec();
         wire.extend(encode(&good));
         let got = Decoder::new().push(&wire);
@@ -129,7 +148,12 @@ mod tests {
         got.extend(d.push(&vec![b'a'; MAX_OBJECT]));
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].as_ref().unwrap_err().reason, "object too long");
-        let m = Message::Beat { change: true, pos: 1, bpm: 120.0, strength: 0.0 };
+        let m = Message::Beat {
+            change: true,
+            pos: 1,
+            bpm: 120.0,
+            strength: 0.0,
+        };
         assert_eq!(ok(d.push(&encode(&m))), vec![m]);
     }
 }

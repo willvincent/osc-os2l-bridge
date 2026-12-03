@@ -50,7 +50,15 @@ pub enum Output {
 
 const STRENGTH: f64 = 0.5;
 /// Triggers (after `deck N `) that are diffed after every message.
-const DISCRETE: [&str; 7] = ["get_filepath", "level", "get_firstbeat", "get_bpm", "play", "loop", "get_loop"];
+const DISCRETE: [&str; 7] = [
+    "get_filepath",
+    "level",
+    "get_firstbeat",
+    "get_bpm",
+    "play",
+    "loop",
+    "get_loop",
+];
 /// Sanity bounds for position values (seconds, bars); anything outside is dropped as malformed.
 const MAX_TIME: f64 = 1.0e5;
 const MAX_BAR: f64 = 1.0e5;
@@ -133,7 +141,11 @@ impl Deck {
     /// shortcut: without `song/bpm` this is a slope over the time since the first sample (error shrinks with time);
     /// fine for starting the bridge mid-track since djay re-sends `song/bpm` on every load.
     fn track_bpm(&self) -> f64 {
-        if self.song_bpm > 0.0 { self.song_bpm } else { self.track_est }
+        if self.song_bpm > 0.0 {
+            self.song_bpm
+        } else {
+            self.track_est
+        }
     }
 
     fn bpm_value(&self) -> f64 {
@@ -144,7 +156,13 @@ impl Deck {
             let span = self.ring[self.ring.len() - 1] - self.ring[0];
             return (6000.0 * (self.ring.len() - 1) as f64 / span).round() / 100.0;
         }
-        if self.est_bpm > 0.0 { self.est_bpm } else if self.track_bpm() > 0.0 { self.track_bpm() } else { 120.0 }
+        if self.est_bpm > 0.0 {
+            self.est_bpm
+        } else if self.track_bpm() > 0.0 {
+            self.track_bpm()
+        } else {
+            120.0
+        }
     }
 
     fn value(&self, key: &str) -> Option<Value> {
@@ -178,7 +196,9 @@ impl Deck {
     /// Process the position sample completed at wall time `t`; returns beats as (pos, at, bpm, change).
     fn sample(&mut self, t: f64, bar_phase: f64) -> Vec<(i64, f64, f64, bool)> {
         // Malformed UDP: ignore the sample entirely (state untouched).
-        if !(t.is_finite() && (0.0..=MAX_TIME).contains(&self.time) && (0.0..=MAX_BAR).contains(&self.bar))
+        if !(t.is_finite()
+            && (0.0..=MAX_TIME).contains(&self.time)
+            && (0.0..=MAX_BAR).contains(&self.bar))
             || !(0.0..=4.0).contains(&bar_phase)
         {
             return vec![];
@@ -252,7 +272,12 @@ impl Deck {
                 self.offset += (self.loop_out - self.loop_in) * tb / 60.0;
                 q = g + self.offset;
                 self.anchor = None;
-            } else if dt <= 0.0 || dt > MAX_GAP || dtime < -0.02 || dtime > 2.0 * dt + 0.05 || (q - p.q).abs() > MAX_STEP {
+            } else if dt <= 0.0
+                || dt > MAX_GAP
+                || dtime < -0.02
+                || dtime > 2.0 * dt + 0.05
+                || (q - p.q).abs() > MAX_STEP
+            {
                 self.offset = 0.0;
                 q = g;
                 self.change = true;
@@ -267,7 +292,8 @@ impl Deck {
                         self.ring.pop_front();
                     }
                     let bpm = self.bpm_value();
-                    let change = self.change || (self.last_bpm > 0.0 && (bpm - self.last_bpm).abs() > 2.0);
+                    let change =
+                        self.change || (self.last_bpm > 0.0 && (bpm - self.last_bpm).abs() > 2.0);
                     self.change = false;
                     self.last_bpm = bpm;
                     out.push((k, at, bpm, change));
@@ -324,7 +350,10 @@ impl Translator {
         match self.decks.get_mut(deck.wrapping_sub(1)) {
             Some(d) if d.path != path => {
                 d.path = path.to_string();
-                vec![changed(format!("deck {} get_filepath", deck), Value::Str(path.to_string()))]
+                vec![changed(
+                    format!("deck {} get_filepath", deck),
+                    Value::Str(path.to_string()),
+                )]
             }
             _ => vec![],
         }
@@ -344,7 +373,12 @@ impl Translator {
     pub fn snapshot(&self, triggers: &[String]) -> Vec<Message> {
         triggers
             .iter()
-            .filter_map(|t| self.value(t).map(|value| Message::Subscribed { trigger: t.clone(), value }))
+            .filter_map(|t| {
+                self.value(t).map(|value| Message::Subscribed {
+                    trigger: t.clone(),
+                    value,
+                })
+            })
             .collect()
     }
 
@@ -352,8 +386,16 @@ impl Translator {
     fn audible(&mut self) -> Option<usize> {
         let gain = |i: usize, s: &Translator| {
             let d = &s.decks[i];
-            let side = if i & 1 == 0 { 2.0 * (1.0 - s.crossfader) } else { 2.0 * s.crossfader };
-            if d.playing { d.line * side.min(1.0) } else { 0.0 }
+            let side = if i & 1 == 0 {
+                2.0 * (1.0 - s.crossfader)
+            } else {
+                2.0 * s.crossfader
+            };
+            if d.playing {
+                d.line * side.min(1.0)
+            } else {
+                0.0
+            }
         };
         let (mut best, mut best_gain) = (None, 0.05);
         for i in 0..self.num_decks {
@@ -364,7 +406,8 @@ impl Translator {
             }
         }
         if let Some(cur) = self.driver {
-            if cur < self.num_decks && gain(cur, self) > 0.05 && best_gain <= gain(cur, self) + 0.1 {
+            if cur < self.num_decks && gain(cur, self) > 0.05 && best_gain <= gain(cur, self) + 0.1
+            {
                 return self.driver;
             }
         }
@@ -375,7 +418,10 @@ impl Translator {
     pub fn handle(&mut self, t: f64, address: &str, args: &[Arg]) -> Vec<Output> {
         let mut out = vec![];
         let parts: Vec<&str> = address.split('/').collect();
-        let deck_no = |s: &str| s.strip_prefix("turntable").and_then(|n| n.parse::<usize>().ok());
+        let deck_no = |s: &str| {
+            s.strip_prefix("turntable")
+                .and_then(|n| n.parse::<usize>().ok())
+        };
         let (n, key) = match (parts.get(1), parts.get(2), parts.get(3)) {
             (Some(&"djay"), Some(&"mixer"), Some(&"crossfader")) => {
                 if let Some(v) = num(args) {
@@ -386,10 +432,12 @@ impl Translator {
                 }
                 return out;
             }
-            (Some(&"djay"), Some(&"mixer"), Some(d)) if parts.get(4) == Some(&"lineFader") => match deck_no(d) {
-                Some(n) => (n, "lineFader".to_string()),
-                None => return out,
-            },
+            (Some(&"djay"), Some(&"mixer"), Some(d)) if parts.get(4) == Some(&"lineFader") => {
+                match deck_no(d) {
+                    Some(n) => (n, "lineFader".to_string()),
+                    None => return out,
+                }
+            }
             (Some(&"djay"), Some(d), Some(_)) => match deck_no(d) {
                 Some(n) => (n, parts[3..].join("/")),
                 None => return out,
@@ -456,7 +504,12 @@ impl Translator {
         }
         if !beats.is_empty() && self.audible() == Some(i) {
             for (p, at, bpm, change) in beats {
-                let msg = Message::Beat { change, pos: p, bpm, strength: STRENGTH };
+                let msg = Message::Beat {
+                    change,
+                    pos: p,
+                    bpm,
+                    strength: STRENGTH,
+                };
                 out.push(Output::Beat { at, msg });
             }
         }
@@ -470,8 +523,14 @@ impl Translator {
         if pos && cur != d.emitted && t - d.last_emit >= self.position_interval - 1e-9 {
             d.emitted = cur;
             d.last_emit = t;
-            out.push(changed(format!("deck {} get_time elapsed absolute", n), Value::Num(cur.0)));
-            out.push(changed(format!("deck {} get_beatpos", n), Value::Num(cur.1)));
+            out.push(changed(
+                format!("deck {} get_time elapsed absolute", n),
+                Value::Num(cur.0),
+            ));
+            out.push(changed(
+                format!("deck {} get_beatpos", n),
+                Value::Num(cur.1),
+            ));
         }
         out
     }

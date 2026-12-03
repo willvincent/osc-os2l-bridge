@@ -10,8 +10,13 @@ pub fn load(path: &str) -> Result<Vec<Event>, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
     let mut out = vec![];
     for (n, line) in text.lines().enumerate() {
-        let j: serde_json::Value = serde_json::from_str(line).map_err(|e| format!("{path}:{}: {e}", n + 1))?;
-        let (Some(address), Some(t), Some(args)) = (j["address"].as_str(), j["t"].as_f64(), j["args"].as_array()) else { continue };
+        let j: serde_json::Value =
+            serde_json::from_str(line).map_err(|e| format!("{path}:{}: {e}", n + 1))?;
+        let (Some(address), Some(t), Some(args)) =
+            (j["address"].as_str(), j["t"].as_f64(), j["args"].as_array())
+        else {
+            continue;
+        };
         let args = args
             .iter()
             .filter_map(|a| match a.as_str() {
@@ -19,7 +24,11 @@ pub fn load(path: &str) -> Result<Vec<Event>, String> {
                 None => a.as_f64().map(|f| Arg::F(f as f32)),
             })
             .collect();
-        out.push(Event { t, address: address.into(), args });
+        out.push(Event {
+            t,
+            address: address.into(),
+            args,
+        });
     }
     Ok(out)
 }

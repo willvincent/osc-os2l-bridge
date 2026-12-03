@@ -5,7 +5,11 @@ use std::time::{Duration, Instant};
 const T: Duration = Duration::from_secs(5);
 
 fn cfg() -> Config {
-    Config { backoff_min: Duration::from_millis(20), backoff_max: Duration::from_millis(100), connect_timeout: Duration::from_millis(500) }
+    Config {
+        backoff_min: Duration::from_millis(20),
+        backoff_max: Duration::from_millis(100),
+        connect_timeout: Duration::from_millis(500),
+    }
 }
 fn until(f: impl Fn() -> bool) -> bool {
     let end = Instant::now() + T;
@@ -24,16 +28,26 @@ fn accept_within(l: &std::net::TcpListener, max: Duration) -> std::net::TcpStrea
     loop {
         match l.accept() {
             Ok((s, _)) => return s,
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < end => std::thread::sleep(Duration::from_millis(10)),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < end => {
+                std::thread::sleep(Duration::from_millis(10))
+            }
             Err(e) => panic!("no connection within {max:?}: {e}"),
         }
     }
 }
 fn sub(i: u32) -> Message {
-    Message::Subscribed { trigger: "crossfader".into(), value: Value::Num(i as f64) }
+    Message::Subscribed {
+        trigger: "crossfader".into(),
+        value: Value::Num(i as f64),
+    }
 }
 fn beat() -> Message {
-    Message::Beat { change: false, pos: 3, bpm: 128.0, strength: 0.5 }
+    Message::Beat {
+        change: false,
+        pos: 3,
+        bpm: 128.0,
+        strength: 0.5,
+    }
 }
 fn got_subscribe(c: &Client) -> bool {
     matches!(c.incoming().recv_timeout(T), Ok(Message::Subscribe { .. }))
@@ -146,7 +160,10 @@ fn shutdown_prompt_when_peer_never_reads() {
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let mut c = Client::connect(&l.local_addr().unwrap().to_string(), cfg());
     let _peer = accept_within(&l, T); // accepts, never reads
-    let big = Message::Subscribed { trigger: "x".repeat(60_000), value: Value::Num(0.0) };
+    let big = Message::Subscribed {
+        trigger: "x".repeat(60_000),
+        value: Value::Num(0.0),
+    };
     for _ in 0..400 {
         c.send(big.clone()); // ~24 MB, far beyond loopback socket buffers
     }
@@ -166,7 +183,9 @@ fn provider_followed_across_port_change() {
     let b = MockSoundSwitch::start(); // "restart" on a new port
     *cur.lock().unwrap() = b.addr().to_string();
     drop(a);
-    assert!(until(|| c.status().addr == Some(b.addr().to_string()) && c.status().connected));
+    assert!(until(
+        || c.status().addr == Some(b.addr().to_string()) && c.status().connected
+    ));
     assert!(until(|| b.connection_count() == 1));
     assert!(c.send(sub(2)));
     assert!(b.wait_for(T, |m| m == [sub(2)]));
@@ -175,12 +194,22 @@ fn provider_followed_across_port_change() {
 #[test]
 fn provider_none_then_found() {
     let mock = MockSoundSwitch::start();
-    let (addr, calls) = (mock.addr().to_string(), std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)));
+    let (addr, calls) = (
+        mock.addr().to_string(),
+        std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+    );
     let c2 = calls.clone();
-    let c = Client::connect_with(move || (c2.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 3).then(|| addr.clone()), cfg());
-    assert!(until(|| c.status().last_error.as_deref() == Some(os2l::NO_SERVICE)));
+    let c = Client::connect_with(
+        move || (c2.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 3).then(|| addr.clone()),
+        cfg(),
+    );
+    assert!(until(
+        || c.status().last_error.as_deref() == Some(os2l::NO_SERVICE)
+    ));
     assert!(got_subscribe(&c));
-    assert!(until(|| c.status().connected && c.status().last_error.is_none()));
+    assert!(until(
+        || c.status().connected && c.status().last_error.is_none()
+    ));
 }
 
 #[test]

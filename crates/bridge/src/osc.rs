@@ -3,8 +3,8 @@
 use crate::Event;
 use rosc::{OscPacket, OscType};
 use std::net::UdpSocket;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{SyncSender, TrySendError};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
@@ -39,7 +39,13 @@ pub fn decode(buf: &[u8]) -> Vec<(String, Vec<Arg>)> {
 }
 
 /// Reads datagrams until `stop`, dropping (and counting) messages when `tx` is full; `t` is seconds since `start` (monotonic clock), taken on arrival.
-pub fn spawn_reader(sock: UdpSocket, tx: SyncSender<Event>, drops: Arc<AtomicU64>, start: Instant, stop: Arc<AtomicBool>) -> JoinHandle<()> {
+pub fn spawn_reader(
+    sock: UdpSocket,
+    tx: SyncSender<Event>,
+    drops: Arc<AtomicU64>,
+    start: Instant,
+    stop: Arc<AtomicBool>,
+) -> JoinHandle<()> {
     let _ = sock.set_read_timeout(Some(Duration::from_millis(100)));
     thread::spawn(move || {
         let mut buf = vec![0u8; 65536];
@@ -66,19 +72,42 @@ mod tests {
     use rosc::{encoder, OscBundle, OscMessage};
 
     fn msg(addr: &str, args: Vec<OscType>) -> OscPacket {
-        OscPacket::Message(OscMessage { addr: addr.into(), args })
+        OscPacket::Message(OscMessage {
+            addr: addr.into(),
+            args,
+        })
     }
 
     #[test]
     fn message_bundle_and_odd_types() {
-        let m = encoder::encode(&msg("/a", vec![OscType::Float(1.5), OscType::String("x".into()), OscType::Int(3)])).unwrap();
-        assert_eq!(decode(&m), vec![("/a".into(), vec![Arg::F(1.5), Arg::S("x".into())])]);
+        let m = encoder::encode(&msg(
+            "/a",
+            vec![
+                OscType::Float(1.5),
+                OscType::String("x".into()),
+                OscType::Int(3),
+            ],
+        ))
+        .unwrap();
+        assert_eq!(
+            decode(&m),
+            vec![("/a".into(), vec![Arg::F(1.5), Arg::S("x".into())])]
+        );
         let b = OscPacket::Bundle(OscBundle {
             timetag: (0, 1).into(),
-            content: vec![msg("/b", vec![OscType::Float(2.0)]), OscPacket::Bundle(OscBundle { timetag: (0, 1).into(), content: vec![msg("/c", vec![])] })],
+            content: vec![
+                msg("/b", vec![OscType::Float(2.0)]),
+                OscPacket::Bundle(OscBundle {
+                    timetag: (0, 1).into(),
+                    content: vec![msg("/c", vec![])],
+                }),
+            ],
         });
         let got = decode(&encoder::encode(&b).unwrap());
-        assert_eq!(got, vec![("/b".into(), vec![Arg::F(2.0)]), ("/c".into(), vec![])]);
+        assert_eq!(
+            got,
+            vec![("/b".into(), vec![Arg::F(2.0)]), ("/c".into(), vec![])]
+        );
     }
 
     #[test]
@@ -108,7 +137,12 @@ mod tests {
 
     #[test]
     fn garbage_does_not_panic() {
-        for g in [&b""[..], b"\xff\xff", b"/a\0\0,f\0\0\x00", b"#bundle\0\0\0\0\0\0\0\0\0\0\0\0\x7f"] {
+        for g in [
+            &b""[..],
+            b"\xff\xff",
+            b"/a\0\0,f\0\0\x00",
+            b"#bundle\0\0\0\0\0\0\0\0\0\0\0\0\x7f",
+        ] {
             let _ = decode(g);
         }
     }

@@ -7,7 +7,12 @@ use std::time::{Duration, Instant};
 const BIN: &str = env!("CARGO_BIN_EXE_osc-os2l-bridge-cli");
 
 fn spawn(args: &[&str]) -> Child {
-    Command::new(BIN).args(args).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap()
+    Command::new(BIN)
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap()
 }
 
 /// Waits up to `max` for exit; kills the child and panics otherwise. Returns (exit code, stderr).
@@ -40,9 +45,15 @@ fn bad_host_port_exits_2() {
 
 #[test]
 fn service_with_os2l_is_rejected_cleanly() {
-    let (code, err) = finish(spawn(&["--os2l", "127.0.0.1:1", "--service", "x"]), Duration::from_secs(5));
+    let (code, err) = finish(
+        spawn(&["--os2l", "127.0.0.1:1", "--service", "x"]),
+        Duration::from_secs(5),
+    );
     assert_eq!(code, Some(2));
-    assert!(err.contains("--service only applies without --os2l"), "{err}");
+    assert!(
+        err.contains("--service only applies without --os2l"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -50,15 +61,25 @@ fn ctrl_c_during_replay_wait_is_prompt_and_quiet() {
     // a listener that accepts but never speaks: no `subscribe` ever arrives
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = l.local_addr().unwrap().to_string();
-    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/data/osc/11-loadeject.jsonl");
+    let file = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/data/osc/11-loadeject.jsonl"
+    );
     let c = spawn(&["--os2l", &addr, "--replay", file, "--db", "/nonexistent"]);
     std::thread::sleep(Duration::from_millis(700)); // past startup, into wait_subscribe (10 s)
     let pid = c.id().to_string(); // only the child we spawned
-    assert!(Command::new("kill").args(["-INT", &pid]).status().unwrap().success());
+    assert!(Command::new("kill")
+        .args(["-INT", &pid])
+        .status()
+        .unwrap()
+        .success());
     let t = Instant::now();
     let (code, err) = finish(c, Duration::from_secs(2));
     assert!(t.elapsed() < Duration::from_secs(2));
     assert_eq!(code, Some(0), "{err}");
-    assert!(!err.contains("no subscribe"), "interrupted: no timeout warning expected: {err}");
+    assert!(
+        !err.contains("no subscribe"),
+        "interrupted: no timeout warning expected: {err}"
+    );
     drop(l);
 }

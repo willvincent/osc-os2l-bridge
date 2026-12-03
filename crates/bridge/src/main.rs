@@ -2,7 +2,7 @@
 
 use bridge::bridge::{join_threads, lock};
 use bridge::discovery::Pick;
-use bridge::{osc, replay, Bridge, DjayLibrary, Discovery, Status};
+use bridge::{osc, replay, Bridge, Discovery, DjayLibrary, Status};
 use std::net::UdpSocket;
 use std::process::exit;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -47,7 +47,15 @@ struct Args {
 }
 
 fn parse() -> Result<Args, String> {
-    let mut a = Args { osc_port: 8000, os2l: None, service: None, decks: 4, db: None, replay: None, realtime: false };
+    let mut a = Args {
+        osc_port: 8000,
+        os2l: None,
+        service: None,
+        decks: 4,
+        db: None,
+        replay: None,
+        realtime: false,
+    };
     let mut it = std::env::args().skip(1);
     while let Some(k) = it.next() {
         let mut val = || it.next().ok_or(format!("{k} needs a value"));
@@ -59,7 +67,13 @@ fn parse() -> Result<Args, String> {
                 println!("{USAGE}");
                 exit(0);
             }
-            "--decks" => a.decks = val()?.parse().ok().filter(|n| (1..=4).contains(n)).ok_or("--decks must be 1..4")?,
+            "--decks" => {
+                a.decks = val()?
+                    .parse()
+                    .ok()
+                    .filter(|n| (1..=4).contains(n))
+                    .ok_or("--decks must be 1..4")?
+            }
             "--db" => a.db = Some(val()?),
             "--replay" => a.replay = Some(val()?),
             "--realtime" => a.realtime = true,
@@ -67,7 +81,10 @@ fn parse() -> Result<Args, String> {
         }
     }
     if let Some(o) = &a.os2l {
-        if !o.rsplit_once(':').is_some_and(|(h, p)| !h.is_empty() && p.parse::<u16>().is_ok()) {
+        if !o
+            .rsplit_once(':')
+            .is_some_and(|(h, p)| !h.is_empty() && p.parse::<u16>().is_ok())
+        {
             return Err(format!("--os2l must look like HOST:PORT, got {o:?}"));
         }
         if a.service.is_some() {
@@ -79,7 +96,9 @@ fn parse() -> Result<Args, String> {
 
 fn status_line(s: &Status, disc: Option<&Discovery>) -> String {
     let osc = match s.last_osc {
-        Some(t) if t.elapsed() < Duration::from_secs(2) => format!("yes ({:.1}s ago)", t.elapsed().as_secs_f64()),
+        Some(t) if t.elapsed() < Duration::from_secs(2) => {
+            format!("yes ({:.1}s ago)", t.elapsed().as_secs_f64())
+        }
         Some(t) => format!("no ({:.0}s ago)", t.elapsed().as_secs_f64()),
         None => "no".into(),
     };
@@ -104,7 +123,11 @@ fn os2l_text(s: &Status, discovering: bool, pick: impl FnOnce() -> Option<Pick>)
         Some(p) if p.addr == s.os2l_addr => p.describe(),
         _ => s.os2l_addr.clone(),
     };
-    let target = if target.is_empty() { String::new() } else { format!(" @ {target}") };
+    let target = if target.is_empty() {
+        String::new()
+    } else {
+        format!(" @ {target}")
+    };
     match (s.os2l_connected, s.os2l_error.as_str()) {
         (true, _) => format!("connected{target}"),
         (false, "") => format!("disconnected{target}"),
@@ -118,14 +141,18 @@ fn main() {
         exit(2);
     });
     install_ctrlc();
-    let db = a.db.map(Into::into).unwrap_or_else(bridge::djaylib::default_db);
+    let db =
+        a.db.map(Into::into)
+            .unwrap_or_else(bridge::djaylib::default_db);
     let cfg = os2l::Config::default();
     let disc = match &a.os2l {
         Some(_) => None,
-        None => Some(Arc::new(Discovery::start(a.service.clone()).unwrap_or_else(|e| {
-            eprintln!("error: {e}");
-            exit(1);
-        }))),
+        None => Some(Arc::new(
+            Discovery::start(a.service.clone()).unwrap_or_else(|e| {
+                eprintln!("error: {e}");
+                exit(1);
+            }),
+        )),
     };
     let client = match (&a.os2l, &disc) {
         (Some(addr), _) => os2l::Client::connect(addr, cfg),
@@ -188,26 +215,61 @@ mod tests {
     use super::*;
 
     fn st(addr: &str, err: &str, connected: bool) -> Status {
-        Status { os2l_addr: addr.into(), os2l_error: err.into(), os2l_connected: connected, ..Default::default() }
+        Status {
+            os2l_addr: addr.into(),
+            os2l_error: err.into(),
+            os2l_connected: connected,
+            ..Default::default()
+        }
     }
 
     #[test]
     fn os2l_text_shows_the_error() {
         let s = st("10.0.0.2:5000", "connection refused", false);
-        assert_eq!(os2l_text(&s, false, || None), "disconnected @ 10.0.0.2:5000 (connection refused)");
-        assert_eq!(os2l_text(&st("10.0.0.2:5000", "", true), false, || None), "connected @ 10.0.0.2:5000");
-        assert_eq!(os2l_text(&st("", "", false), false, || None), "disconnected");
-        assert!(status_line(&s, None).contains("os2l: disconnected @ 10.0.0.2:5000 (connection refused)"));
+        assert_eq!(
+            os2l_text(&s, false, || None),
+            "disconnected @ 10.0.0.2:5000 (connection refused)"
+        );
+        assert_eq!(
+            os2l_text(&st("10.0.0.2:5000", "", true), false, || None),
+            "connected @ 10.0.0.2:5000"
+        );
+        assert_eq!(
+            os2l_text(&st("", "", false), false, || None),
+            "disconnected"
+        );
+        assert!(status_line(&s, None)
+            .contains("os2l: disconnected @ 10.0.0.2:5000 (connection refused)"));
     }
 
     #[test]
     fn os2l_text_searching() {
         let searching = "searching for SoundSwitch on the network...";
-        assert_eq!(os2l_text(&st("", "", false), true, || None), searching, "nothing dialed yet");
-        assert_eq!(os2l_text(&st("1.2.3.4:5", os2l::NO_SERVICE, false), true, || None), searching, "service vanished");
+        assert_eq!(
+            os2l_text(&st("", "", false), true, || None),
+            searching,
+            "nothing dialed yet"
+        );
+        assert_eq!(
+            os2l_text(&st("1.2.3.4:5", os2l::NO_SERVICE, false), true, || None),
+            searching,
+            "service vanished"
+        );
         // without discovery the same state is a plain failure
-        assert_eq!(os2l_text(&st("", "", false), false, || None), "disconnected");
-        let pick = || Some(Pick { name: "SoundSwitch @ Mac".into(), host: "h.local.".into(), addr: "1.2.3.4:5".into() });
-        assert_eq!(os2l_text(&st("1.2.3.4:5", "", true), true, pick), "connected @ SoundSwitch @ Mac (h.local.) 1.2.3.4:5");
+        assert_eq!(
+            os2l_text(&st("", "", false), false, || None),
+            "disconnected"
+        );
+        let pick = || {
+            Some(Pick {
+                name: "SoundSwitch @ Mac".into(),
+                host: "h.local.".into(),
+                addr: "1.2.3.4:5".into(),
+            })
+        };
+        assert_eq!(
+            os2l_text(&st("1.2.3.4:5", "", true), true, pick),
+            "connected @ SoundSwitch @ Mac (h.local.) 1.2.3.4:5"
+        );
     }
 }

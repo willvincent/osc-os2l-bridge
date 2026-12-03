@@ -15,11 +15,19 @@ pub enum Value {
 #[serde(tag = "evt", rename_all = "lowercase")]
 pub enum Message {
     /// SoundSwitch -> DJ side. `frequency` is a string on the wire (e.g. "25").
-    Subscribe { trigger: Vec<String>, frequency: String },
+    Subscribe {
+        trigger: Vec<String>,
+        frequency: String,
+    },
     /// DJ side -> SoundSwitch: a trigger's current value, resent on change.
     Subscribed { trigger: String, value: Value },
     /// DJ side -> SoundSwitch. `pos` is a running beat count from the first downbeat (negative before it).
-    Beat { change: bool, pos: i64, bpm: f64, strength: f64 },
+    Beat {
+        change: bool,
+        pos: i64,
+        bpm: f64,
+        strength: f64,
+    },
 }
 
 pub mod client;

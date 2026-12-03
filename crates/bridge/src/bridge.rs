@@ -8,8 +8,8 @@
 
 use crate::{djaylib::PathResolver, Event};
 use os2l::{Client, Message};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -127,7 +127,11 @@ impl Bridge {
     pub fn wait_subscribe(&mut self, timeout: Duration, stop: &AtomicBool) -> bool {
         let end = Instant::now() + timeout;
         while !stop.load(Ordering::SeqCst) && Instant::now() < end {
-            if let Ok(m) = self.client.incoming().recv_timeout(Duration::from_millis(50)) {
+            if let Ok(m) = self
+                .client
+                .incoming()
+                .recv_timeout(Duration::from_millis(50))
+            {
                 self.on_incoming(m);
                 return true;
             }
@@ -191,7 +195,11 @@ impl Bridge {
         lock(&self.status).last_osc = Some(Instant::now());
         // track identity: djay sends title/artist/duration, then `loaded` = 1.0
         let mut loaded = None;
-        if let Some((deck, key)) = e.address.strip_prefix("/djay/turntable").and_then(|r| r.split_once('/')) {
+        if let Some((deck, key)) = e
+            .address
+            .strip_prefix("/djay/turntable")
+            .and_then(|r| r.split_once('/'))
+        {
             if let Some(n) = deck.parse::<usize>().ok().filter(|n| (1..=4).contains(n)) {
                 if n > self.decks {
                     return; // not followed (--decks)
@@ -231,14 +239,28 @@ impl Bridge {
         let outs = self.translator.set_filepath(deck, "");
         self.emit(outs);
         if self.inline_resolve {
-            let path = guarded_lookup(&*self.resolver, deck, &song, self.retries, self.retry_delay, &self.status, &gens, gen);
+            let path = guarded_lookup(
+                &*self.resolver,
+                deck,
+                &song,
+                self.retries,
+                self.retry_delay,
+                &self.status,
+                &gens,
+                gen,
+            );
             self.on_path(deck, gen, path);
         } else {
             self.in_flight[deck - 1] = true;
-            let (resolver, status, tx) = (self.resolver.clone(), self.status.clone(), self.paths_tx.clone());
+            let (resolver, status, tx) = (
+                self.resolver.clone(),
+                self.status.clone(),
+                self.paths_tx.clone(),
+            );
             let (tries, delay) = (self.retries, self.retry_delay);
             std::thread::spawn(move || {
-                let path = guarded_lookup(&*resolver, deck, &song, tries, delay, &status, &gens, gen);
+                let path =
+                    guarded_lookup(&*resolver, deck, &song, tries, delay, &status, &gens, gen);
                 let _ = tx.send((deck, gen, path));
             });
         }
@@ -271,7 +293,16 @@ impl Bridge {
 
 /// A panicking resolver counts as a failed lookup, so the caller always reports back (the in-flight marker clears).
 #[allow(clippy::too_many_arguments)]
-fn guarded_lookup(r: &dyn PathResolver, deck: usize, s: &Song, tries: u32, delay: Duration, status: &Shared, gens: &[AtomicU64; 4], gen: u64) -> Option<String> {
+fn guarded_lookup(
+    r: &dyn PathResolver,
+    deck: usize,
+    s: &Song,
+    tries: u32,
+    delay: Duration,
+    status: &Shared,
+    gens: &[AtomicU64; 4],
+    gen: u64,
+) -> Option<String> {
     let run = || lookup(r, deck, s, tries, delay, status, gens, gen);
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or_else(|_| {
         warn(status, format!("deck {deck}: the path lookup panicked"));
@@ -280,7 +311,16 @@ fn guarded_lookup(r: &dyn PathResolver, deck: usize, s: &Song, tries: u32, delay
 }
 
 #[allow(clippy::too_many_arguments)]
-fn lookup(r: &dyn PathResolver, deck: usize, s: &Song, tries: u32, delay: Duration, status: &Shared, gens: &[AtomicU64; 4], gen: u64) -> Option<String> {
+fn lookup(
+    r: &dyn PathResolver,
+    deck: usize,
+    s: &Song,
+    tries: u32,
+    delay: Duration,
+    status: &Shared,
+    gens: &[AtomicU64; 4],
+    gen: u64,
+) -> Option<String> {
     let current = || gens[deck - 1].load(Ordering::SeqCst) == gen;
     for i in 0..tries.max(1) {
         if !current() {
@@ -317,9 +357,15 @@ mod tests {
     #[test]
     fn join_threads_reports_each_panic() {
         assert_eq!(join_threads(ok(), ok()), Ok(()));
-        assert!(join_threads(quiet_panic(), ok()).unwrap_err().contains("bridge thread"));
-        assert!(join_threads(ok(), quiet_panic()).unwrap_err().contains("OSC reader"));
-        assert!(join_threads(quiet_panic(), quiet_panic()).unwrap_err().contains("bridge and OSC reader"));
+        assert!(join_threads(quiet_panic(), ok())
+            .unwrap_err()
+            .contains("bridge thread"));
+        assert!(join_threads(ok(), quiet_panic())
+            .unwrap_err()
+            .contains("OSC reader"));
+        assert!(join_threads(quiet_panic(), quiet_panic())
+            .unwrap_err()
+            .contains("bridge and OSC reader"));
     }
 
     #[test]

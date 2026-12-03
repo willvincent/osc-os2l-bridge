@@ -31,7 +31,11 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { backoff_min: Duration::from_millis(250), backoff_max: Duration::from_secs(5), connect_timeout: Duration::from_secs(2) }
+        Config {
+            backoff_min: Duration::from_millis(250),
+            backoff_max: Duration::from_secs(5),
+            connect_timeout: Duration::from_secs(2),
+        }
     }
 }
 
@@ -65,19 +69,33 @@ impl Client {
     /// Like `connect`, but asks `provider` for the "host:port" before EVERY dial (so a service that moves port
     /// between launches is followed). `None` = nothing found yet: sets `last_error` "no OS2L service found",
     /// backs off and asks again. The provider runs on the client thread; keep it quick and non-blocking.
-    pub fn connect_with(provider: impl Fn() -> Option<String> + Send + 'static, cfg: Config) -> Client {
+    pub fn connect_with(
+        provider: impl Fn() -> Option<String> + Send + 'static,
+        cfg: Config,
+    ) -> Client {
         let (out, out_rx) = mpsc::sync_channel(QUEUE_CAP);
         let (in_tx, incoming) = mpsc::channel();
         let status = Arc::new(Mutex::new(Status::default()));
         let stop = Arc::new(AtomicBool::new(false));
         let (s, st) = (status.clone(), stop.clone());
-        let thread = Some(thread::spawn(move || run(provider, cfg, out_rx, in_tx, s, st)));
-        Client { out, incoming, status, stop, thread }
+        let thread = Some(thread::spawn(move || {
+            run(provider, cfg, out_rx, in_tx, s, st)
+        }));
+        Client {
+            out,
+            incoming,
+            status,
+            stop,
+            thread,
+        }
     }
 
     /// Non-blocking. Returns false if the queue is full (message dropped).
     pub fn send(&self, msg: Message) -> bool {
-        !matches!(self.out.try_send(msg), Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)))
+        !matches!(
+            self.out.try_send(msg),
+            Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_))
+        )
     }
 
     /// Messages from SoundSwitch (e.g. `Subscribe`, once per connection).
@@ -105,7 +123,14 @@ impl Drop for Client {
     }
 }
 
-fn run(provider: impl Fn() -> Option<String>, cfg: Config, out_rx: Receiver<Message>, in_tx: mpsc::Sender<Message>, status: Arc<Mutex<Status>>, stop: Arc<AtomicBool>) {
+fn run(
+    provider: impl Fn() -> Option<String>,
+    cfg: Config,
+    out_rx: Receiver<Message>,
+    in_tx: mpsc::Sender<Message>,
+    status: Arc<Mutex<Status>>,
+    stop: Arc<AtomicBool>,
+) {
     let mut backoff = cfg.backoff_min;
     let mut ever = false;
     while !stop.load(Ordering::SeqCst) {
@@ -151,7 +176,11 @@ fn run(provider: impl Fn() -> Option<String>, cfg: Config, out_rx: Receiver<Mess
 
 /// Dials in short slices so `stop` is noticed within ~DIAL_SLICE (DNS resolution of a hostname can still block).
 fn dial(addr: &str, timeout: Duration, stop: &AtomicBool) -> Result<TcpStream, String> {
-    let sa = addr.to_socket_addrs().map_err(|e| e.to_string())?.next().ok_or("no address")?;
+    let sa = addr
+        .to_socket_addrs()
+        .map_err(|e| e.to_string())?
+        .next()
+        .ok_or("no address")?;
     let start = std::time::Instant::now();
     loop {
         match TcpStream::connect_timeout(&sa, DIAL_SLICE.min(timeout)) {
@@ -161,14 +190,23 @@ fn dial(addr: &str, timeout: Duration, stop: &AtomicBool) -> Result<TcpStream, S
                 let _ = s.set_write_timeout(Some(WRITE_TIMEOUT));
                 return Ok(s);
             }
-            Err(e) if e.kind() == std::io::ErrorKind::TimedOut && start.elapsed() < timeout && !stop.load(Ordering::SeqCst) => {}
+            Err(e)
+                if e.kind() == std::io::ErrorKind::TimedOut
+                    && start.elapsed() < timeout
+                    && !stop.load(Ordering::SeqCst) => {}
             Err(e) => return Err(e.to_string()),
         }
     }
 }
 
 /// Runs until the connection dies or stop is set; returns the error, if any.
-fn session(stream: TcpStream, out_rx: &Receiver<Message>, in_tx: &mpsc::Sender<Message>, status: &Arc<Mutex<Status>>, stop: &Arc<AtomicBool>) -> Option<String> {
+fn session(
+    stream: TcpStream,
+    out_rx: &Receiver<Message>,
+    in_tx: &mpsc::Sender<Message>,
+    status: &Arc<Mutex<Status>>,
+    stop: &Arc<AtomicBool>,
+) -> Option<String> {
     let dead = Arc::new(Mutex::new(None::<String>));
     let done = Arc::new(AtomicBool::new(false));
     let mut rd = match stream.try_clone() {
@@ -176,7 +214,13 @@ fn session(stream: TcpStream, out_rx: &Receiver<Message>, in_tx: &mpsc::Sender<M
         Err(e) => return Some(e.to_string()),
     };
     let _ = rd.set_read_timeout(Some(POLL));
-    let (in_tx, status2, stop2, dead2, done2) = (in_tx.clone(), status.clone(), stop.clone(), dead.clone(), done.clone());
+    let (in_tx, status2, stop2, dead2, done2) = (
+        in_tx.clone(),
+        status.clone(),
+        stop.clone(),
+        dead.clone(),
+        done.clone(),
+    );
     let reader = thread::spawn(move || {
         let (mut dec, mut buf) = (Decoder::new(), [0u8; 4096]);
         while !stop2.load(Ordering::SeqCst) && !done2.load(Ordering::SeqCst) {
@@ -192,7 +236,13 @@ fn session(stream: TcpStream, out_rx: &Receiver<Message>, in_tx: &mpsc::Sender<M
                         }
                     }
                 }
-                Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted) => {}
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock
+                            | std::io::ErrorKind::TimedOut
+                            | std::io::ErrorKind::Interrupted
+                    ) => {}
                 Err(e) => return *dead2.lock().unwrap() = Some(e.to_string()),
             }
         }

@@ -11,7 +11,8 @@ fn limited<F: FnOnce() + Send + 'static>(f: F) {
         f();
         let _ = tx.send(());
     });
-    rx.recv_timeout(std::time::Duration::from_secs(20)).expect("test timed out or panicked");
+    rx.recv_timeout(std::time::Duration::from_secs(20))
+        .expect("test timed out or panicked");
 }
 
 fn replay_with(tr: &mut Translator, file: &str) -> Vec<(f64, Output)> {
@@ -45,7 +46,12 @@ fn replay(file: &str) -> (Translator, Vec<(f64, Output)>) {
 fn beats(out: &[(f64, Output)]) -> Vec<(f64, i64, f64, bool)> {
     out.iter()
         .filter_map(|(_, o)| match o {
-            Output::Beat { at, msg: Message::Beat { pos, bpm, change, .. } } => Some((*at, *pos, *bpm, *change)),
+            Output::Beat {
+                at,
+                msg: Message::Beat {
+                    pos, bpm, change, ..
+                },
+            } => Some((*at, *pos, *bpm, *change)),
             _ => None,
         })
         .collect()
@@ -55,7 +61,9 @@ fn beats(out: &[(f64, Output)]) -> Vec<(f64, i64, f64, bool)> {
 fn changes(out: &[(f64, Output)], trigger: &str) -> Vec<Value> {
     out.iter()
         .filter_map(|(_, o)| match o {
-            Output::Changed(Message::Subscribed { trigger: t, value }) if t == trigger => Some(value.clone()),
+            Output::Changed(Message::Subscribed { trigger: t, value }) if t == trigger => {
+                Some(value.clone())
+            }
             _ => None,
         })
         .collect()
@@ -94,7 +102,11 @@ fn check_steady(file: &str) {
     let span = b.last().unwrap().0 - b[0].0;
     assert_eq!((span * 115.49 / 60.0).round() as usize, b.len() - 1);
     assert!(b[0].3, "first beat is a change");
-    assert!(b[3..].iter().all(|x| !x.3 && (x.2 - 115.49).abs() < 1.0), "bpm/change steady: {:?}", &b[3..6]);
+    assert!(
+        b[3..].iter().all(|x| !x.3 && (x.2 - 115.49).abs() < 1.0),
+        "bpm/change steady: {:?}",
+        &b[3..6]
+    );
 }
 
 #[test]
@@ -113,11 +125,20 @@ fn beatpos_and_firstbeat() {
         let (tr, _) = replay("03-deck2playing.jsonl");
         let t = |k: &str| tr.snapshot(&[format!("deck 2 {}", k)]);
         // end of file: bar 10, barPhase 3.85, time 20.869 s; first beat at ~166 ms (no song/bpm in this capture)
-        let pos = match &t("get_beatpos")[0] { Message::Subscribed { value, .. } => n(value), _ => unreachable!() };
+        let pos = match &t("get_beatpos")[0] {
+            Message::Subscribed { value, .. } => n(value),
+            _ => unreachable!(),
+        };
         assert!((pos - 39.85).abs() < 0.01, "{}", pos);
-        let fb = match &t("get_firstbeat")[0] { Message::Subscribed { value, .. } => n(value), _ => unreachable!() };
+        let fb = match &t("get_firstbeat")[0] {
+            Message::Subscribed { value, .. } => n(value),
+            _ => unreachable!(),
+        };
         assert!((fb - 166.0).abs() < 25.0, "{}", fb);
-        let ms = match &t("get_time elapsed absolute")[0] { Message::Subscribed { value, .. } => n(value), _ => unreachable!() };
+        let ms = match &t("get_time elapsed absolute")[0] {
+            Message::Subscribed { value, .. } => n(value),
+            _ => unreachable!(),
+        };
         assert!((ms - 20869.0).abs() < 1.0);
     });
 }
@@ -140,7 +161,10 @@ fn pause_then_play() {
         assert_eq!(changes(&out, "deck 1 play"), vec![s("on"), s("off")]);
         let pause_t = out.iter().rev().find(|(_, o)| matches!(o, Output::Changed(Message::Subscribed { trigger, .. }) if trigger == "deck 1 play")).unwrap().0;
         assert!((pause_t - 0.7443).abs() < 0.001);
-        assert!(beats(&out).iter().all(|b| b.0 < 0.75), "no beats while paused");
+        assert!(
+            beats(&out).iter().all(|b| b.0 < 0.75),
+            "no beats while paused"
+        );
         let (_, out) = replay("04-deck2pausedthenplaying.jsonl");
         assert_eq!(changes(&out, "deck 2 play"), vec![s("on")]);
     });
@@ -156,16 +180,34 @@ fn tempo_change_and_sync() {
         assert!((max - 133.968).abs() < 0.01 && (bpm[bpm.len() - 1] - 114.666).abs() < 0.01);
         let b = beats(&out);
         assert_counting(&b);
-        assert!(b.iter().filter(|x| x.3).count() >= 3, "beats during the ride are flagged change");
+        assert!(
+            b.iter().filter(|x| x.3).count() >= 3,
+            "beats during the ride are flagged change"
+        );
         // the beat spacing follows the changing tempo: 60/bpm of the beat within 5%
         for w in b.windows(2) {
             let expect = 120.0 / (w[0].2 + w[1].2);
             let iv = w[1].0 - w[0].0;
-            assert!((iv - expect).abs() < 0.06 * expect + 0.015, "{} vs {}", iv, expect);
+            assert!(
+                (iv - expect).abs() < 0.06 * expect + 0.015,
+                "{} vs {}",
+                iv,
+                expect
+            );
         }
         let (_, out) = replay("13-sync.jsonl");
-        assert_eq!(changes(&out, "deck 1 get_bpm").iter().map(n).next_back().map(|x| x.round()), Some(115.0));
-        assert!(beats(&out).iter().any(|b| b.3 && b.0 > 5.0), "sync flags a change");
+        assert_eq!(
+            changes(&out, "deck 1 get_bpm")
+                .iter()
+                .map(n)
+                .next_back()
+                .map(|x| x.round()),
+            Some(115.0)
+        );
+        assert!(
+            beats(&out).iter().any(|b| b.3 && b.0 > 5.0),
+            "sync flags a change"
+        );
     });
 }
 
@@ -192,13 +234,23 @@ fn load_and_eject() {
         let bpm: Vec<f64> = changes(&out, "deck 1 get_bpm").iter().map(n).collect();
         assert_eq!(bpm.first().map(|x| x.round()), Some(115.0));
         assert_eq!(*bpm.last().unwrap(), 120.0);
-        let sections: Vec<String> = out.iter().filter_map(|(_, o)| match o { Output::Section { deck: 1, name } => Some(name.clone()), _ => None }).collect();
+        let sections: Vec<String> = out
+            .iter()
+            .filter_map(|(_, o)| match o {
+                Output::Section { deck: 1, name } => Some(name.clone()),
+                _ => None,
+            })
+            .collect();
         assert_eq!(sections, vec!["Trim", "Intro"]);
         let b = beats(&out);
         assert!(b[0].3 && b[0].1 <= 2, "first beat after load: {:?}", b[0]);
         assert_counting(&b);
         // the capture ends right after the eject (5.03 s of 5.8 s), so the deck must be back at its defaults
-        let snap = tr.snapshot(&["deck 1 get_firstbeat".into(), "deck 1 get_beatpos".into(), "deck 1 play".into()]);
+        let snap = tr.snapshot(&[
+            "deck 1 get_firstbeat".into(),
+            "deck 1 get_beatpos".into(),
+            "deck 1 play".into(),
+        ]);
         assert_eq!(snap.len(), 3);
         assert!(matches!(&snap[2], Message::Subscribed { value, .. } if *value == s("off")));
         assert!(matches!(&snap[0], Message::Subscribed { value, .. } if *value == Value::Num(0.0)));
@@ -212,7 +264,10 @@ fn crossfader_and_line_faders() {
         let cf: Vec<f64> = changes(&out, "crossfader").iter().map(n).collect();
         assert!(cf.len() > 50 && cf.iter().all(|v| (0.0..=1.0).contains(v)));
         assert!(cf.windows(2).all(|w| w[0] != w[1]));
-        assert!(cf.iter().any(|v| *v < 0.01) && cf.iter().any(|v| *v > 0.9), "full sweep");
+        assert!(
+            cf.iter().any(|v| *v < 0.01) && cf.iter().any(|v| *v > 0.9),
+            "full sweep"
+        );
         let (_, out) = replay("07-channelfaders.jsonl");
         let l1: Vec<f64> = changes(&out, "deck 1 level").iter().map(n).collect();
         assert!(l1.contains(&0.0) && *l1.last().unwrap() == 1.0);
@@ -225,7 +280,7 @@ fn audible_deck_follows_crossfader() {
     limited(|| {
         // 10-crossfader: crossfader 1 -> ~0 (deck 1 side); both decks stream positions, deck 2 is the paused one,
         // so with deck 2 not playing nothing is audible on its side.
-                // synthetic: both decks playing at the same time, crossfader hard to deck 1 -> only deck 1 beats
+        // synthetic: both decks playing at the same time, crossfader hard to deck 1 -> only deck 1 beats
         let mut tr = Translator::new(2);
         let mut b = vec![];
         for step in 0..400 {
@@ -236,7 +291,13 @@ fn audible_deck_follows_crossfader() {
             for (deck, off) in [(1, 0.0), (2, 0.3)] {
                 let time = 1.0 + t + off;
                 let g = time * 2.0; // 120 BPM
-                let mut p = |a: &str, v: f64| tr.handle(t, &format!("/djay/turntable{}/playback/{}", deck, a), &[Arg::F(v as f32)]);
+                let mut p = |a: &str, v: f64| {
+                    tr.handle(
+                        t,
+                        &format!("/djay/turntable{}/playback/{}", deck, a),
+                        &[Arg::F(v as f32)],
+                    )
+                };
                 p("time", time);
                 p("bar", (g / 4.0).floor() + 1.0);
                 for o in p("barPhase", g % 4.0) {
@@ -244,7 +305,10 @@ fn audible_deck_follows_crossfader() {
                 }
             }
         }
-        let beats: Vec<_> = b.iter().filter(|(_, o)| matches!(o, Output::Beat { .. })).collect();
+        let beats: Vec<_> = b
+            .iter()
+            .filter(|(_, o)| matches!(o, Output::Beat { .. }))
+            .collect();
         assert!(beats.len() >= 14, "{}", beats.len());
         assert!(beats.iter().all(|(d, _)| *d == 1));
     });
@@ -254,8 +318,25 @@ fn audible_deck_follows_crossfader() {
 fn sections_and_seeks() {
     limited(|| {
         let (_, out) = replay("14-sections.jsonl");
-        let sections: Vec<String> = out.iter().filter_map(|(_, o)| match o { Output::Section { name, .. } => Some(name.clone()), _ => None }).collect();
-        let expect = ["Trim", "Intro", "Verse", "Pre-Chorus", "Chorus", "Pre-Chorus", "Break", "Chorus", "Outro", "Trim"];
+        let sections: Vec<String> = out
+            .iter()
+            .filter_map(|(_, o)| match o {
+                Output::Section { name, .. } => Some(name.clone()),
+                _ => None,
+            })
+            .collect();
+        let expect = [
+            "Trim",
+            "Intro",
+            "Verse",
+            "Pre-Chorus",
+            "Chorus",
+            "Pre-Chorus",
+            "Break",
+            "Chorus",
+            "Outro",
+            "Trim",
+        ];
         assert_eq!(sections, expect);
         // the capture has gaps and section jumps: every beat after a gap > 0.25 s is flagged change
         let b = beats(&out);
@@ -272,7 +353,10 @@ fn sections_and_seeks() {
         let fb = changes(&out, "deck 1 get_firstbeat");
         assert!(!fb.is_empty());
         // song/bpm 113.0 is known here, so the first beat is exact to a few ms (true value ~282 ms)
-        let v = match &tr.snapshot(&["deck 1 get_firstbeat".into()])[0] { Message::Subscribed { value, .. } => n(value), _ => 0.0 };
+        let v = match &tr.snapshot(&["deck 1 get_firstbeat".into()])[0] {
+            Message::Subscribed { value, .. } => n(value),
+            _ => 0.0,
+        };
         assert!((v - 282.0).abs() < 8.0, "{}", v);
     });
 }
@@ -280,8 +364,12 @@ fn sections_and_seeks() {
 #[test]
 fn snapshot_answers_real_subscribe() {
     limited(|| {
-        let text = std::fs::read_to_string(format!("{}/os2l/subscribe_exchange.jsonl", DATA)).unwrap();
-        let rows: Vec<serde_json::Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        let text =
+            std::fs::read_to_string(format!("{}/os2l/subscribe_exchange.jsonl", DATA)).unwrap();
+        let rows: Vec<serde_json::Value> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
         let sub: Message = serde_json::from_value(rows[0]["msg"].clone()).unwrap();
         let triggers = match sub {
             Message::Subscribe { trigger, .. } => trigger,
@@ -293,18 +381,35 @@ fn snapshot_answers_real_subscribe() {
         let snap = tr.snapshot(&triggers);
         assert_eq!(snap.len(), triggers.len(), "every trigger answered");
         for (t, m) in triggers.iter().zip(&snap) {
-            let (tt, v) = match m { Message::Subscribed { trigger, value } => (trigger, value), _ => panic!() };
+            let (tt, v) = match m {
+                Message::Subscribed { trigger, value } => (trigger, value),
+                _ => panic!(),
+            };
             assert_eq!(tt, t);
-            let is_str = t.contains("get_filepath") || t.contains("SOUNDSWITCH_ID") || t.ends_with(" play") || t.ends_with(" loop");
+            let is_str = t.contains("get_filepath")
+                || t.contains("SOUNDSWITCH_ID")
+                || t.ends_with(" play")
+                || t.ends_with(" loop");
             assert_eq!(matches!(v, Value::Str(_)), is_str, "{} -> {:?}", t, v);
         }
         // identical to VirtualDJ's idle answers for the values both sides define
         let mut compared = 0;
         for r in rows[1..].iter().filter(|r| r["t_ms"] == 133) {
-            if let Ok(Message::Subscribed { trigger, value }) = serde_json::from_value::<Message>(r["msg"].clone()) {
-                if let Some(Message::Subscribed { value: mine, .. }) = snap.iter().find(|m| matches!(m, Message::Subscribed { trigger: t, .. } if *t == trigger)) {
-                    let numeric_idle = trigger.contains("level") || trigger.contains("crossfader") || trigger.contains("get_bpm") || trigger.contains("get_loop") || trigger.contains("loop_roll");
-                    let str_idle = trigger.ends_with(" play") || trigger.ends_with(" loop") || trigger.contains("SOUNDSWITCH_ID");
+            if let Ok(Message::Subscribed { trigger, value }) =
+                serde_json::from_value::<Message>(r["msg"].clone())
+            {
+                if let Some(Message::Subscribed { value: mine, .. }) = snap
+                    .iter()
+                    .find(|m| matches!(m, Message::Subscribed { trigger: t, .. } if *t == trigger))
+                {
+                    let numeric_idle = trigger.contains("level")
+                        || trigger.contains("crossfader")
+                        || trigger.contains("get_bpm")
+                        || trigger.contains("get_loop")
+                        || trigger.contains("loop_roll");
+                    let str_idle = trigger.ends_with(" play")
+                        || trigger.ends_with(" loop")
+                        || trigger.contains("SOUNDSWITCH_ID");
                     if (numeric_idle || str_idle) && !trigger.contains("deck 1 get_filepath") {
                         assert_eq!(*mine, value, "{}", trigger);
                         compared += 1;
@@ -329,68 +434,164 @@ fn hostile_input_is_bounded() {
         let mut feed = |tr: &mut Translator, t: f64, a: &str, args: &[Arg]| {
             let o = tr.handle(t, a, args);
             assert!(o.len() < 20, "{} -> {} outputs", a, o.len());
-            assert!(beat_count(&o) <= 4, "{} -> {} beats from one message", a, beat_count(&o));
+            assert!(
+                beat_count(&o) <= 4,
+                "{} -> {} beats from one message",
+                a,
+                beat_count(&o)
+            );
             total += o.len();
         };
         // wrong types / counts / unknown and malformed addresses / decks out of range
-        for a in ["", "/", "/djay", "/djay/", "/djay/turntable1", "/djay/turntable1/", "/djay/mixer", "/djay/mixer/turntable1",
-            "/djay/mixer/turntableX/lineFader", "/djay/turntable0/playback/time", "/djay/turntable3/playback/time",
-            "/djay/turntable99999999999999999999/playback/time", "/other/turntable1/playback/time", "/djay/turntable1/nope/x/y/z"] {
-            for args in [vec![], f(1.0), vec![Arg::S("x".into())], vec![Arg::F(1.0), Arg::F(2.0)]] {
+        for a in [
+            "",
+            "/",
+            "/djay",
+            "/djay/",
+            "/djay/turntable1",
+            "/djay/turntable1/",
+            "/djay/mixer",
+            "/djay/mixer/turntable1",
+            "/djay/mixer/turntableX/lineFader",
+            "/djay/turntable0/playback/time",
+            "/djay/turntable3/playback/time",
+            "/djay/turntable99999999999999999999/playback/time",
+            "/other/turntable1/playback/time",
+            "/djay/turntable1/nope/x/y/z",
+        ] {
+            for args in [
+                vec![],
+                f(1.0),
+                vec![Arg::S("x".into())],
+                vec![Arg::F(1.0), Arg::F(2.0)],
+            ] {
                 feed(&mut tr, 1.0, a, &args);
             }
         }
-        for key in ["playback/time", "playback/bar", "playback/barPhase", "playback/playing", "playback/bpm", "song/bpm", "song/loaded",
-            "loop/active", "loop/beats", "loop/inTime", "playback/segment/type"] {
-            for args in [vec![], vec![Arg::S("abc".into())], f(f32::NAN), f(f32::INFINITY), f(f32::NEG_INFINITY), f(-1e30), f(1e30)] {
+        for key in [
+            "playback/time",
+            "playback/bar",
+            "playback/barPhase",
+            "playback/playing",
+            "playback/bpm",
+            "song/bpm",
+            "song/loaded",
+            "loop/active",
+            "loop/beats",
+            "loop/inTime",
+            "playback/segment/type",
+        ] {
+            for args in [
+                vec![],
+                vec![Arg::S("abc".into())],
+                f(f32::NAN),
+                f(f32::INFINITY),
+                f(f32::NEG_INFINITY),
+                f(-1e30),
+                f(1e30),
+            ] {
                 feed(&mut tr, 2.0, &format!("/djay/turntable1/{}", key), &args);
             }
         }
         // a stream of absurd positions while time advances: no beat flood
-        for (i, (bar, bp)) in [(1e30f32, 1.0f32), (f32::NAN, 0.0), (5.0, f32::INFINITY), (5.0, -3.0), (1e9, 1e9), (2.0, 1.5), (90000.0, 3.0), (2.0, 2.5)].iter().enumerate() {
+        for (i, (bar, bp)) in [
+            (1e30f32, 1.0f32),
+            (f32::NAN, 0.0),
+            (5.0, f32::INFINITY),
+            (5.0, -3.0),
+            (1e9, 1e9),
+            (2.0, 1.5),
+            (90000.0, 3.0),
+            (2.0, 2.5),
+        ]
+        .iter()
+        .enumerate()
+        {
             let t = 3.0 + i as f64 * 0.02;
-            feed(&mut tr, t, "/djay/turntable1/playback/time", &f(10.0 + i as f32 * 0.02));
+            feed(
+                &mut tr,
+                t,
+                "/djay/turntable1/playback/time",
+                &f(10.0 + i as f32 * 0.02),
+            );
             feed(&mut tr, t, "/djay/turntable1/playback/bar", &f(*bar));
             feed(&mut tr, t, "/djay/turntable1/playback/barPhase", &f(*bp));
         }
         // crafted jumps right after a steady stream: each call stays within the cap, and a seek-sized step makes no beats
         let mut tr2 = Translator::new(2);
         for i in 0..6 {
-            pos(&mut tr2, i as f64 * 0.02, 10.0 + i as f32 * 0.02, 5.0 + i as f32 * 0.04);
+            pos(
+                &mut tr2,
+                i as f64 * 0.02,
+                10.0 + i as f32 * 0.02,
+                5.0 + i as f32 * 0.04,
+            );
         }
         for (i, g) in [1e6f32, 1e30, 50.0, 40.0, f32::MAX].into_iter().enumerate() {
             let t = 0.2 + i as f64 * 0.02;
             let time = 10.12 + i as f32 * 0.02;
             let mut calls = vec![tr2.handle(t, "/djay/turntable1/playback/time", &f(time))];
-            calls.push(tr2.handle(t, "/djay/turntable1/playback/bar", &f((g / 4.0).floor() + 1.0)));
+            calls.push(tr2.handle(
+                t,
+                "/djay/turntable1/playback/bar",
+                &f((g / 4.0).floor() + 1.0),
+            ));
             calls.push(tr2.handle(t, "/djay/turntable1/playback/barPhase", &f(g % 4.0)));
             for o in &calls {
                 assert!(beat_count(o) <= 4, "jump to {g} -> {} beats", beat_count(o));
             }
-            assert_eq!(calls.iter().map(|o| beat_count(o)).sum::<usize>(), 0, "jump to {g} must not emit beats");
+            assert_eq!(
+                calls.iter().map(|o| beat_count(o)).sum::<usize>(),
+                0,
+                "jump to {g} must not emit beats"
+            );
         }
         feed(&mut tr, 4.0, "/djay/turntable1/playback/time", &f(-5.0));
         feed(&mut tr, 4.0, "/djay/turntable1/playback/barPhase", &f(1.0));
-        assert_eq!(tr.snapshot(&["deck 0 play".into(), "deck 5 play".into(), "deck x play".into(), "bogus".into(), "deck 1".into()]).len(), 0);
+        assert_eq!(
+            tr.snapshot(&[
+                "deck 0 play".into(),
+                "deck 5 play".into(),
+                "deck x play".into(),
+                "bogus".into(),
+                "deck 1".into()
+            ])
+            .len(),
+            0
+        );
         assert!(tr.set_filepath(0, "x").is_empty() && tr.set_filepath(9, "x").is_empty());
         let _ = total;
     });
 }
 
 fn beat_count(o: &[Output]) -> usize {
-    o.iter().filter(|o| matches!(o, Output::Beat { .. })).count()
+    o.iter()
+        .filter(|o| matches!(o, Output::Beat { .. }))
+        .count()
 }
 
 /// Feed one position sample.
 fn pos(tr: &mut Translator, t: f64, time: f32, g: f32) -> Vec<Output> {
     let mut out = tr.handle(t, "/djay/turntable1/playback/time", &f(time));
-    out.extend(tr.handle(t, "/djay/turntable1/playback/bar", &f((g / 4.0).floor() + 1.0)));
+    out.extend(tr.handle(
+        t,
+        "/djay/turntable1/playback/bar",
+        &f((g / 4.0).floor() + 1.0),
+    ));
     out.extend(tr.handle(t, "/djay/turntable1/playback/barPhase", &f(g % 4.0)));
     out
 }
 
 fn beat_list(o: &[Output]) -> Vec<(i64, bool)> {
-    o.iter().filter_map(|o| match o { Output::Beat { msg: Message::Beat { pos, change, .. }, .. } => Some((*pos, *change)), _ => None }).collect()
+    o.iter()
+        .filter_map(|o| match o {
+            Output::Beat {
+                msg: Message::Beat { pos, change, .. },
+                ..
+            } => Some((*pos, *change)),
+            _ => None,
+        })
+        .collect()
 }
 
 #[test]
@@ -398,11 +599,19 @@ fn beat_crossing_with_flat_time_is_kept_and_seek_is_not_a_beat() {
     limited(|| {
         let mut tr = Translator::new(2);
         for i in 0..5 {
-            pos(&mut tr, i as f64 * 0.02, 10.0 + i as f32 * 0.02, 5.0 + i as f32 * 0.04);
+            pos(
+                &mut tr,
+                i as f64 * 0.02,
+                10.0 + i as f32 * 0.02,
+                5.0 + i as f32 * 0.04,
+            );
         }
         // `time` quantised flat while the beat position crosses 6: the real beat is still reported
         let o = pos(&mut tr, 0.10, 10.08, 6.01);
-        assert_eq!(beat_list(&o).iter().map(|b| b.0).collect::<Vec<_>>(), vec![6]);
+        assert_eq!(
+            beat_list(&o).iter().map(|b| b.0).collect::<Vec<_>>(),
+            vec![6]
+        );
         // huge jump in g (a seek): no beat, then the next real beat is flagged change and restarts the count
         assert!(beat_list(&pos(&mut tr, 0.12, 10.10, 400.0)).is_empty());
         let o = pos(&mut tr, 0.14, 10.12, 400.9);
@@ -417,7 +626,10 @@ fn filepath_survives_load_and_clears_on_eject() {
     limited(|| {
         let mut tr = Translator::new(2);
         let get = |tr: &Translator| match &tr.snapshot(&["deck 1 get_filepath".into()])[0] {
-            Message::Subscribed { value: Value::Str(p), .. } => p.clone(),
+            Message::Subscribed {
+                value: Value::Str(p),
+                ..
+            } => p.clone(),
             _ => panic!(),
         };
         tr.handle(0.0, "/djay/turntable1/song/loaded", &f(0.0));

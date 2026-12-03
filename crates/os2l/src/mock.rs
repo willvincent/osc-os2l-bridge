@@ -41,10 +41,17 @@ impl MockSoundSwitch {
     pub fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        let shared = Arc::new(Shared { accepting: AtomicBool::new(true), ..Default::default() });
+        let shared = Arc::new(Shared {
+            accepting: AtomicBool::new(true),
+            ..Default::default()
+        });
         let s = shared.clone();
         let thread = Some(thread::spawn(move || accept_loop(addr, Some(listener), s)));
-        MockSoundSwitch { addr, shared, thread }
+        MockSoundSwitch {
+            addr,
+            shared,
+            thread,
+        }
     }
 
     pub fn addr(&self) -> SocketAddr {
@@ -158,7 +165,11 @@ fn serve(mut s: TcpStream, sh: Arc<Shared>, epoch: u64) {
                     }
                 }
             }
-            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) => {}
             Err(_) => return,
         }
     }
