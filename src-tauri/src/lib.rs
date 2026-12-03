@@ -208,21 +208,6 @@ fn stop_bridge(app: AppHandle, state: State<App>) {
 }
 
 #[tauri::command]
-fn midi_test(state: State<App>, group: u8) -> Result<(), String> {
-    state.midi.test_group(group)
-}
-
-#[tauri::command]
-fn midi_test_bank(state: State<App>, bank: u8) -> Result<(), String> {
-    state.midi.test_bank(bank)
-}
-
-#[tauri::command]
-fn midi_test_override(state: State<App>) -> Result<(), String> {
-    state.midi.test_override()
-}
-
-#[tauri::command]
 fn export_soundswitch_mapping() -> Result<String, String> {
     let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not set")?);
     let desktop = home.join("Desktop");
@@ -309,9 +294,6 @@ pub fn run() {
             set_lighting_paused,
             start_bridge,
             stop_bridge,
-            midi_test,
-            midi_test_bank,
-            midi_test_override,
             export_soundswitch_mapping,
             get_status
         ])
@@ -560,16 +542,9 @@ mod tests {
         let (open, log, closed) = midi::mock::opener();
         let app = App::init_with(cfg("midilive"), open);
         assert!(!app.midi.is_open());
-        assert!(app.midi.test_group(1).unwrap_err().contains("Turn on"));
         app.save_settings(midi_on()).unwrap();
         assert!(app.midi.is_open(), "opened on save, bridge stopped");
         assert_eq!(midi::mock::take(&log).len(), 8, "connect nudge");
-        app.midi.test_group(3).unwrap();
-        app.midi.test_bank(2).unwrap();
-        assert_eq!(
-            midi::mock::take(&log),
-            [[0xB0, 104, 127], [0x90, 32, 127], [0x80, 32, 0]]
-        );
         app.save_settings(Settings::default()).unwrap();
         assert!(!app.midi.is_open());
         assert_eq!(closed.load(std::sync::atomic::Ordering::SeqCst), 1);
@@ -587,7 +562,6 @@ mod tests {
             ..manual(free_port())
         };
         app.start(&s).unwrap();
-        app.midi.test_group(1).unwrap();
         let closes = || closed.load(std::sync::atomic::Ordering::SeqCst);
         app.save_settings(Settings {
             midi_enabled: false,

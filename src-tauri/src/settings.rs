@@ -59,7 +59,7 @@ pub struct Settings {
     pub auto_start: bool,
     /// Send MIDI on section change (a virtual MIDI port exists while this is on).
     pub midi_enabled: bool,
-    /// Pause all automatic MIDI output (section lighting and the connect nudge); the port stays open for learn.
+    /// Pause all automatic MIDI output (section lighting and the connect nudge); the port stays open.
     pub lighting_paused: bool,
     /// Send no automatic MIDI while the driving deck plays a SoundSwitch-scripted track (SOUNDSWITCH_ID tag).
     pub skip_scripted_tracks: bool,

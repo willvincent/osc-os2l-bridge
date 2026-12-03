@@ -21,7 +21,7 @@ WARNING: it REPLACES SoundSwitch's whole MIDI mapping store for the project. Map
 4) Copy the exported 7ce5eb8b689a957b8032d703a1ace534.dat there, replacing it.
 5) Start SoundSwitch. Notes 0-127 and Group CCs 102-105 from the bridge should show as mapped.
 
-If SoundSwitch doesn't pick it up, restore your backup. If the Override Scripted Tracks button isn't mapped after importing, map it with the 'Send Override toggle' button in the bridge's Settings > MIDI (right-click the button in SoundSwitch, choose Map, then click it).
+If SoundSwitch doesn't pick it up, restore your backup and re-run the export with SoundSwitch closed.
 ";
 
 /// One mapping: (is_cc, number, 0-based channel, SoundSwitch control key).

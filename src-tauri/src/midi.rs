@@ -1,7 +1,7 @@
 //! MIDI output for section lighting: one virtual CoreMIDI port, CC and note messages (channel 1, plus the override note on channel 2).
 //!
-//! The port belongs to the app-wide `Hub`, not to the bridge: it exists whenever the feature is on, so MIDI learn
-//! works and the section table applies live whether or not the bridge runs.
+//! The port belongs to the app-wide `Hub`, not to the bridge: it exists whenever the feature is on, so the section table
+//! applies live whether or not the bridge runs.
 
 use crate::settings::Settings;
 use std::collections::{HashMap, VecDeque};
@@ -276,17 +276,6 @@ impl State {
         }
         self.sent = Some(key);
     }
-
-    fn port(&mut self) -> Result<&mut Sink, String> {
-        let warning = &self.warning;
-        self.sink.as_mut().ok_or_else(|| {
-            if warning.is_empty() {
-                "The MIDI port isn't open. Turn on \"Send MIDI on section change\".".into()
-            } else {
-                warning.clone()
-            }
-        })
-    }
 }
 
 /// Section lighting for the whole app: the port, the table and change detection.
@@ -452,39 +441,6 @@ impl Hub {
     pub fn is_open(&self) -> bool {
         self.lock().sink.is_some()
     }
-
-    /// Sends one CC for `group` (1-4) at full value, so SoundSwitch's MIDI learn can capture it.
-    pub fn test_group(&self, group: u8) -> Result<(), String> {
-        let cc = *GROUP_CC
-            .get(usize::from(group).wrapping_sub(1))
-            .ok_or("Group must be 1 to 4")?;
-        let mut st = self.lock();
-        st.port()?;
-        st.cc("learn", cc, 127);
-        Ok(())
-    }
-
-    /// Presses SoundSwitch's Override Scripted Tracks control once, so its MIDI mapping can capture it. Does not
-    /// change what the bridge believes about the override state.
-    pub fn test_override(&self) -> Result<(), String> {
-        let mut st = self.lock();
-        st.port()?;
-        st.override_press("learn");
-        Ok(())
-    }
-
-    /// Presses the first autoloop of bank `bank` (1-4) once (note on, note off), so SoundSwitch's MIDI mapping can
-    /// capture it.
-    pub fn test_bank(&self, bank: u8) -> Result<(), String> {
-        if !(1..=4).contains(&bank) {
-            return Err("Bank must be 1 to 4".into());
-        }
-        let note = (bank - 1) * BANK_SIZE;
-        let mut st = self.lock();
-        st.port()?;
-        st.press("learn", note);
-        Ok(())
-    }
 }
 
 #[cfg(test)]
@@ -563,10 +519,9 @@ mod tests {
     }
 
     #[test]
-    fn apply_opens_and_closes_the_port_and_learn_needs_it() {
-        let (open, log, closed) = mock::opener();
+    fn apply_opens_and_closes_the_port() {
+        let (open, _, closed) = mock::opener();
         let hub = Hub::new(open);
-        assert!(hub.test_group(1).unwrap_err().contains("Turn on"));
         hub.apply(&on());
         hub.apply(&on());
         assert!(hub.is_open());
@@ -575,28 +530,9 @@ mod tests {
             0,
             "a second save keeps the port"
         );
-        hub.test_group(2).unwrap();
-        hub.test_group(4).unwrap();
-        assert_eq!(take(&log), [[0xB0, 103, 127], [0xB0, 105, 127]]);
-        assert!(hub.test_group(0).is_err() && hub.test_group(5).is_err());
-        for b in 1..=4 {
-            hub.test_bank(b).unwrap();
-        }
-        let first_notes = [0, 32, 64, 96];
-        let want: Vec<[u8; 3]> = first_notes
-            .iter()
-            .flat_map(|n| [[0x90, *n, 127], [0x80, *n, 0]])
-            .collect();
-        assert_eq!(
-            take(&log),
-            want,
-            "learn sends the first autoloop of each bank"
-        );
-        assert!(hub.test_bank(0).is_err() && hub.test_bank(5).is_err());
         hub.apply(&Settings::default());
         assert!(!hub.is_open());
         assert_eq!(closed.load(Ordering::SeqCst), 1);
-        assert!(hub.test_bank(1).is_err());
     }
 
     #[test]
@@ -640,13 +576,13 @@ mod tests {
             "{}",
             l[4]
         );
-        for _ in 0..3 {
-            hub.test_bank(2).unwrap();
+        for i in 1..=3 {
+            hub.section(Some((i, "Verse")));
         }
         assert_eq!(hub.log().len(), LOG_LEN, "bounded");
         assert!(
-            hub.log().last().unwrap().starts_with("#12 "),
-            "newest last, sequence keeps counting"
+            !hub.log()[0].starts_with("#1 "),
+            "oldest dropped, sequence keeps counting"
         );
     }
 
@@ -655,10 +591,6 @@ mod tests {
         let hub = Hub::new(mock::failing());
         hub.apply(&on());
         assert!(hub.warning().contains("no CoreMIDI"));
-        assert!(
-            hub.test_group(1).unwrap_err().contains("no CoreMIDI"),
-            "learn explains the real problem"
-        );
         hub.apply(&Settings::default());
         assert!(
             hub.warning().is_empty(),
@@ -799,9 +731,6 @@ mod tests {
         s.lighting_paused = true;
         hub.apply(&s); // config change, port stays open
         assert!(hub.is_open() && take(&log).is_empty(), "nothing automatic");
-        hub.test_group(1).unwrap();
-        hub.test_bank(3).unwrap();
-        assert_eq!(take(&log).len(), 3, "learn still works while paused");
         s.lighting_paused = false;
         hub.apply(&s);
         let sent = take(&log);
@@ -1047,21 +976,6 @@ mod tests {
         hub.set_paused(true);
         assert!(take(&log).is_empty(), "no bank press, no release");
         hub.set_paused(false);
-        // test buttons neither arm nor disarm
-        hub.test_override().unwrap();
-        hub.test_group(1).unwrap();
-        hub.test_bank(1).unwrap();
-        let sent = take(&log);
-        assert_eq!(sent.len(), 5);
-        assert_eq!(sent[..2], RELEASE, "override press is note 0 on channel 2");
-        assert!(
-            mock::is_bank_press(&sent[3..], 1),
-            "bank presses stay on channel 1"
-        );
-        hub.set_paused(true);
-        assert!(take(&log).is_empty(), "learn presses do not arm");
-        hub.set_paused(false);
-        take(&log);
         // bank press, then a pause releases exactly once
         hub.section(Some((0, "Verse")));
         assert!(mock::is_bank_press(&take(&log)[..], 1));
@@ -1076,8 +990,6 @@ mod tests {
         s.lighting_paused = true;
         hub.apply(&s);
         assert!(take(&log).is_empty(), "once per hold");
-        hub.test_override().unwrap();
-        take(&log);
         // resume sends no release; the relight's bank press re-arms
         hub.set_paused(false);
         assert!(

@@ -55,17 +55,6 @@
     commit();
   }
 
-  let testMsg = $state("");
-  async function midiTest(kind, n) {
-    testMsg = "";
-    try {
-      if (kind === "override") await invoke("midi_test_override");
-      else await invoke(kind === "bank" ? "midi_test_bank" : "midi_test", kind === "bank" ? { bank: n } : { group: n });
-    } catch (e) {
-      testMsg = String(e);
-    }
-  }
-
   let exportPath = $state("");
   let exportErr = $state("");
   async function exportMapping() {
@@ -198,7 +187,7 @@
 
       <h2>SoundSwitch mapping</h2>
       <div class="card">
-        <p class="help">Writes a ready-made SoundSwitch MIDI mapping for autoloops 1-128 (notes 0-127) and Group Intensity 1-4 (CC 102-105) and Override Scripted Tracks (note 0 on channel 2), so you don't have to learn each control. Experimental: based on SoundSwitch's undocumented file format.</p>
+        <p class="help">Writes a ready-made SoundSwitch MIDI mapping for autoloops 1-128 (notes 0-127) and Group Intensity 1-4 (CC 102-105) and Override Scripted Tracks (note 0 on channel 2). Experimental: based on SoundSwitch's undocumented file format.</p>
         <div class="btns"><button onclick={exportMapping}>Export SoundSwitch mapping</button></div>
         {#if exportErr}<p class="help err" role="alert">{exportErr}</p>{/if}
         {#if exportPath}
@@ -208,31 +197,13 @@
             <li>In Finder open Music > SoundSwitch > your project's .ssproj package (right click > Show Package Contents) > recordable.</li>
             <li>Back up the existing 7ce5eb8b689a957b8032d703a1ace534.dat if there is one (copy it somewhere safe).</li>
             <li>Copy the exported file there, replacing it.</li>
-            <li>Start SoundSwitch. Notes 0-127 and Group CCs 102-105 should show as mapped. If the Override Scripted Tracks button isn't mapped, map it with Send Override toggle below.</li>
+            <li>Start SoundSwitch. Notes 0-127 and Group CCs 102-105 should show as mapped. If it doesn't load, re-run the export with SoundSwitch closed.</li>
           </ol>
         {/if}
         <p class="help err">Warning: the file replaces SoundSwitch's whole MIDI mapping store for that project. Mappings for other MIDI controllers in it are lost unless you back them up (the bridge does not merge). If SoundSwitch doesn't pick it up, restore your backup.</p>
       </div>
 
       {#if settings.midiEnabled}
-        <h2>MIDI learn</h2>
-        <div class="card">
-          <ol class="steps">
-            <li>In SoundSwitch, right-click a Group Intensity fader or an Autoloop button (mapping one note only fires on a section when that exact note is picked, about 1 in 32 per bank; the export maps them all).</li>
-            <li>Choose to map it to MIDI.</li>
-            <li>Click the matching button here.</li>
-          </ol>
-          <div class="learn">
-            <span class="lbl">Groups</span>
-            <div class="btns">{#each [1, 2, 3, 4] as g}<button aria-label="Send Group {g}" onclick={() => midiTest("group", g)}>G{g}</button>{/each}</div>
-            <span class="lbl">Autoloop 1 of each bank</span>
-            <div class="btns">{#each [1, 2, 3, 4] as b}<button aria-label="Send Bank {b}" onclick={() => midiTest("bank", b)}>{b}</button>{/each}</div>
-            <span class="lbl">Override Scripted Tracks</span>
-            <div class="btns"><button aria-label="Send Override toggle" onclick={() => midiTest("override")}>Send Override toggle</button></div>
-          </div>
-          <p class="help">Send Override toggle sends note 0 on MIDI channel 2 (channel 1 notes are the autoloops, so this doesn't collide). Right-click SoundSwitch's Override Scripted Tracks button, choose Map, then click Send Override toggle. The bridge presses it once when lighting pauses or skips a scripted track.</p>
-          {#if testMsg}<p class="help err" role="alert">{testMsg}</p>{/if}
-        </div>
         <h2>Recent MIDI</h2>
         <div class="card">
           {#if midiLog.length}
@@ -357,8 +328,6 @@
   .lock { margin: 0; padding: var(--s2) var(--s3); border-radius: var(--r); background: var(--card); border: 1px dashed var(--line); color: var(--muted); }
 
   .steps { margin: 0; padding-left: 1.4em; display: grid; gap: var(--s1); color: var(--muted); }
-  .learn { display: grid; grid-template-columns: 8.5rem 1fr; gap: var(--s2) var(--s4); align-items: center; }
-  .learn .lbl { font-weight: 400; color: var(--muted); }
   .log { margin: 0; padding: 0; list-style: none; font: 11px/1.5 ui-monospace, monospace; color: var(--muted); overflow-wrap: anywhere; }
   .btns { display: flex; flex-wrap: wrap; gap: var(--s2); }
   .btns button { min-width: 3.25em; padding: var(--s1) var(--s3); background: var(--bg); }
