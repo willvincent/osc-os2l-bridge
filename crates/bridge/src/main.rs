@@ -10,14 +10,15 @@ use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 const USAGE: &str = "usage: osc-os2l-bridge-cli [--os2l HOST:PORT | [--service NAME]] [--osc-port 8000] [--decks 4] [--db PATH]
-                           [--placeholder-paths]
+                           [--no-placeholder-paths]
                            [--replay FILE.jsonl [--realtime]]
 OSC is received on UDP 0.0.0.0:<osc-port> (all interfaces, so djay can run on another machine).
 --os2l HOST:PORT   connect to this fixed address.
 (no --os2l)        find SoundSwitch by DNS-SD (mDNS service _os2l._tcp) and follow it across restarts: its port
                    changes on every launch, so the address is looked up again on every connect attempt.
                    If several services exist, one whose name starts with \"SoundSwitch\" is preferred.
---service NAME     with discovery: only use a service whose name contains NAME (case-insensitive).";
+--service NAME     with discovery: only use a service whose name contains NAME (case-insensitive).
+--no-placeholder-paths  do not send a made-up file path for tracks with no local file (on by default).";
 
 static STOP: AtomicBool = AtomicBool::new(false);
 
@@ -57,7 +58,7 @@ fn parse() -> Result<Args, String> {
         db: None,
         replay: None,
         realtime: false,
-        placeholder_paths: false,
+        placeholder_paths: true,
     };
     let mut it = std::env::args().skip(1);
     while let Some(k) = it.next() {
@@ -80,7 +81,8 @@ fn parse() -> Result<Args, String> {
             "--db" => a.db = Some(val()?),
             "--replay" => a.replay = Some(val()?),
             "--realtime" => a.realtime = true,
-            "--placeholder-paths" => a.placeholder_paths = true,
+            "--no-placeholder-paths" => a.placeholder_paths = false,
+            "--placeholder-paths" => {} // now the default; accepted so old scripts keep working
             _ => return Err(format!("unknown argument {k}")),
         }
     }

@@ -96,7 +96,7 @@ pub struct Bridge {
     /// Resolve on the bridge thread instead of a helper (replay: keeps load/eject ordering deterministic when
     /// events are fed faster than real time; a failing lookup then stalls the loop for `retries * retry_delay`).
     pub inline_resolve: bool,
-    /// Experimental: answer `get_filepath` with a made-up path (`placeholder_path`) when a loaded track has no
+    /// Answer `get_filepath` with a made-up path (`placeholder_path`) when a loaded track has no
     /// resolved file, so SoundSwitch sees the change instead of keeping the previous track's path.
     pub placeholder_paths: bool,
 }
@@ -122,7 +122,7 @@ impl Bridge {
             retries: 5,
             retry_delay: Duration::from_millis(200),
             inline_resolve: false,
-            placeholder_paths: false,
+            placeholder_paths: true,
         }
     }
 

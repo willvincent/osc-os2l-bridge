@@ -268,13 +268,13 @@
             </div>
           </div>
         </div>
-        <h2>Experimental</h2>
+        <h2>Streaming tracks</h2>
         <div class="card">
           <label class="check">
             <input type="checkbox" bind:checked={settings.placeholderPaths} onchange={commit} />
-            <span>Send a placeholder file path for streaming tracks (experimental)</span>
+            <span>Send a placeholder file path for tracks without a local file</span>
           </label>
-          <p class="help">SoundSwitch may keep treating a deck as playing the previous scripted track when a streaming track (no local file) is loaded. When on, the bridge sends SoundSwitch a made-up file path for such tracks so it registers the change and plays autoloops. SoundSwitch will log that the file isn't found. Applies the next time the bridge starts.</p>
+          <p class="help">SoundSwitch may treat a deck with no file path as empty and not play autoloops for it. The bridge sends a made-up path for streaming tracks (and any track it can't find on disk) so SoundSwitch plays lights normally. SoundSwitch will log that the file isn't found. Turn off if it causes problems. Applies the next time the bridge starts.</p>
         </div>
         <h2>Startup</h2>
         <div class="card">

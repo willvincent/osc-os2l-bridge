@@ -49,6 +49,7 @@ fn setup_with(resolver: impl PathResolver + 'static, decks: usize) -> (MockSound
     );
     b.retries = 2;
     b.retry_delay = Duration::from_millis(1);
+    b.placeholder_paths = false; // most tests cover the plain path; Bridge itself defaults to true
     (mock, b)
 }
 
@@ -1033,7 +1034,7 @@ fn paths_for(deck: usize, on_: bool, evs: Vec<Event>, table: Table) -> (Vec<Valu
 }
 
 #[test]
-fn placeholder_paths_are_off_by_default() {
+fn placeholder_paths_off_sends_the_empty_path() {
     limited(|| {
         let evs = load(1, "Stream", 0.0);
         let (got, _) = paths_for(1, false, evs, Table(vec![]));
