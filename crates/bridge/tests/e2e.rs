@@ -1012,3 +1012,99 @@ fn deck_2_answers_follow_the_track_after_a_scripted_one() {
         );
     });
 }
+
+/// Runs `evs` inline against a `Table` resolver and returns (path answers, warning) for `deck`.
+fn paths_for(deck: usize, on_: bool, evs: Vec<Event>, table: Table) -> (Vec<Value>, String) {
+    let (mock, mut b) = setup_with(table, 4);
+    b.placeholder_paths = on_;
+    assert!(b.wait_subscribe(WAIT, &AtomicBool::new(false)));
+    b.inline_resolve = true;
+    let status = b.status();
+    let (tx, rx) = mpsc::channel();
+    evs.into_iter().for_each(|e| tx.send(e).unwrap());
+    drop(tx);
+    b.run(&rx, &AtomicBool::new(false));
+    std::thread::sleep(Duration::from_millis(300));
+    let w = status.lock().unwrap().warning.clone();
+    (
+        subscribed(&mock.received(), &format!("deck {deck} get_filepath")),
+        w,
+    )
+}
+
+#[test]
+fn placeholder_paths_are_off_by_default() {
+    limited(|| {
+        let evs = load(1, "Stream", 0.0);
+        let (got, _) = paths_for(1, false, evs, Table(vec![]));
+        assert_eq!(got, [on("")], "snapshot only");
+    });
+}
+
+#[test]
+fn placeholder_path_follows_the_unresolved_track_on_every_deck() {
+    limited(|| {
+        let dir = std::env::temp_dir().join(format!("e2e-ph-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let real = dir.join("r.mp3");
+        std::fs::write(&real, b"not tagged").unwrap();
+        let rp = real.to_str().unwrap().to_string();
+        for n in 1..=4 {
+            let mut evs = load(n, "A/B", 0.0);
+            evs.extend(load(n, "R", 0.1)); // resolves: the real path wins, no placeholder in between
+            evs.extend(load(n, "  ", 0.2)); // blank title: artist only
+            evs.push(eject(n, 0.3));
+            evs.extend(load(n, "A/B", 0.4)); // same track again after an eject: delivered again
+            let (got, warn) = paths_for(n, true, evs, Table(vec![("R", rp.clone())]));
+            let ph = |s: &str| on(&format!("/djay-streaming/{s}.mp3"));
+            assert_eq!(
+                got,
+                [
+                    on(""),
+                    ph("Test Artist - A-B"),
+                    on(""),
+                    on(&rp),
+                    on(""),
+                    ph("Test Artist"),
+                    on(""),
+                    ph("Test Artist - A-B"),
+                ],
+                "deck {n}"
+            );
+            assert!(!warn.contains("not found on disk"), "{warn}");
+        }
+    });
+}
+
+#[test]
+fn placeholder_is_replaced_by_the_real_path_when_a_retry_resolves() {
+    limited(|| {
+        let (mock, mut b) = setup_with(Flaky(AtomicUsize::new(0), 2), 4);
+        b.placeholder_paths = true;
+        assert!(b.wait_subscribe(WAIT, &AtomicBool::new(false)));
+        let status = b.status();
+        let (tx, stop, worker) = spawn_run(b);
+        load(1, "T", 0.0)
+            .into_iter()
+            .for_each(|e| tx.send(e).unwrap());
+        assert!(wait_until(|| !status.lock().unwrap().warning.is_empty()));
+        assert!(mock.wait_for(WAIT, |m| subscribed(m, "deck 1 get_filepath")
+            .contains(&on("/djay-streaming/Test Artist - T.mp3"))));
+        load(1, "T", 1.0)
+            .into_iter()
+            .for_each(|e| tx.send(e).unwrap());
+        assert!(mock.wait_for(WAIT, |m| subscribed(m, "deck 1 get_filepath")
+            .contains(&on("/p/T"))));
+        stop.store(true, Ordering::SeqCst);
+        worker.join().unwrap();
+        assert_eq!(
+            subscribed(&mock.received(), "deck 1 get_filepath"),
+            [
+                on(""),
+                on("/djay-streaming/Test Artist - T.mp3"),
+                on(""),
+                on("/p/T")
+            ]
+        );
+    });
+}

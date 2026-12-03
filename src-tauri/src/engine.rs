@@ -352,6 +352,7 @@ impl Engine {
             tags: Default::default(),
         });
         let mut b = Bridge::new(client, decks, resolver.clone());
+        b.placeholder_paths = s.placeholder_paths;
         let status = b.status();
         let drops: Arc<AtomicU64> = b.osc_drops.clone();
         let stop = Arc::new(AtomicBool::new(false));

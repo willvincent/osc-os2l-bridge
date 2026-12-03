@@ -96,6 +96,9 @@ pub struct Bridge {
     /// Resolve on the bridge thread instead of a helper (replay: keeps load/eject ordering deterministic when
     /// events are fed faster than real time; a failing lookup then stalls the loop for `retries * retry_delay`).
     pub inline_resolve: bool,
+    /// Experimental: answer `get_filepath` with a made-up path (`placeholder_path`) when a loaded track has no
+    /// resolved file, so SoundSwitch sees the change instead of keeping the previous track's path.
+    pub placeholder_paths: bool,
 }
 
 impl Bridge {
@@ -119,6 +122,7 @@ impl Bridge {
             retries: 5,
             retry_delay: Duration::from_millis(200),
             inline_resolve: false,
+            placeholder_paths: false,
         }
     }
 
@@ -200,7 +204,14 @@ impl Bridge {
                 outs.extend(self.translator.set_soundswitch_id(deck, id));
                 self.emit(outs);
             }
-            None => self.loaded[deck - 1] = None, // failed: a re-announced `loaded` may retry
+            None => {
+                // failed: a re-announced `loaded` may retry
+                if let (true, Some(song)) = (self.placeholder_paths, self.loaded[deck - 1].take()) {
+                    let outs = self.translator.set_filepath(deck, &placeholder_path(&song));
+                    self.emit(outs);
+                }
+                self.loaded[deck - 1] = None;
+            }
         }
         if retry {
             self.on_loaded(deck, true); // looks up the current song, not necessarily the one that failed; re-announced during the failed lookup
@@ -309,6 +320,26 @@ impl Bridge {
             }
         }
     }
+}
+
+/// `/djay-streaming/<artist> - <title>.mp3` with `/` and control characters replaced by `-`; never a real file.
+fn placeholder_path(s: &Song) -> String {
+    let clean = |t: &str| {
+        t.chars()
+            .map(|c| if c == '/' || c.is_control() { '-' } else { c })
+            .collect::<String>()
+            .trim()
+            .to_string()
+    };
+    let name = [clean(&s.artist), clean(&s.title)]
+        .into_iter()
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join(" - ");
+    format!(
+        "/djay-streaming/{}.mp3",
+        if name.is_empty() { "unknown" } else { &name }
+    )
 }
 
 /// A panicking resolver counts as a failed lookup, so the caller always reports back (the in-flight marker clears).

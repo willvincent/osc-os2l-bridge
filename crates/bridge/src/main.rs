@@ -10,6 +10,7 @@ use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 const USAGE: &str = "usage: osc-os2l-bridge-cli [--os2l HOST:PORT | [--service NAME]] [--osc-port 8000] [--decks 4] [--db PATH]
+                           [--placeholder-paths]
                            [--replay FILE.jsonl [--realtime]]
 OSC is received on UDP 0.0.0.0:<osc-port> (all interfaces, so djay can run on another machine).
 --os2l HOST:PORT   connect to this fixed address.
@@ -44,6 +45,7 @@ struct Args {
     db: Option<String>,
     replay: Option<String>,
     realtime: bool,
+    placeholder_paths: bool,
 }
 
 fn parse() -> Result<Args, String> {
@@ -55,6 +57,7 @@ fn parse() -> Result<Args, String> {
         db: None,
         replay: None,
         realtime: false,
+        placeholder_paths: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(k) = it.next() {
@@ -77,6 +80,7 @@ fn parse() -> Result<Args, String> {
             "--db" => a.db = Some(val()?),
             "--replay" => a.replay = Some(val()?),
             "--realtime" => a.realtime = true,
+            "--placeholder-paths" => a.placeholder_paths = true,
             _ => return Err(format!("unknown argument {k}")),
         }
     }
@@ -163,6 +167,7 @@ fn main() {
         _ => unreachable!(),
     };
     let mut b = Bridge::new(client, a.decks, Arc::new(DjayLibrary::new(db)));
+    b.placeholder_paths = a.placeholder_paths;
     let status = b.status();
     let stop = Arc::new(AtomicBool::new(false));
 

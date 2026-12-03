@@ -28,6 +28,7 @@ describe("validate", () => {
     for (const cfg of Object.values(DEFAULTS.sectionLevels)) expect(cfg).toEqual({ bank: null, groups: [100, 100, 100, 100] });
   });
   test("scripted tracks are skipped by default", () => expect(DEFAULTS.skipScriptedTracks).toBe(true));
+  test("placeholder paths are off by default", () => expect(DEFAULTS.placeholderPaths).toBe(false));
   test("lighting is not paused by default", () => expect(DEFAULTS.lightingPaused).toBe(false));
   test("settings", () => {
     expect(validate(DEFAULTS)).toEqual({});

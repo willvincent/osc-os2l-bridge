@@ -123,7 +123,7 @@ Warning: this overrides manual changes in SoundSwitch. Changes to the table appl
 
 ```
 osc-os2l-bridge-cli [--os2l HOST:PORT | [--service NAME]] [--osc-port 8000] [--decks 4] [--db PATH]
-                    [--replay FILE.jsonl [--realtime]]
+                    [--placeholder-paths] [--replay FILE.jsonl [--realtime]]
 ```
 
 - `--os2l HOST:PORT` connects to a fixed address. Without it, SoundSwitch is discovered through Bonjour and followed across restarts.
@@ -131,6 +131,7 @@ osc-os2l-bridge-cli [--os2l HOST:PORT | [--service NAME]] [--osc-port 8000] [--d
 - `--osc-port` is the UDP port to listen on, on all interfaces (default 8000).
 - `--decks` is the number of decks (default 4).
 - `--db PATH` overrides the library database path.
+- `--placeholder-paths` turns on the experimental placeholder file path for streaming tracks (see Troubleshooting).
 - `--replay FILE.jsonl` feeds a recorded OSC capture (one JSON object per line with `t`, `address`, `types`, `args`) to SoundSwitch instead of listening on UDP. It waits up to 10 seconds for SoundSwitch to subscribe. By default it runs as fast as possible; add `--realtime` to keep the original timing.
 
 Run it from a source checkout with `cargo run -p bridge --bin osc-os2l-bridge-cli -- --help`.
@@ -162,6 +163,8 @@ The app icon is generated from `assets/app-icon.png`: `npx tauri icon assets/app
 **"Another app is using OSC port 8000."** The app shows "Another app is using OSC port 8000. Close it or pick a different port in Settings." The CLI prints `error: cannot bind UDP port 8000: ...`. Another program (or a second copy of the bridge, or the CLI) is already listening on that UDP port. Close it, or change the port here and in djay.
 
 **No file path found for a track.** The bridge could not match the track to exactly one local file. Typical reasons: the track is not in djay's library database, it comes from a streaming service (no local file), or title, artist and duration match several different files. The app warns "djay's library database wasn't found" if the database file is missing; set its path in Settings. The CLI does not check for the database, so there a missing file just means no paths are found.
+
+**A streaming track gets no lights after a scripted track (experimental).** SoundSwitch may keep treating the deck as playing the previous scripted track when a track with no local file is loaded. Advanced > "Send a placeholder file path for streaming tracks" (CLI: `--placeholder-paths`) makes the bridge send a made-up file path for such tracks so SoundSwitch registers the change; SoundSwitch will log that the file isn't found. Off by default; applies the next time the bridge starts.
 
 **Tracks not found even though the files exist.** Run `python3 tools/djay_library_survey.py` (Python 3, nothing to install). It reads a temporary copy of djay's library database, so it is safe while djay is open, and prints anonymous counts only: how djay stores file locations, how many resolve to files that exist. It prints no titles, artists, paths or volume names, so you can paste the output into a bug report. `--json` prints JSON and `--db PATH` points it at another database.
 

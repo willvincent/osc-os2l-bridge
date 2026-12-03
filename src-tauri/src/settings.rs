@@ -63,6 +63,8 @@ pub struct Settings {
     pub lighting_paused: bool,
     /// Send no automatic MIDI while the driving deck plays a SoundSwitch-scripted track (SOUNDSWITCH_ID tag).
     pub skip_scripted_tracks: bool,
+    /// Experimental: send SoundSwitch a made-up file path for tracks with no local file (applies on next start).
+    pub placeholder_paths: bool,
     /// Section name -> autoloop bank and Group 1-4 percents; blank sends nothing. Default: every section at
     /// 100% on all four groups, no bank (mirrored in DEFAULTS in src/lib/validate.js).
     pub section_levels: BTreeMap<String, SectionCfg>,
@@ -81,6 +83,7 @@ impl Default for Settings {
             midi_enabled: false,
             lighting_paused: false,
             skip_scripted_tracks: true,
+            placeholder_paths: false,
             section_levels: SECTIONS
                 .map(|n| {
                     (
@@ -322,7 +325,9 @@ mod tests {
         std::fs::write(&p, r#"{"oscPort":9000,"decks":2,"target":"manual","serviceFilter":"","manualAddr":"h:1","dbPath":"","autoStart":true}"#).unwrap();
         let s = Settings::load(&p);
         assert_eq!((s.osc_port, s.decks, s.auto_start), (9000, 2, true));
-        assert!(!s.midi_enabled && !s.lighting_paused && s.skip_scripted_tracks);
+        assert!(
+            !s.midi_enabled && !s.lighting_paused && s.skip_scripted_tracks && !s.placeholder_paths
+        );
         assert_eq!(s.section_levels, Settings::default().section_levels);
         assert!(p.exists(), "not moved to .bad");
         std::fs::write(&p, r#"{"sectionLevels":{}}"#).unwrap();
