@@ -17,13 +17,19 @@ djay Pro 6 --OSC/UDP--> OSC to OS2L Bridge --OS2L/TCP--> SoundSwitch
 
 ## Requirements
 
-- macOS (Apple silicon build; there is no Windows or Linux app).
+- macOS, Intel or Apple silicon (releases are a universal build; there is no Windows or Linux app).
 - djay Pro 6 with the pro features that unlock OSC.
 - SoundSwitch.
 
 ## Setup
 
-1. **Install and open the app.** Open the `.dmg`, drag the app to Applications, and start it. The build is not signed or notarized yet, see [Opening an unsigned build](#opening-an-unsigned-build).
+### Install
+
+Download the latest `.dmg` from the [Releases page](https://github.com/willvincent/osc-os2l-bridge/releases), open it, and drag the app to Applications. Releases are unsigned pre-releases for now, so macOS will block the first launch: see [Opening an unsigned build](#opening-an-unsigned-build).
+
+### Steps
+
+1. **Open the app** from Applications.
 2. **Set up OSC in djay Pro.** Open Settings > Advanced > OSC.
    - Turn on **Enable OSC**.
    - Set **IP address** to `127.0.0.1` if djay and the bridge run on the same Mac. Otherwise use the IP address of the Mac running the bridge (the bridge listens on all interfaces).
@@ -38,13 +44,13 @@ djay Pro 6 --OSC/UDP--> OSC to OS2L Bridge --OS2L/TCP--> SoundSwitch
 | --- | --- |
 | Stopped | Not running. |
 | Searching for SoundSwitch | Looking for SoundSwitch on the network (auto-discover). Make sure SoundSwitch is running and set to VirtualDJ. |
-| Connecting | Has an address (manual mode, or one that was found) and is opening the connection. |
+| Connecting to HOST:PORT | Manual mode only: opening the connection to the address you entered. (In auto-discover mode the app shows "Searching for SoundSwitch" until it is connected.) |
 | Connected | Talking to SoundSwitch. |
 | Reconnecting | The connection dropped; the bridge is trying again and will pick up SoundSwitch's new port if it restarted. |
 
 ### Local Network permission
 
-The first time you press Start, macOS asks whether the app may find and connect to devices on your local network. Allow it. Without it, discovery finds nothing. You can change this later in System Settings > Privacy & Security > Local Network.
+The first time the app browses for SoundSwitch, that is, when you press Start in Auto-discover mode, macOS asks whether the app may find devices on your local network. Allow it. Without it, discovery finds nothing. Manual mode never browses, so it does not prompt. You can change this later in System Settings > Privacy & Security > Local Network.
 
 ### Opening an unsigned build
 
@@ -56,7 +62,7 @@ Until a notarized build exists, macOS Gatekeeper will refuse the first launch.
 
 ## Scripted songs
 
-SoundSwitch matches scripts by file path. djay only sends the track title, artist and duration over OSC, so the bridge looks the track up in djay's library database (read-only) and sends SoundSwitch the file path it finds. This works for local files. Tracks from streaming services have no local file, so they have no path and no script.
+SoundSwitch matches scripts by file path. The bridge matches the title, artist and duration that djay sends over OSC, looks that track up in djay's library database, and sends SoundSwitch the file path it finds. This works for local files. Tracks from streaming services have no local file, so they have no path and no script.
 
 ## Settings
 
@@ -64,8 +70,8 @@ SoundSwitch matches scripts by file path. djay only sends the track title, artis
 | --- | --- | --- |
 | OSC listen port | 8000 | UDP port the bridge listens on. Must match the port in djay. |
 | Decks | 4 | 2 or 4. |
-| SoundSwitch (OS2L) | Auto-discover | **Auto-discover** finds SoundSwitch via Bonjour (`_os2l._tcp`). **Manual** takes `HOST:PORT`, for example `192.168.1.20:5000`. IPv6 goes in brackets, and a zone must be the numeric interface index, for example `[fe80::1%4]:5000`. |
-| Service name filter | empty | Auto-discover only. Use only a service whose name contains this text (case-insensitive). If several services are found and no filter is set, one whose name starts with "SoundSwitch" is preferred. |
+| SoundSwitch connection | Auto-discover | **Auto-discover** finds SoundSwitch via Bonjour (`_os2l._tcp`). **Manual** takes `HOST:PORT`, for example `192.168.1.20:5000`. IPv6 goes in brackets, and a zone must be the numeric interface index, for example `[fe80::1%4]:5000`. |
+| SoundSwitch service name filter | empty | Auto-discover only. Use only a service whose name contains this text (case-insensitive). If several services are found and no filter is set, one whose name starts with "SoundSwitch" is preferred. |
 | djay library database | Automatic | Path to djay's `MediaLibrary.db`. Empty uses `~/Music/djay/djay Media Library.djayMediaLibrary/MediaLibrary.db`. |
 | Start the bridge when the app opens | off | Auto-start. |
 
@@ -96,11 +102,14 @@ You need stable Rust and Node.
 ```
 npm install
 npx tauri dev       # run the app in development
-npx tauri build     # release build: .app and .dmg under src-tauri/target/release/bundle
+npx tauri build     # release build for this Mac: .app and .dmg under src-tauri/target/release/bundle
+npx tauri build --target universal-apple-darwin   # universal (Intel + Apple silicon) build, as released
 cargo test --workspace    # at the repo root: os2l, translator and bridge crates
 cd src-tauri && cargo test
 npm test            # frontend validators
 ```
+
+The universal build needs `rustup target add x86_64-apple-darwin aarch64-apple-darwin` once. Its `.dmg` is named `..._universal.dmg` and lands under `src-tauri/target/universal-apple-darwin/release/bundle/dmg/`. See [RELEASING.md](RELEASING.md) for maintainers.
 
 The app icon is generated from `assets/app-icon.png`: `npx tauri icon assets/app-icon.png`.
 
@@ -110,11 +119,11 @@ The app icon is generated from `assets/app-icon.png`: `npx tauri icon assets/app
 
 **Discovery finds nothing.** Check that the Local Network permission is allowed for the app, that both computers are on the same network, and that SoundSwitch is running with VirtualDJ selected. If it still finds nothing, switch to Manual and enter SoundSwitch's address and port.
 
-**"Port 8000 already in use."** Another program (or a second copy of the bridge, or the CLI) is already listening on that UDP port. Close it, or change the port here and in djay.
+**"Another app is using OSC port 8000."** The app shows "Another app is using OSC port 8000. Close it or pick a different port in Settings." The CLI prints `error: cannot bind UDP port 8000: ...`. Another program (or a second copy of the bridge, or the CLI) is already listening on that UDP port. Close it, or change the port here and in djay.
 
-**No file path found for a track.** The bridge could not match the track to exactly one local file. Typical reasons: the track is not in djay's library database, it comes from a streaming service (no local file), or title, artist and duration match several different files. The bridge also warns if the database file is not found; set its path in Settings.
+**No file path found for a track.** The bridge could not match the track to exactly one local file. Typical reasons: the track is not in djay's library database, it comes from a streaming service (no local file), or title, artist and duration match several different files. The app warns "djay's library database wasn't found" if the database file is missing; set its path in Settings. The CLI does not check for the database, so there a missing file just means no paths are found.
 
-**Does the bridge need access to my music?** It only opens djay's `MediaLibrary.db` read-only to look up file paths. It does not read or modify your audio files.
+**Does the bridge need access to my music?** It only opens djay's `MediaLibrary.db` read-only to look up file paths, and never writes to it. One side effect: a read-only open of a database in WAL mode can create `-wal` and `-shm` files next to it in djay's folder when djay is not running. The bridge does not touch your audio files.
 
 ## How it works
 
