@@ -12,6 +12,13 @@ export function sectionColor(name, overrides) {
   return COLORS[key];
 }
 
+// "#rrggbb" -> "rgba(r, g, b, a)"; undefined for anything else (so unknown sections get no tint).
+export function withAlpha(hex, a) {
+  if (!/^#[0-9a-f]{6}$/i.test(hex ?? "")) return undefined;
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+  return `rgba(${r}, ${g}, ${b}, ${a})`;
+}
+
 // Pill text: white unless it would have under 3:1 contrast (WCAG large-text minimum), then near-black.
 export function textColor(bg) {
   const [r, g, b] = [1, 3, 5]

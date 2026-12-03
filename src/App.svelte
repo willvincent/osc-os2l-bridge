@@ -5,7 +5,7 @@
   import Settings from "./lib/Settings.svelte";
   import { DEFAULTS, validate } from "./lib/validate.js";
   import { pruneDismissed } from "./lib/notices.js";
-  import { sectionColor, textColor } from "./lib/sections.js";
+  import { sectionColor, textColor, withAlpha } from "./lib/sections.js";
 
   let settings = $state({ ...DEFAULTS });
   let status = $state({ state: "stopped", running: false, discovering: false, target: "", service: "", oscMsgsPerSec: 0, lastOscAgeSecs: null, decks: [], reconnects: 0, lastError: "", warning: "", sectionColors: {} });
@@ -160,7 +160,8 @@
     {#if status.running && gotOsc && shownDecks.length}
       <section class="decks" aria-label="Decks">
         {#each shownDecks as d (d.deck)}
-          <article class="deck" class:playing={d.playing} aria-label="Deck {d.deck}">
+          {@const tint = d.section && withAlpha(sectionColor(d.section, status.sectionColors), 0.5)}
+          <article class="deck" class:playing={d.playing} class:tinted={tint} style={tint ? `--tint: ${tint}` : undefined} aria-label="Deck {d.deck}">
             <div class="row">
               <span class="num">Deck {d.deck}</span>
               {#if d.section}{@const c = sectionColor(d.section, status.sectionColors)}<span class="section" style={c ? `background: ${c}; color: ${textColor(c)}` : undefined} title="TrackSense section">{d.section}</span>{/if}
@@ -218,10 +219,18 @@
   .raw { overflow-wrap: anywhere; font-family: ui-monospace, monospace; margin-top: var(--s1); }
   .x { padding: 0 var(--s2); font-size: 20px; line-height: 1.2; }
   .strip { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s4); font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
-  .decks { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: var(--s2); }
-  .deck { background: var(--card); border: 1px solid var(--line); border-radius: var(--r2); padding: var(--s2) var(--s3); display: grid; gap: 2px; min-width: 0; }
+  .decks { display: grid; gap: var(--s2); }
+  /* The tint is an inset shadow over the card background: unlike a gradient it can transition. */
+  .deck { box-shadow: inset 0 0 0 999px transparent; --tint: transparent; background: var(--card); border: 1px solid var(--line); border-radius: var(--r2); padding: var(--s2) var(--s3); display: grid; gap: 2px; min-width: 0; }
   .deck.playing { border-color: var(--ok); }
-  .row { display: flex; justify-content: space-between; gap: var(--s2); }
+  .deck.tinted { box-shadow: inset 0 0 0 999px var(--tint); }
+  .tinted .num, .tinted .artist, .tinted .small, .tinted .small .ok, .tinted .play { color: var(--text); }
+  @media (prefers-reduced-motion: no-preference) {
+    .deck { transition: box-shadow 0.2s; }
+  }
+  .row { display: flex; justify-content: flex-start; align-items: center; gap: var(--s2); }
+  .row .play { margin-left: auto; }
+  .small { justify-content: space-between; }
   .num { font-size: 12px; font-weight: 600; color: var(--muted); }
   .section { font-size: 11px; line-height: 1.2; padding: 0 var(--s2); border-radius: 999px; background: var(--line); color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
   .play { font-size: 12px; color: var(--muted); }
