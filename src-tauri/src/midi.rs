@@ -74,7 +74,8 @@ struct State {
 }
 
 impl State {
-    fn send(&mut self, section: &str) {
+    /// Sends the section's group levels and, if `press` is set, its bank.
+    fn send(&mut self, section: &str, press: bool) {
         let (Some(sink), Some(&(bank, levels))) =
             (self.sink.as_mut(), self.table.get(&section.to_lowercase()))
         else {
@@ -85,14 +86,20 @@ impl State {
                 sink.cc(*cc, v);
             }
         }
-        if let Some(b) = bank {
-            sink.press(BANK_NOTE[usize::from(b - 1)]); // 1..=4 is validated before it gets here
+        let note = bank.and_then(|b| BANK_NOTE.get(usize::from(b).wrapping_sub(1)));
+        if let Some(n) = note.filter(|_| press) {
+            sink.press(*n);
         }
     }
 
     fn port(&mut self) -> Result<&mut Sink, String> {
+        let warning = &self.warning;
         self.sink.as_mut().ok_or_else(|| {
-            "The MIDI port isn't open. Turn on \"Send MIDI on section change\".".into()
+            if warning.is_empty() {
+                "The MIDI port isn't open. Turn on \"Send MIDI on section change\".".into()
+            } else {
+                warning.clone()
+            }
         })
     }
 }
@@ -155,12 +162,14 @@ impl Hub {
             })
             .collect();
         let current = st.last.as_ref().map(|(_, sec)| sec.to_lowercase());
-        let changed = current
-            .as_ref()
-            .is_some_and(|c| table.get(c) != st.table.get(c));
+        let (old, new) = current.as_ref().map_or((None, None), |c| {
+            (st.table.get(c).copied(), table.get(c).copied())
+        });
         st.table = table;
-        if let Some(c) = current.filter(|_| opened || changed) {
-            st.send(&c);
+        // Inputs save on every keystroke: only a changed bank (or a fresh port) presses the bank again.
+        let press = opened || old.map(|o| o.0) != new.map(|n| n.0);
+        if let Some(c) = current.filter(|_| opened || old != new) {
+            st.send(&c, press);
         }
     }
 
@@ -169,7 +178,7 @@ impl Hub {
         let mut st = self.lock();
         if now != st.last {
             if let Some((_, section)) = &now {
-                st.send(section);
+                st.send(section, true);
             }
             st.last = now;
         }
@@ -314,7 +323,10 @@ mod tests {
         let hub = Hub::new(mock::failing());
         hub.apply(&on());
         assert!(hub.warning().contains("no CoreMIDI"));
-        assert!(hub.test_group(1).is_err());
+        assert!(
+            hub.test_group(1).unwrap_err().contains("no CoreMIDI"),
+            "learn explains the real problem"
+        );
         hub.apply(&Settings::default());
         assert!(
             hub.warning().is_empty(),
@@ -362,6 +374,25 @@ mod tests {
         assert_eq!(take(&log), [[0xB0, 102, 0]]);
         hub.apply(&s);
         assert!(take(&log).is_empty(), "once");
+        let verse = s.section_levels.get_mut("Verse").unwrap();
+        verse.bank = Some(2);
+        hub.apply(&s);
+        assert_eq!(
+            take(&log),
+            [[0xB0, 102, 0], [0x90, 61, 127], [0x80, 61, 0]],
+            "a new bank is pressed"
+        );
+        s.section_levels.get_mut("Verse").unwrap().groups[0] = Some(7);
+        hub.apply(&s);
+        assert_eq!(
+            take(&log),
+            [[0xB0, 102, 9]],
+            "a level edit does not press the bank again"
+        );
+        s.section_levels.get_mut("Verse").unwrap().bank = None;
+        s.section_levels.get_mut("Verse").unwrap().groups[0] = Some(0);
+        hub.apply(&s);
+        take(&log);
         hub.apply(&Settings::default());
         hub.apply(&s);
         assert_eq!(

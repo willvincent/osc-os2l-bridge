@@ -476,15 +476,29 @@ mod tests {
         let (open, _, closed) = midi::mock::opener();
         let app = App::init_with(path, open);
         assert!(app.midi.is_open());
-        app.start(&Settings {
+        let s = Settings {
             midi_enabled: true,
             ..manual(free_port())
+        };
+        app.start(&s).unwrap();
+        app.midi.test_group(1).unwrap();
+        let closes = || closed.load(std::sync::atomic::Ordering::SeqCst);
+        app.save_settings(Settings {
+            midi_enabled: false,
+            ..s.clone()
         })
         .unwrap();
-        app.midi.test_group(1).unwrap();
+        assert!(!app.midi.is_open() && closes() == 1, "off while running");
+        app.save_settings(s).unwrap();
+        assert!(
+            app.midi.is_open() && app.snapshot().running,
+            "on again, no restart"
+        );
         app.stop();
-        assert!(app.midi.is_open());
-        assert_eq!(closed.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(
+            app.midi.is_open() && closes() == 1,
+            "stopping keeps the port"
+        );
     }
 
     #[test]
