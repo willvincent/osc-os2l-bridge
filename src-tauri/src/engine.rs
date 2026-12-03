@@ -198,7 +198,7 @@ pub struct DeckSnap {
     pub playing: bool,
     pub bpm: f64,
     pub path_resolved: bool,
-    /// Line fader 0..1; None until djay has sent one.
+    /// Line fader 0..1; 1.0 until djay sends one (it only sends on movement).
     pub level: Option<f64>,
     /// Playhead as a 0..1 fraction of the track; None while the length is unknown.
     pub position: Option<f64>,
@@ -220,7 +220,7 @@ pub struct Snapshot {
     pub osc_msgs_per_sec: u32,
     pub last_osc_age_secs: Option<f64>,
     pub decks: Vec<DeckSnap>,
-    /// 0 = decks 1 and 3 side, 1 = decks 2 and 4 side; None until djay has sent one.
+    /// 0 = decks 1 and 3 side, 1 = decks 2 and 4 side; 0.5 until djay sends one while running, None when stopped.
     pub crossfader: Option<f64>,
     pub reconnects: u32,
     pub last_error: String,
