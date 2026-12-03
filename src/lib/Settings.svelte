@@ -177,6 +177,13 @@
         </label>
         <p class="help">Overrides manual fader moves in SoundSwitch.</p>
         {#if settings.midiEnabled}
+          <label class="check">
+            <input type="checkbox" bind:checked={settings.lightingPaused} onchange={commit} />
+            <span>Pause MIDI lighting</span>
+          </label>
+          <p class="help">Pause when playing scripted tracks; SoundSwitch scripts are overridden by MIDI lighting, even with its "override scripted tracks" setting off. Also available on the main screen. The port stays open for MIDI learn.</p>
+        {/if}
+        {#if settings.midiEnabled}
           <p class="port">Port: <strong>OSC to OS2L Bridge</strong></p>
         {:else}
           <p class="help">When the driving deck's TrackSense section changes, the bridge can pick an autoloop bank and set group intensity levels in SoundSwitch. Turn this on to create the MIDI port.</p>

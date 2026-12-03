@@ -101,6 +101,8 @@ struct State {
     /// Lowercase section whose levels we last sent, so a driver handover on the same section never re-presses its bank.
     sent: Option<String>,
     warning: String,
+    /// No automatic output while set; `send` and `nudge` do nothing and `sent` stays cleared, so resuming re-presses.
+    paused: bool,
     /// The last `LOG_LEN` messages written to the port, oldest first.
     log: VecDeque<String>,
     seq: u64,
@@ -117,6 +119,7 @@ impl Default for State {
             last: None,
             sent: None,
             warning: String::new(),
+            paused: false,
             log: VecDeque::new(),
             seq: 0,
             rng: Rng::from_clock(),
@@ -187,6 +190,9 @@ impl State {
     /// SoundSwitch ignores a mapped fader until it has seen it move. `last` and `sent` stay as they are: the
     /// targets are what that section's relight would send, so nothing is stale and no bank is pressed.
     fn nudge(&mut self) {
+        if self.paused {
+            return;
+        }
         let levels = self
             .last
             .as_ref()
@@ -203,7 +209,9 @@ impl State {
     /// Sends the section's group levels and, if `press` is set, its bank.
     fn send(&mut self, section: &str, press: bool) {
         let key = section.to_lowercase();
-        let (true, Some(&(bank, levels))) = (self.sink.is_some(), self.table.get(&key)) else {
+        let (true, Some(&(bank, levels))) =
+            (self.sink.is_some() && !self.paused, self.table.get(&key))
+        else {
             self.sent = None;
             return;
         };
@@ -291,6 +299,8 @@ impl Hub {
                 }
             }
         }
+        let resumed = st.paused && !s.lighting_paused;
+        st.paused = s.lighting_paused;
         let table: HashMap<String, Levels> = s
             .section_levels
             .iter()
@@ -307,8 +317,8 @@ impl Hub {
         });
         st.table = table;
         // Inputs save on every keystroke: only a changed bank (or a fresh port) presses the bank again.
-        let press = opened || old.map(|o| o.0) != new.map(|n| n.0);
-        if let Some(c) = current.filter(|_| opened || old != new) {
+        let press = opened || resumed || old.map(|o| o.0) != new.map(|n| n.0);
+        if let Some(c) = current.filter(|_| opened || resumed || old != new) {
             st.send(&c, press);
         }
         opened
@@ -329,6 +339,20 @@ impl Hub {
             }
             st.last = now.map(|(i, s)| (i, s.to_string()));
         }
+    }
+
+    /// Pauses or resumes automatic output. Resuming re-sends the current section as if it had just changed.
+    pub fn set_paused(&self, paused: bool) {
+        let mut st = self.lock();
+        let resumed = st.paused && !paused;
+        st.paused = paused;
+        if let Some(sec) = st.last.as_ref().map(|l| l.1.clone()).filter(|_| resumed) {
+            st.send(&sec, true);
+        }
+    }
+
+    pub fn paused(&self) -> bool {
+        self.lock().paused
     }
 
     /// Forgets the last section, so a stopped bridge's section is never re-sent and a new run starts fresh.
@@ -666,6 +690,47 @@ mod tests {
             3,
             "after driver loss the bank is pressed again"
         );
+    }
+
+    #[test]
+    fn paused_sends_nothing_and_resume_relights_once_with_a_bank_press() {
+        let (open, log, closed) = mock::opener();
+        let hub = Hub::new(open);
+        let mut s = on();
+        s.section_levels.insert(
+            "Verse".into(),
+            SectionCfg {
+                bank: Some(2),
+                groups: [Some(50), None, None, None],
+            },
+        );
+        hub.apply(&s);
+        take(&log);
+        hub.set_paused(true);
+        assert!(hub.paused());
+        hub.section(Some((0, "Verse")));
+        hub.section(Some((1, "Verse"))); // handover
+        hub.nudge();
+        s.section_levels.get_mut("Verse").unwrap().groups[0] = Some(60);
+        s.lighting_paused = true;
+        hub.apply(&s); // config change, port stays open
+        assert!(hub.is_open() && take(&log).is_empty(), "nothing automatic");
+        hub.test_group(1).unwrap();
+        hub.test_bank(3).unwrap();
+        assert_eq!(take(&log).len(), 3, "learn still works while paused");
+        s.lighting_paused = false;
+        hub.apply(&s);
+        let sent = take(&log);
+        assert_eq!(sent[0], [0xB0, 102, 76]);
+        assert!(mock::is_bank_press(&sent[1..], 2), "{sent:?}");
+        hub.set_paused(false);
+        assert!(take(&log).is_empty(), "no second relight");
+        hub.set_paused(true);
+        hub.set_paused(false);
+        let sent = take(&log);
+        assert_eq!(sent[0], [0xB0, 102, 76]);
+        assert!(mock::is_bank_press(&sent[1..], 2), "{sent:?}");
+        assert_eq!(closed.load(Ordering::SeqCst), 0, "port never closed");
     }
 
     fn hub_with_bank_section(bank: u8, seed: u64) -> (Hub, mock::Log) {

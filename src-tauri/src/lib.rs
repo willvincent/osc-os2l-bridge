@@ -81,6 +81,7 @@ impl App {
             None => Snapshot::stopped(guard(&self.error).clone()),
         };
         snap.midi_log = self.midi.log();
+        snap.lighting_paused = self.midi.paused();
         let (midi, save) = (self.midi.warning(), guard(&self.warning).clone());
         snap.warning = [snap.warning.as_str(), &midi, &save]
             .into_iter()
@@ -117,6 +118,15 @@ impl App {
             self.midi.nudge(); // live, running or not
         }
         Ok(())
+    }
+
+    /// Pauses or resumes automatic MIDI lighting: applied at once, then persisted (a failed save is returned but the
+    /// pause still holds until quit).
+    fn set_lighting_paused(&self, paused: bool) -> Result<(), String> {
+        let mut s = guard(&self.settings);
+        s.lighting_paused = paused;
+        self.midi.set_paused(paused);
+        s.save(&self.settings_path)
     }
 
     /// Starts and then saves `s`. Already running is refused first, before anything is validated or saved.
@@ -175,6 +185,11 @@ fn get_settings(state: State<App>) -> Settings {
 #[tauri::command]
 fn save_settings(state: State<App>, settings: Settings) -> Result<(), String> {
     state.save_settings(settings)
+}
+
+#[tauri::command]
+fn set_lighting_paused(state: State<App>, paused: bool) -> Result<(), String> {
+    state.set_lighting_paused(paused)
 }
 
 #[tauri::command(async)]
@@ -284,6 +299,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_settings,
             save_settings,
+            set_lighting_paused,
             start_bridge,
             stop_bridge,
             midi_test,
@@ -509,6 +525,26 @@ mod tests {
             midi_enabled: true,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn lighting_pause_persists_applies_live_and_shows_in_the_snapshot() {
+        let (open, log, _) = midi::mock::opener();
+        let p = cfg("pause");
+        let app = App::init_with(p.clone(), open);
+        app.save_settings(midi_on()).unwrap();
+        midi::mock::take(&log);
+        app.set_lighting_paused(true).unwrap();
+        assert!(app.snapshot().lighting_paused);
+        assert!(Settings::load(&p).lighting_paused, "persisted");
+        app.midi.nudge();
+        assert!(midi::mock::take(&log).is_empty());
+        app.save_settings(Settings {
+            lighting_paused: false,
+            ..midi_on()
+        })
+        .unwrap();
+        assert!(!app.snapshot().lighting_paused, "Settings save applies it");
     }
 
     #[test]

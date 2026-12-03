@@ -234,6 +234,8 @@ pub struct Snapshot {
     pub section_colors: BTreeMap<String, String>,
     /// Recent MIDI messages written to the port, newest last (filled in by the app).
     pub midi_log: Vec<String>,
+    /// Automatic MIDI lighting is paused (filled in by the app).
+    pub lighting_paused: bool,
 }
 
 impl Snapshot {
@@ -253,6 +255,7 @@ impl Snapshot {
             warning: String::new(),
             section_colors: BTreeMap::new(),
             midi_log: vec![],
+            lighting_paused: false,
         }
     }
 }
@@ -453,6 +456,7 @@ impl Engine {
             warning,
             section_colors: guard(&self.section_colors).get(&section_colors::default_plist()),
             midi_log: vec![],
+            lighting_paused: false,
         }
     }
 

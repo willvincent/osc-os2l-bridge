@@ -27,6 +27,7 @@ describe("validate", () => {
     expect(Object.keys(DEFAULTS.sectionLevels)).toEqual(SECTIONS);
     for (const cfg of Object.values(DEFAULTS.sectionLevels)) expect(cfg).toEqual({ bank: null, groups: [100, 100, 100, 100] });
   });
+  test("lighting is not paused by default", () => expect(DEFAULTS.lightingPaused).toBe(false));
   test("settings", () => {
     expect(validate(DEFAULTS)).toEqual({});
     expect(validate({ ...DEFAULTS, decks: 3 }).decks).toBeTruthy();

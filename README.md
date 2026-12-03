@@ -93,6 +93,8 @@ Opt-in (Settings > MIDI > "Send MIDI on section change"). When djay enters a Tra
 
 The virtual port exists whenever the setting is on, whether or not the bridge is running: it is created when you turn the setting on (or when the app opens with it on) and removed when you turn it off or quit. If the port can't be created, a warning is shown and the next save or Start tries again. When the port opens and when the bridge starts, it briefly nudges each Group fader (one step off, then back) so SoundSwitch registers the controls immediately.
 
+MIDI lighting overrides SoundSwitch scripted tracks, even with SoundSwitch's "override scripted tracks" setting off, because the bridge can't tell whether a track has a script. Pause it with the "MIDI lighting" button on the main window (or Settings > MIDI) when playing scripted tracks: nothing automatic is sent while paused (the port stays open, so MIDI learn still works), and resuming re-sends the current section's levels and bank.
+
 | Control | MIDI (channel 1) |
 | --- | --- |
 | Group 1-4 intensity | CC 102, 103, 104, 105 |

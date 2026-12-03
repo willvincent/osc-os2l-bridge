@@ -50,6 +50,16 @@
     }
   }
 
+  async function toggleLighting() {
+    const paused = !status.lightingPaused;
+    try {
+      await invoke("set_lighting_paused", { paused });
+      settings.lightingPaused = paused; // so Start and Settings keep sending the current value
+    } catch (e) {
+      formError = String(e);
+    }
+  }
+
   async function closeSettings() {
     view = "main";
     await tick();
@@ -132,6 +142,12 @@
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" /></svg>
       </button>
     </header>
+
+    {#if settings.midiEnabled}
+      <button class="lighting" class:paused={status.lightingPaused} aria-pressed={status.lightingPaused} onclick={toggleLighting} title="Pause when playing scripted tracks; SoundSwitch scripts are overridden by MIDI lighting">
+        MIDI lighting: {status.lightingPaused ? "Paused" : "On"}
+      </button>
+    {/if}
 
     <button class="primary big" class:stop={status.running} onclick={toggle} disabled={busy || !loaded || (!status.running && invalid)}>
       {status.running ? "Stop" : "Start"}
@@ -224,6 +240,8 @@
   .searching .dot, .reconnecting .dot { background: var(--warn); }
   .big { width: 100%; padding: var(--s3) var(--s4); font-size: 16px; }
   .primary.stop { background: var(--card); color: var(--text); border-color: var(--muted); }
+  .lighting { width: 100%; }
+  .lighting.paused { border-color: var(--warn); color: var(--warn); font-weight: 600; }
   .hint { color: var(--muted); font-size: 13px; }
   .notice { display: flex; gap: var(--s2); align-items: flex-start; padding: var(--s2) var(--s3); border-radius: var(--r); border: 1px solid var(--line); border-left-width: 4px; background: var(--card); }
   .notice.error { border-left-color: var(--bad); }
