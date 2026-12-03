@@ -91,7 +91,7 @@ Settings has four tabs: Connection, MIDI, Sections and Advanced. Connection and 
 
 Opt-in (Settings > MIDI > "Send MIDI on section change"). When djay enters a TrackSense section on the deck that drives the beat clock, the bridge sends MIDI on a virtual port named "OSC to OS2L Bridge". Each section can set the four Group intensity faders (percent, 0-100) and/or pick one of SoundSwitch's four autoloop banks (1 Dynamic, 2 Upbeat, 3 Smooth, 4 Random), which plays a random autoloop from that bank. Blank cells send nothing; groups are sent first, then the bank. Sections on other decks are ignored. Edit the table in Settings > Sections. By default every section sets all four groups to 100% and presses no bank; "Reset to defaults" on that tab restores this.
 
-The virtual port exists whenever the setting is on, whether or not the bridge is running: it is created when you turn the setting on (or when the app opens with it on) and removed when you turn it off or quit. If the port can't be created, a warning is shown and the next save or Start tries again.
+The virtual port exists whenever the setting is on, whether or not the bridge is running: it is created when you turn the setting on (or when the app opens with it on) and removed when you turn it off or quit. If the port can't be created, a warning is shown and the next save or Start tries again. When the port opens and when the bridge starts, it briefly nudges each Group fader (one step off, then back) so SoundSwitch registers the controls immediately.
 
 | Control | MIDI (channel 1) |
 | --- | --- |

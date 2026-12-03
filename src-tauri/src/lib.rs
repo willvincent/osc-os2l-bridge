@@ -61,7 +61,9 @@ impl App {
             lifecycle: Mutex::new(()),
             midi: Arc::new(Hub::new(open_midi)),
         };
-        app.midi.apply(&settings);
+        if app.midi.apply(&settings) {
+            app.midi.nudge();
+        }
         if settings.auto_start {
             let _ = app.start(&settings);
         }
@@ -111,7 +113,9 @@ impl App {
         s.save(&self.settings_path)?;
         *guard(&self.settings) = s.clone();
         guard(&self.warning).clear();
-        self.midi.apply(&s); // live, running or not
+        if self.midi.apply(&s) {
+            self.midi.nudge(); // live, running or not
+        }
         Ok(())
     }
 
@@ -141,6 +145,7 @@ impl App {
         *guard(&self.settings) = s.clone();
         *guard(&self.warning) = s.save(&self.settings_path).err().unwrap_or_default();
         self.midi.apply(s); // retries a port that failed to open
+        self.midi.nudge(); // SoundSwitch is likely already running
         Ok(())
     }
 
@@ -514,6 +519,7 @@ mod tests {
         assert!(app.midi.test_group(1).unwrap_err().contains("Turn on"));
         app.save_settings(midi_on()).unwrap();
         assert!(app.midi.is_open(), "opened on save, bridge stopped");
+        assert_eq!(midi::mock::take(&log).len(), 8, "connect nudge");
         app.midi.test_group(3).unwrap();
         app.midi.test_bank(2).unwrap();
         assert_eq!(

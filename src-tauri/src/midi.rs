@@ -183,6 +183,23 @@ impl State {
         ));
     }
 
+    /// Wiggles each group CC (one step off, then the target: the active section's level, else full) because
+    /// SoundSwitch ignores a mapped fader until it has seen it move. `last` and `sent` stay as they are: the
+    /// targets are what that section's relight would send, so nothing is stale and no bank is pressed.
+    fn nudge(&mut self) {
+        let levels = self
+            .last
+            .as_ref()
+            .and_then(|(_, s)| self.table.get(&s.to_lowercase()))
+            .map(|l| l.1);
+        for (i, cc) in GROUP_CC.iter().enumerate() {
+            let target = levels.and_then(|l| l[i]).unwrap_or(127);
+            let off = if target == 127 { 126 } else { target + 1 };
+            self.cc("connect nudge", *cc, off);
+            self.cc("connect nudge", *cc, target);
+        }
+    }
+
     /// Sends the section's group levels and, if `press` is set, its bank.
     fn send(&mut self, section: &str, press: bool) {
         let key = section.to_lowercase();
@@ -254,8 +271,8 @@ impl Hub {
 
     /// Opens or closes the port to match `s.midi_enabled` and takes its table. A failed open is kept as a
     /// warning and retried on the next call. If the port just opened or the current section's entry changed,
-    /// that section is re-sent once (other edits do not re-press a bank).
-    pub fn apply(&self, s: &Settings) {
+    /// that section is re-sent once (other edits do not re-press a bank). Returns true if the port just opened.
+    pub fn apply(&self, s: &Settings) -> bool {
         let mut st = self.lock();
         let mut opened = false;
         if !s.midi_enabled {
@@ -294,6 +311,7 @@ impl Hub {
         if let Some(c) = current.filter(|_| opened || old != new) {
             st.send(&c, press);
         }
+        opened
     }
 
     /// The driving deck and its section; sends that section's messages when this differs from last time.
@@ -318,6 +336,11 @@ impl Hub {
         let mut st = self.lock();
         st.last = None;
         st.sent = None;
+    }
+
+    /// Nudges the group faders if the port is open (no-op otherwise); for when the bridge starts.
+    pub fn nudge(&self) {
+        self.lock().nudge();
     }
 
     pub fn warning(&self) -> String {
@@ -740,5 +763,54 @@ mod tests {
             "{}",
             l[1]
         );
+    }
+
+    #[test]
+    fn nudge_wiggles_each_group_then_lands_on_the_target() {
+        let (open, log, _) = mock::opener();
+        let hub = Hub::new(open);
+        hub.nudge();
+        assert!(take(&log).is_empty(), "closed port: no-op");
+        let mut s = on();
+        s.section_levels.insert(
+            "Verse".into(),
+            SectionCfg {
+                bank: Some(1),
+                groups: [Some(100), Some(0), Some(50), None],
+            },
+        );
+        assert!(hub.apply(&s), "port just opened");
+        hub.nudge();
+        let full = |cc| [[0xB0, cc, 126], [0xB0, cc, 127]];
+        let want: Vec<[u8; 3]> = GROUP_CC.iter().flat_map(|c| full(*c)).collect();
+        assert_eq!(take(&log), want, "no section: full, no notes");
+        hub.nudge();
+        assert_eq!(take(&log), want, "again is fine");
+        assert!(hub.log().last().unwrap().contains("[connect nudge]"));
+        hub.section(Some((0, "Verse")));
+        take(&log);
+        hub.nudge();
+        let c = |cc, v| [0xB0, cc, v];
+        assert_eq!(
+            take(&log),
+            [
+                c(102, 126),
+                c(102, 127),
+                c(103, 1),
+                c(103, 0),
+                c(104, 65),
+                c(104, 64),
+                c(105, 126),
+                c(105, 127)
+            ],
+            "targets follow the active section; an unset group is full"
+        );
+        hub.section(Some((0, "Verse")));
+        assert!(take(&log).is_empty(), "same section: nothing re-sent");
+        hub.section(Some((1, "Verse")));
+        assert_eq!(take(&log).len(), 3, "handover relights levels, no bank");
+        hub.apply(&Settings::default());
+        hub.nudge();
+        assert!(take(&log).is_empty(), "disabled: no-op");
     }
 }
