@@ -1,9 +1,9 @@
-# OSC → OS2L Bridge
+# OSC to OS2L Bridge
 
 A small macOS app that lets djay Pro 6 drive SoundSwitch. djay Pro 6 sends its playback state as OSC over UDP. SoundSwitch only listens to a few DJ programs over OS2L, a JSON-over-TCP protocol. The bridge translates between the two, so SoundSwitch treats djay as if it were VirtualDJ.
 
 ```
-djay Pro 6 --OSC/UDP--> OSC → OS2L Bridge --OS2L/TCP--> SoundSwitch
+djay Pro 6 --OSC/UDP--> OSC to OS2L Bridge --OS2L/TCP--> SoundSwitch
                                                         (sees "VirtualDJ")
 ```
 
@@ -44,14 +44,14 @@ djay Pro 6 --OSC/UDP--> OSC → OS2L Bridge --OS2L/TCP--> SoundSwitch
 
 ### Local Network permission
 
-The first time you press Start, macOS asks whether the app may find and connect to devices on your local network. Allow it. Without it, discovery finds nothing. You can change this later in System Settings → Privacy & Security → Local Network.
+The first time you press Start, macOS asks whether the app may find and connect to devices on your local network. Allow it. Without it, discovery finds nothing. You can change this later in System Settings > Privacy & Security > Local Network.
 
 ### Opening an unsigned build
 
 Until a notarized build exists, macOS Gatekeeper will refuse the first launch.
 
 1. Try to open the app once, then dismiss the warning.
-2. Open System Settings → Privacy & Security, scroll to the message about the app, and click **Open Anyway**.
+2. Open System Settings > Privacy & Security, scroll to the message about the app, and click **Open Anyway**.
 3. Older route: right-click the app in Finder and choose **Open**.
 
 ## Scripted songs
