@@ -25,7 +25,7 @@ function snapshot() {
     service: state === "searching" ? "" : "Fake SoundSwitch", oscMsgsPerSec: q.get("state") === "idle" ? 0 : 42,
     lastOscAgeSecs: q.get("state") === "idle" ? null : 0.3, decks, crossfader: 0.5 + 0.5 * Math.sin(t / 2), reconnects: Math.floor(t / 20),
     sectionColors: { Chorus: "#eb143a" },
-    midiLog: settings.midiEnabled ? ["#1 12:00:00.100Z B0 66 7F  CC 102 = 127 (Group 1)  [Verse]", "#2 12:00:00.100Z B0 67 00  CC 103 = 0 (Group 2)  [Verse]", "#3 12:00:00.101Z 90 3C 7F  Note 60 on (Bank 1)  [Verse]", "#4 12:00:00.101Z 80 3C 00  Note 60 off (Bank 1)  [Verse]"] : [],
+    midiLog: settings.midiEnabled ? ["#1 12:00:00.100Z B0 66 7F  CC 102 = 127 (Group 1)  [Verse]", "#2 12:00:00.100Z B0 67 00  CC 103 = 0 (Group 2)  [Verse]", "#3 12:00:00.101Z 90 05 7F  Note 5 on (Bank 1, autoloop 6)  [Verse]", "#4 12:00:00.101Z 80 05 00  Note 5 off (Bank 1, autoloop 6)  [Verse]"] : [],
     lastError: "", warning: q.has("warn") ? "djay library database not found at /fake/path" : "",
   };
 }

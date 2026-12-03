@@ -176,14 +176,14 @@
         <h2>MIDI learn</h2>
         <div class="card">
           <ol class="steps">
-            <li>In SoundSwitch, right-click a Group Intensity fader or an Autoloop Bank button.</li>
+            <li>In SoundSwitch, right-click a Group Intensity fader or an Autoloop button (the first one of a bank is enough to try it).</li>
             <li>Choose to map it to MIDI.</li>
             <li>Click the matching button here.</li>
           </ol>
           <div class="learn">
             <span class="lbl">Groups</span>
             <div class="btns">{#each [1, 2, 3, 4] as g}<button aria-label="Send Group {g}" onclick={() => midiTest("group", g)}>G{g}</button>{/each}</div>
-            <span class="lbl">Autoloop banks</span>
+            <span class="lbl">Autoloop 1 of each bank</span>
             <div class="btns">{#each [1, 2, 3, 4] as b}<button aria-label="Send Bank {b}" onclick={() => midiTest("bank", b)}>{b}</button>{/each}</div>
           </div>
           {#if testMsg}<p class="help err" role="alert">{testMsg}</p>{/if}
@@ -204,7 +204,7 @@
     <div class="body">
       {#if !settings.midiEnabled}<p class="help off">Section lighting is off. Turn it on in the MIDI tab.</p>{/if}
       <div class="toolbar">
-        <p class="help">Autoloop banks: 1 Dynamic, 2 Upbeat, 3 Smooth, 4 Random. Blank sends nothing. Uses the deck that drives the beat clock.</p>
+        <p class="help">Bank N plays a random autoloop from bank N (32 autoloops each): 1 Dynamic, 2 Upbeat, 3 Smooth, 4 Random. Blank sends nothing. Uses the deck that drives the beat clock.</p>
         <button class="small" onclick={resetSections}>Reset to defaults</button>
       </div>
       <div class="table">

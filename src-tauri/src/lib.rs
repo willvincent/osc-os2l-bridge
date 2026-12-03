@@ -501,7 +501,7 @@ mod tests {
         app.midi.test_bank(2).unwrap();
         assert_eq!(
             midi::mock::take(&log),
-            [[0xB0, 104, 127], [0x90, 61, 127], [0x80, 61, 0]]
+            [[0xB0, 104, 127], [0x90, 32, 127], [0x80, 32, 0]]
         );
         app.save_settings(Settings::default()).unwrap();
         assert!(!app.midi.is_open());

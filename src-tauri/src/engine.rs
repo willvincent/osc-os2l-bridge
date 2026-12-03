@@ -710,15 +710,14 @@ mod tests {
         play(&mut t, 1, 1.0);
         let (a, v) = seg(1, "Bridge"); // bank only
         t.observe(&a, &v);
-        assert_eq!(take(&log), [[0x90, 61, 127], [0x80, 61, 0]]);
+        assert!(crate::midi::mock::is_bank_press(&take(&log), 2));
         t.observe(&a, &v);
         assert!(take(&log).is_empty(), "change-only");
         let (a, v) = seg(1, "Break"); // groups first, then the bank
         t.observe(&a, &v);
-        assert_eq!(
-            take(&log),
-            [[0xB0, 102, 127], [0x90, 62, 127], [0x80, 62, 0]]
-        );
+        let sent = take(&log);
+        assert_eq!(sent[0], [0xB0, 102, 127]);
+        assert!(crate::midi::mock::is_bank_press(&sent[1..], 3));
         let (a, v) = seg(1, "Verse"); // groups only: no note
         t.observe(&a, &v);
         assert!(take(&log).iter().all(|m| m[0] == 0xB0));
@@ -786,7 +785,7 @@ mod tests {
         );
         let (a, v) = seg(1, "Chorus");
         t.observe(&a, &v);
-        assert_eq!(take(&log)[4..], [[0x90, 63, 127], [0x80, 63, 0]]);
+        assert!(crate::midi::mock::is_bank_press(&take(&log)[4..], 4));
     }
 
     #[test]

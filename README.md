@@ -89,20 +89,25 @@ Settings has four tabs: Connection, MIDI, Sections and Advanced. Connection and 
 
 ## Section lighting (MIDI)
 
-Opt-in (Settings > MIDI > "Send MIDI on section change"). When djay enters a TrackSense section on the deck that drives the beat clock, the bridge sends MIDI on a virtual port named "OSC to OS2L Bridge". Each section can set the four Group intensity faders (percent, 0-100) and/or press one of SoundSwitch's four Autoloop Bank buttons (1 Dynamic, 2 Upbeat, 3 Smooth, 4 Random). Blank cells send nothing; groups are sent first, then the bank. Sections on other decks are ignored. Edit the table in Settings > Sections. By default every section sets all four groups to 100% and presses no bank; "Reset to defaults" on that tab restores this.
+Opt-in (Settings > MIDI > "Send MIDI on section change"). When djay enters a TrackSense section on the deck that drives the beat clock, the bridge sends MIDI on a virtual port named "OSC to OS2L Bridge". Each section can set the four Group intensity faders (percent, 0-100) and/or pick one of SoundSwitch's four autoloop banks (1 Dynamic, 2 Upbeat, 3 Smooth, 4 Random), which plays a random autoloop from that bank. Blank cells send nothing; groups are sent first, then the bank. Sections on other decks are ignored. Edit the table in Settings > Sections. By default every section sets all four groups to 100% and presses no bank; "Reset to defaults" on that tab restores this.
 
 The virtual port exists whenever the setting is on, whether or not the bridge is running: it is created when you turn the setting on (or when the app opens with it on) and removed when you turn it off or quit. If the port can't be created, a warning is shown and the next save or Start tries again.
 
 | Control | MIDI (channel 1) |
 | --- | --- |
 | Group 1-4 intensity | CC 102, 103, 104, 105 |
-| Bank 1-4 | notes 60, 61, 62, 63 (C4 to D#4) |
+| Bank 1 Dynamic | notes 0-31 (autoloops 1-32) |
+| Bank 2 Upbeat | notes 32-63 (autoloops 33-64) |
+| Bank 3 Smooth | notes 64-95 (autoloops 65-96) |
+| Bank 4 Random | notes 96-127 (autoloops 97-128) |
 
-A bank is a momentary press: note on (velocity 127) immediately followed by note off. You may need to pick the matching mapping type for those buttons in SoundSwitch.
+Notes 0-127 on channel 1 map to SoundSwitch's 128 individual autoloop buttons (AutoLoops 1-128, four banks of 32). When a section selects a bank, the bridge presses one note chosen at random from that bank's range, never the same note twice in a row for that bank. Each press is momentary: note on (velocity 127) immediately followed by note off. You may need to pick the matching mapping type for those buttons in SoundSwitch.
 
-Mapping (the bridge does not need to be running): right-click a control in SoundSwitch (a Group Intensity fader or an Autoloop Bank button), choose to map it to MIDI, then click the matching "Send Group N" or "Send Bank N" button in Settings > MIDI. Repeat for each control.
+For the bank feature to work, all 128 notes must be mapped to the matching Autoloop buttons in SoundSwitch (note N to autoloop N+1). A mapping file export is planned. To try it first, map just one note per bank: the "Autoloop 1 of each bank" learn buttons send notes 0, 32, 64 and 96; a section then only triggers autoloops that are mapped.
 
-Example: Chorus = Bank 2, Group 1 at 100%, Groups 3 and 4 at 0%. Whenever the driving deck enters a Chorus, the bridge sets those three groups and presses Bank 2.
+Mapping (the bridge does not need to be running): right-click a control in SoundSwitch (a Group Intensity fader or an Autoloop button), choose to map it to MIDI, then click the matching "Send Group N" button, or the "Send Bank N" button for the first autoloop of that bank in Settings > MIDI. Repeat for each control.
+
+Example: Chorus = Bank 2, Group 1 at 100%, Groups 3 and 4 at 0%. Whenever the driving deck enters a Chorus, the bridge sets those three groups and plays a random autoloop from Bank 2.
 
 Warning: this overrides manual changes in SoundSwitch. Changes to the table apply live: the next section change uses them, and if you edit the section that is playing now, it is sent again once. If SoundSwitch doesn't see the port, try restarting it.
 

@@ -11,8 +11,37 @@ pub const PORT_NAME: &str = "OSC to OS2L Bridge";
 /// Group 1-4 intensity. CC 102-105 are undefined in the MIDI spec, so they collide with nothing.
 pub const GROUP_CC: [u8; 4] = [102, 103, 104, 105];
 
-/// Autoloop Bank 1-4 buttons: notes C4..D#4.
-pub const BANK_NOTE: [u8; 4] = [60, 61, 62, 63];
+/// Autoloops per bank. Note N on channel 1 is SoundSwitch autoloop N (0-127): bank k (1-4) owns notes
+/// 32*(k-1) ..= 32*(k-1)+31.
+const BANK_SIZE: u8 = 32;
+
+/// xorshift64*: enough randomness for picking an autoloop, no crate needed.
+pub struct Rng(u64);
+
+impl Rng {
+    pub fn seeded(seed: u64) -> Rng {
+        Rng(seed | 1) // xorshift must not start at 0
+    }
+
+    fn from_clock() -> Rng {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::time::{SystemTime, UNIX_EPOCH};
+        static COUNT: AtomicU64 = AtomicU64::new(0);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() as u64);
+        let n = COUNT.fetch_add(1, Ordering::Relaxed);
+        Rng::seeded(nanos ^ n.wrapping_mul(0x9E37_79B9_7F4A_7C15))
+    }
+
+    /// A value in `0..n` (`n` > 0); the modulo bias is negligible for n <= 32.
+    pub fn next(&mut self, n: u8) -> u8 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        ((self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 33) % u64::from(n)) as u8
+    }
+}
 
 pub trait MidiSink {
     /// Control change on channel 1.
@@ -63,7 +92,6 @@ pub fn open() -> Result<Sink, String> {
 /// (autoloop bank 1-4, CC value per group)
 type Levels = (Option<u8>, [Option<u8>; 4]);
 
-#[derive(Default)]
 struct State {
     sink: Option<Sink>,
     /// lowercase section name -> what it sends
@@ -76,6 +104,25 @@ struct State {
     /// The last `LOG_LEN` messages written to the port, oldest first.
     log: VecDeque<String>,
     seq: u64,
+    rng: Rng,
+    /// Last note pressed per bank, so a bank never repeats its previous autoloop back to back.
+    last_note: [Option<u8>; 4],
+}
+
+impl Default for State {
+    fn default() -> State {
+        State {
+            sink: None,
+            table: HashMap::new(),
+            last: None,
+            sent: None,
+            warning: String::new(),
+            log: VecDeque::new(),
+            seq: 0,
+            rng: Rng::from_clock(),
+            last_note: [None; 4],
+        }
+    }
 }
 
 const LOG_LEN: usize = 12;
@@ -100,20 +147,22 @@ impl State {
             return;
         };
         sink.press(note);
-        let bank = BANK_NOTE
-            .iter()
-            .position(|n| *n == note)
-            .map_or(0, |i| i + 1);
-        self.record(
-            src,
-            [0x90, note, 127],
-            format!("Note {note} on (Bank {bank})"),
-        );
-        self.record(
-            src,
-            [0x80, note, 0],
-            format!("Note {note} off (Bank {bank})"),
-        );
+        let (bank, loop_no) = (note / BANK_SIZE + 1, note % BANK_SIZE + 1);
+        let what = format!("(Bank {bank}, autoloop {loop_no})");
+        self.record(src, [0x90, note, 127], format!("Note {note} on {what}"));
+        self.record(src, [0x80, note, 0], format!("Note {note} off {what}"));
+    }
+
+    /// A random autoloop note of `bank` (1-4), never the one this bank pressed last.
+    fn pick(&mut self, bank: u8) -> u8 {
+        let i = usize::from(bank - 1);
+        let base = (bank - 1) * BANK_SIZE;
+        let mut k = self.rng.next(BANK_SIZE - 1);
+        if self.last_note[i].is_some_and(|n| n - base <= k) {
+            k += 1; // skip over the last note
+        }
+        self.last_note[i] = Some(base + k);
+        base + k
     }
 
     fn record(&mut self, src: &str, raw: [u8; 3], what: String) {
@@ -146,9 +195,9 @@ impl State {
                 self.cc(section, *cc, v);
             }
         }
-        let note = bank.and_then(|b| BANK_NOTE.get(usize::from(b).wrapping_sub(1)));
-        if let Some(n) = note.filter(|_| press) {
-            self.press(section, *n);
+        if let Some(b) = bank.filter(|b| press && (1..=4).contains(b)) {
+            let note = self.pick(b);
+            self.press(section, note);
         }
         self.sent = Some(key);
     }
@@ -189,6 +238,14 @@ impl Hub {
             #[cfg(test)]
             calls: Default::default(),
         }
+    }
+
+    /// A hub whose autoloop picks are reproducible.
+    #[cfg(test)]
+    pub fn seeded(open: Opener, seed: u64) -> Hub {
+        let hub = Hub::new(open);
+        hub.lock().rng = Rng::seeded(seed);
+        hub
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -288,11 +345,13 @@ impl Hub {
         Ok(())
     }
 
-    /// Presses autoloop bank `bank` (1-4) once (note on, note off), so SoundSwitch's MIDI mapping can capture it.
+    /// Presses the first autoloop of bank `bank` (1-4) once (note on, note off), so SoundSwitch's MIDI mapping can
+    /// capture it.
     pub fn test_bank(&self, bank: u8) -> Result<(), String> {
-        let note = *BANK_NOTE
-            .get(usize::from(bank).wrapping_sub(1))
-            .ok_or("Bank must be 1 to 4")?;
+        if !(1..=4).contains(&bank) {
+            return Err("Bank must be 1 to 4".into());
+        }
+        let note = (bank - 1) * BANK_SIZE;
         let mut st = self.lock();
         st.port()?;
         st.press("learn", note);
@@ -341,6 +400,12 @@ pub mod mock {
         Box::new(|| Err("no CoreMIDI".into()))
     }
 
+    /// True if `m` is one momentary press (note on then off) of a single autoloop note in bank `bank` (1-4).
+    pub fn is_bank_press(m: &[[u8; 3]], bank: u8) -> bool {
+        let lo = 32 * (bank - 1);
+        matches!(m, [[0x90, n, 127], [0x80, n2, 0]] if n == n2 && (lo..lo + 32).contains(n))
+    }
+
     pub fn take(log: &Log) -> Vec<[u8; 3]> {
         std::mem::take(&mut *log.lock().unwrap())
     }
@@ -383,16 +448,18 @@ mod tests {
         hub.test_group(4).unwrap();
         assert_eq!(take(&log), [[0xB0, 103, 127], [0xB0, 105, 127]]);
         assert!(hub.test_group(0).is_err() && hub.test_group(5).is_err());
-        hub.test_bank(1).unwrap();
-        hub.test_bank(4).unwrap();
+        for b in 1..=4 {
+            hub.test_bank(b).unwrap();
+        }
+        let first_notes = [0, 32, 64, 96];
+        let want: Vec<[u8; 3]> = first_notes
+            .iter()
+            .flat_map(|n| [[0x90, *n, 127], [0x80, *n, 0]])
+            .collect();
         assert_eq!(
             take(&log),
-            [
-                [0x90, 60, 127],
-                [0x80, 60, 0],
-                [0x90, 63, 127],
-                [0x80, 63, 0]
-            ]
+            want,
+            "learn sends the first autoloop of each bank"
         );
         assert!(hub.test_bank(0).is_err() && hub.test_bank(5).is_err());
         hub.apply(&Settings::default());
@@ -415,17 +482,17 @@ mod tests {
         );
         hub.apply(&s);
         hub.section(Some((0, "Verse")));
+        let sent = take(&log);
         assert_eq!(
-            take(&log),
+            sent[..4],
             [
                 [0xB0, 102, 127],
                 [0xB0, 103, 0],
                 [0xB0, 104, 0],
-                [0xB0, 105, 0],
-                [0x90, 60, 127],
-                [0x80, 60, 0]
+                [0xB0, 105, 0]
             ]
         );
+        assert!(mock::is_bank_press(&sent[4..], 1), "{sent:?}");
         let l = hub.log();
         assert_eq!(l.len(), 6);
         assert!(
@@ -433,7 +500,15 @@ mod tests {
             "{}",
             l[1]
         );
-        assert!(l[4].contains("90 3C 7F  Note 60 on (Bank 1)"), "{}", l[4]);
+        let note = sent[4][1];
+        assert!(
+            l[4].contains(&format!(
+                "90 {note:02X} 7F  Note {note} on (Bank 1, autoloop {})",
+                note + 1
+            )),
+            "{}",
+            l[4]
+        );
         for _ in 0..3 {
             hub.test_bank(2).unwrap();
         }
@@ -503,11 +578,9 @@ mod tests {
         let verse = s.section_levels.get_mut("Verse").unwrap();
         verse.bank = Some(2);
         hub.apply(&s);
-        assert_eq!(
-            take(&log),
-            [[0xB0, 102, 0], [0x90, 61, 127], [0x80, 61, 0]],
-            "a new bank is pressed"
-        );
+        let sent = take(&log);
+        assert_eq!(sent[0], [0xB0, 102, 0]);
+        assert!(mock::is_bank_press(&sent[1..], 2), "a new bank is pressed");
         s.section_levels.get_mut("Verse").unwrap().groups[0] = Some(7);
         hub.apply(&s);
         assert_eq!(
@@ -546,7 +619,6 @@ mod tests {
         );
         hub.apply(&s);
         let ccs = [[0xB0, 102, 0]];
-        let press = [[0x90, 60, 127], [0x80, 60, 0]];
         hub.section(Some((0, "Chorus")));
         assert_eq!(take(&log).len(), 3);
         hub.section(Some((1, "chorus")));
@@ -554,11 +626,9 @@ mod tests {
         hub.section(Some((1, "Verse")));
         take(&log); // verse
         hub.section(Some((0, "Chorus")));
-        assert_eq!(
-            take(&log),
-            [ccs.as_slice(), press.as_slice()].concat(),
-            "different section: CCs and bank"
-        );
+        let sent = take(&log);
+        assert_eq!(sent[..1], ccs, "different section: CCs and bank");
+        assert!(mock::is_bank_press(&sent[1..], 1));
         hub.section(Some((0, "")));
         hub.section(Some((0, "Chorus")));
         assert_eq!(
@@ -572,6 +642,103 @@ mod tests {
             take(&log).len(),
             3,
             "after driver loss the bank is pressed again"
+        );
+    }
+
+    fn hub_with_bank_section(bank: u8, seed: u64) -> (Hub, mock::Log) {
+        let (open, log, _) = mock::opener();
+        let hub = Hub::seeded(open, seed);
+        let mut s = on();
+        for (name, b) in [("Verse", bank), ("Chorus", bank)] {
+            s.section_levels.insert(
+                name.into(),
+                SectionCfg {
+                    bank: Some(b),
+                    groups: [None; 4],
+                },
+            );
+        }
+        hub.apply(&s);
+        (hub, log)
+    }
+
+    /// Alternates two sections so every call presses the bank; returns the notes pressed.
+    fn presses(hub: &Hub, log: &mock::Log, n: usize) -> Vec<u8> {
+        (0..n)
+            .map(|i| {
+                hub.section(Some((0, if i % 2 == 0 { "Verse" } else { "Chorus" })));
+                take(log)[0][1]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn bank_notes_stay_in_range_never_repeat_and_reach_all_32() {
+        for bank in 1..=4u8 {
+            let (hub, log) = hub_with_bank_section(bank, 7 * u64::from(bank));
+            let notes = presses(&hub, &log, 2000);
+            let lo = 32 * (bank - 1);
+            assert!(
+                notes.iter().all(|n| (lo..lo + 32).contains(n)),
+                "bank {bank}"
+            );
+            assert!(
+                notes.windows(2).all(|w| w[0] != w[1]),
+                "bank {bank} repeated"
+            );
+            let seen: std::collections::HashSet<_> = notes.iter().collect();
+            assert_eq!(seen.len(), 32, "bank {bank} reaches every autoloop");
+        }
+    }
+
+    #[test]
+    fn each_bank_remembers_its_own_last_note() {
+        let (open, log, _) = mock::opener();
+        let hub = Hub::seeded(open, 99);
+        let mut s = on();
+        for (name, b) in [("Verse", 1), ("Chorus", 2), ("Drop", 1)] {
+            s.section_levels.insert(
+                name.into(),
+                SectionCfg {
+                    bank: Some(b),
+                    groups: [None; 4],
+                },
+            );
+        }
+        hub.apply(&s);
+        let mut last = [None::<u8>; 3];
+        for i in 0..600 {
+            // Verse and Drop share bank 1; Chorus (bank 2) sits between them.
+            let k = i % 3;
+            hub.section(Some((0, ["Verse", "Chorus", "Drop"][k])));
+            let note = take(&log)[0][1];
+            let bank_idx = usize::from(note >= 32);
+            let prev = [last[0], last[1], last[0]][k];
+            assert_ne!(Some(note), prev, "step {i}");
+            last[if bank_idx == 0 { 0 } else { 1 }] = Some(note);
+        }
+    }
+
+    #[test]
+    fn bank_press_log_text() {
+        let (hub, log) = hub_with_bank_section(2, 1);
+        hub.section(Some((0, "Verse")));
+        let note = take(&log)[0][1];
+        let l = hub.log();
+        let n = note - 31;
+        assert!(
+            l[0].contains(&format!(
+                "90 {note:02X} 7F  Note {note} on (Bank 2, autoloop {n})  [Verse]"
+            )),
+            "{}",
+            l[0]
+        );
+        assert!(
+            l[1].contains(&format!(
+                "80 {note:02X} 00  Note {note} off (Bank 2, autoloop {n})  [Verse]"
+            )),
+            "{}",
+            l[1]
         );
     }
 }
