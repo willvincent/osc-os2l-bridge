@@ -26,6 +26,8 @@ struct Deck {
     artist: String,
     playing: bool,
     bpm: f64,
+    /// `song/bpm`: the track's tempo, used while `playback/bpm` is 0 or unseen.
+    song_bpm: f64,
     /// Line fader as last seen; the translator assumes 1.0 until djay sends one.
     line: Option<f64>,
     /// Playhead and track length in seconds (`playback/time`, `song/duration`; 0 duration = unknown).
@@ -38,6 +40,16 @@ struct Deck {
 
 impl Deck {
     /// Playhead as a 0..1 fraction of the track; None while the length is unknown.
+    /// The tempo that picks a BPM range table: the playing tempo, else the track's, in 0.1 steps (0 = unknown).
+    fn effective_bpm(&self) -> f64 {
+        let b = if self.bpm > 0.0 {
+            self.bpm
+        } else {
+            self.song_bpm
+        };
+        (b * 10.0).round() / 10.0
+    }
+
     fn position(&self) -> Option<f64> {
         (self.duration > 0.0).then(|| (self.time / self.duration).clamp(0.0, 1.0))
     }
@@ -97,6 +109,7 @@ impl Tap {
                 d.title.clear();
                 d.artist.clear();
                 d.bpm = 0.0;
+                d.song_bpm = 0.0;
                 d.time = 0.0;
                 d.duration = 0.0;
                 d.section.clear();
@@ -108,6 +121,7 @@ impl Tap {
             ("playback/segment/type", _) => d.section.clear(),
             ("playback/playing", _) => d.playing = num(args).is_some_and(|v| v > 0.5),
             ("playback/bpm", _) => d.bpm = num(args).map_or(d.bpm, |v| v.max(0.0)),
+            ("song/bpm", _) => d.song_bpm = num(args).map_or(d.song_bpm, |v| v.max(0.0)),
             ("lineFader", _) => {
                 d.line = num(args).or(d.line);
             }
@@ -142,6 +156,7 @@ impl Tap {
         self.hub.section_scripted(
             self.driver.map(|i| (i, self.decks[i].section.as_str())),
             scripted,
+            self.driver.map_or(0.0, |i| self.decks[i].effective_bpm()),
         );
     }
 
@@ -1330,5 +1345,52 @@ mod tests {
         assert!(snap.last_osc_age_secs.is_some());
         assert!(!e.failed());
         assert_eq!(e.stop(), None);
+    }
+
+    #[test]
+    fn tempo_picks_a_range_table_only_at_a_section_message() {
+        let (open, log, _) = mock::opener();
+        let hub = Arc::new(Hub::new(open));
+        let verse = |pct| {
+            BTreeMap::from([(
+                "Verse".to_string(),
+                SectionCfg {
+                    groups: [Some(pct), None, None, None],
+                    ..Default::default()
+                },
+            )])
+        };
+        hub.apply(&Settings {
+            midi_enabled: true,
+            section_levels: verse(100),
+            bpm_ranges: vec![crate::settings::BpmRange {
+                min: Some(120.0),
+                max: None,
+                sections: verse(50),
+            }],
+            ..Default::default()
+        });
+        let mut t = Tap {
+            followed: 4,
+            hub,
+            ..Default::default()
+        };
+        play(&mut t, 1, 1.0);
+        t.observe("/djay/turntable1/song/bpm", &[Arg::F(128.0)]); // fallback while playback/bpm is unseen
+        let (a, v) = seg(1, "Verse");
+        t.observe(&a, &v);
+        assert_eq!(take(&log), [[0xB0, 102, 64]]);
+        t.observe("/djay/turntable1/playback/bpm", &[Arg::F(100.0)]); // playback/bpm wins, but only later
+        t.observe("/djay/turntable1/playback/bpm", &[Arg::F(125.0)]);
+        t.observe("/djay/mixer/crossfader", &[Arg::F(0.5)]);
+        assert!(take(&log).is_empty(), "a tempo ride alone sends nothing");
+        t.observe("/djay/turntable1/playback/bpm", &[Arg::F(100.0)]);
+        t.observe(&a, &[Arg::S("Chorus".into())]);
+        t.observe(&a, &v);
+        assert_eq!(
+            take(&log),
+            [[0xB0, 102, 127]],
+            "playback/bpm 100 beats song/bpm 128"
+        );
     }
 }

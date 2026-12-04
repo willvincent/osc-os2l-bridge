@@ -3,8 +3,8 @@
 //! The port belongs to the app-wide `Hub`, not to the bridge: it exists whenever the feature is on, so the section table
 //! applies live whether or not the bridge runs.
 
-use crate::settings::Settings;
-use std::collections::{HashMap, VecDeque};
+use crate::settings::{SectionCfg, Settings};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Mutex, MutexGuard};
 
 pub const PORT_NAME: &str = "OSC to OS2L Bridge";
@@ -97,11 +97,32 @@ pub fn open() -> Result<Sink, String> {
 
 /// (autoloop bank 1-4, CC value per group, allowed autoloops as a bit mask with 0 = all 32)
 type Levels = (Option<u8>, [Option<u8>; 4], u32);
+type Table = HashMap<String, Levels>;
+
+fn table_of(sections: &BTreeMap<String, SectionCfg>) -> Table {
+    sections
+        .iter()
+        .map(|(k, v)| {
+            (
+                k.to_lowercase(),
+                (
+                    v.bank,
+                    v.groups.map(|p| p.map(percent_to_cc)),
+                    v.loop_mask(),
+                ),
+            )
+        })
+        .collect()
+}
 
 struct State {
     sink: Option<Sink>,
     /// lowercase section name -> what it sends
-    table: HashMap<String, Levels>,
+    table: Table,
+    /// BPM ranges (min <= bpm < max, a blank end is open) with their tables; they never overlap.
+    ranges: Vec<(Option<f64>, Option<f64>, Table)>,
+    /// The tempo whose table the last section message used (see `levels`).
+    last_bpm: f64,
     /// (driving deck, its section) last seen, so only changes are sent.
     last: Option<(usize, String)>,
     /// Lowercase section whose levels we last sent, so a driver handover on the same section never re-presses its bank.
@@ -128,6 +149,8 @@ impl Default for State {
         State {
             sink: None,
             table: HashMap::new(),
+            ranges: Vec::new(),
+            last_bpm: 0.0,
             last: None,
             sent: None,
             warning: String::new(),
@@ -164,6 +187,15 @@ impl State {
             }
         }
         was && !now
+    }
+
+    /// The levels for a lowercase section under the table that `bpm` selects (the default table when no range
+    /// matches or the tempo is unknown, 0).
+    fn levels(&self, key: &str, bpm: f64) -> Option<Levels> {
+        let ranged = self.ranges.iter().find(|(lo, hi, _)| {
+            bpm > 0.0 && lo.is_none_or(|l| bpm >= l) && hi.is_none_or(|h| bpm < h)
+        });
+        ranged.map_or(&self.table, |r| &r.2).get(key).copied()
     }
 
     /// Writes one CC and records it in the log.
@@ -248,7 +280,7 @@ impl State {
         let levels = self
             .last
             .as_ref()
-            .and_then(|(_, s)| self.table.get(&s.to_lowercase()))
+            .and_then(|(_, s)| self.levels(&s.to_lowercase(), self.last_bpm))
             .map(|l| l.1);
         for (i, cc) in GROUP_CC.iter().enumerate() {
             let target = levels.and_then(|l| l[i]).unwrap_or(127);
@@ -258,11 +290,13 @@ impl State {
         }
     }
 
-    /// Sends the section's group levels and, if `press` is set, its bank.
-    fn send(&mut self, section: &str, press: bool) {
+    /// Sends the section's group levels and, if `press` is set, its bank, from the table `bpm` selects. The table
+    /// is chosen only here, so a tempo drift inside a section never re-sends anything.
+    fn send(&mut self, section: &str, press: bool, bpm: f64) {
         let key = section.to_lowercase();
-        let (true, Some(&(bank, levels, mask))) =
-            (self.sink.is_some() && !self.held(), self.table.get(&key))
+        self.last_bpm = bpm;
+        let (true, Some((bank, levels, mask))) =
+            (self.sink.is_some() && !self.held(), self.levels(&key, bpm))
         else {
             self.sent = None;
             return;
@@ -346,29 +380,21 @@ impl Hub {
         st.paused = s.lighting_paused;
         st.skip_scripted = s.skip_scripted_tracks;
         let resumed = st.hold_changed(was);
-        let table: HashMap<String, Levels> = s
-            .section_levels
-            .iter()
-            .map(|(k, v)| {
-                (
-                    k.to_lowercase(),
-                    (
-                        v.bank,
-                        v.groups.map(|p| p.map(percent_to_cc)),
-                        v.loop_mask(),
-                    ),
-                )
-            })
-            .collect();
         let current = st.last.as_ref().map(|(_, sec)| sec.to_lowercase());
-        let (old, new) = current.as_ref().map_or((None, None), |c| {
-            (st.table.get(c).copied(), table.get(c).copied())
-        });
-        st.table = table;
+        // Compare at the tempo of the last send: the table in force then, old against new.
+        let bpm = st.last_bpm;
+        let old = current.as_ref().and_then(|c| st.levels(c, bpm));
+        st.table = table_of(&s.section_levels);
+        st.ranges = s
+            .bpm_ranges
+            .iter()
+            .map(|r| (r.min, r.max, table_of(&r.sections)))
+            .collect();
+        let new = current.as_ref().and_then(|c| st.levels(c, bpm));
         // Inputs save on every keystroke: only a changed bank or loop set (or a fresh port) presses the bank again.
         let press = opened || resumed || old.map(|o| (o.0, o.2)) != new.map(|n| (n.0, n.2));
         if let Some(c) = current.filter(|_| opened || resumed || old != new) {
-            st.send(&c, press);
+            st.send(&c, press, bpm);
         }
         opened
     }
@@ -376,12 +402,18 @@ impl Hub {
     /// The driving deck and its section; sends that section's messages when this differs from last time.
     #[cfg(test)]
     pub fn section(&self, now: Option<(usize, &str)>) {
-        self.section_scripted(now, false);
+        self.section_scripted(now, false, 0.0);
+    }
+
+    #[cfg(test)]
+    pub fn section_at(&self, now: Option<(usize, &str)>, bpm: f64) {
+        self.section_scripted(now, false, bpm);
     }
 
     /// `section`, also saying whether the driving deck's track is scripted. While that is held back (setting on),
-    /// nothing is sent; when it ends, the current section is relit like a section change.
-    pub fn section_scripted(&self, now: Option<(usize, &str)>, scripted: bool) {
+    /// nothing is sent; when it ends, the current section is relit like a section change. `bpm` is the driving
+    /// deck's tempo (0 = unknown); it picks the table only when a section message is sent.
+    pub fn section_scripted(&self, now: Option<(usize, &str)>, scripted: bool, bpm: f64) {
         #[cfg(test)]
         self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let mut st = self.lock();
@@ -392,13 +424,13 @@ impl Hub {
             match now {
                 Some((_, section)) => {
                     let press = st.sent.as_deref() != Some(&section.to_lowercase());
-                    st.send(section, press);
+                    st.send(section, press, bpm);
                 }
                 None => st.sent = None,
             }
             st.last = now.map(|(i, s)| (i, s.to_string()));
         } else if let Some((_, sec)) = now.filter(|_| resumed) {
-            st.send(sec, true);
+            st.send(sec, true, bpm);
         }
     }
 
@@ -409,7 +441,8 @@ impl Hub {
         st.paused = paused;
         let resumed = st.hold_changed(was);
         if let Some(sec) = st.last.as_ref().map(|l| l.1.clone()).filter(|_| resumed) {
-            st.send(&sec, true);
+            let bpm = st.last_bpm;
+            st.send(&sec, true, bpm);
         }
     }
 
@@ -506,7 +539,7 @@ pub mod mock {
 mod tests {
     use super::mock::take;
     use super::*;
-    use crate::settings::SectionCfg;
+    use crate::settings::BpmRange;
     use std::sync::atomic::Ordering;
 
     /// One press of the override control.
@@ -778,33 +811,33 @@ mod tests {
         );
         hub.apply(&s);
         take(&log);
-        hub.section_scripted(Some((0, "Verse")), true);
-        hub.section_scripted(Some((1, "Verse")), true); // handover between scripted tracks
+        hub.section_scripted(Some((0, "Verse")), true, 0.0);
+        hub.section_scripted(Some((1, "Verse")), true, 0.0); // handover between scripted tracks
         hub.nudge();
         assert!(take(&log).is_empty() && hub.skipped() && !hub.paused());
         let relit = |sent: Vec<[u8; 3]>| {
             assert_eq!(sent[0], [0xB0, 102, 64]);
             assert!(mock::is_bank_press(&sent[1..], 2), "{sent:?}");
         };
-        hub.section_scripted(Some((1, "Verse")), false); // the tag result says unscripted / track replaced
+        hub.section_scripted(Some((1, "Verse")), false, 0.0); // the tag result says unscripted / track replaced
         relit(take(&log));
         assert!(!hub.skipped());
-        hub.section_scripted(Some((1, "Verse")), false);
+        hub.section_scripted(Some((1, "Verse")), false, 0.0);
         assert!(take(&log).is_empty(), "no second relight");
         // the driver changes from a scripted to an unscripted deck on the same section: one relight with a press
-        hub.section_scripted(Some((1, "Verse")), true);
+        hub.section_scripted(Some((1, "Verse")), true, 0.0);
         assert_eq!(take(&log), RELEASE);
-        hub.section_scripted(Some((0, "Verse")), false);
+        hub.section_scripted(Some((0, "Verse")), false, 0.0);
         relit(take(&log));
         // the scripted track appears after the section already started: stop, then relight on release
-        hub.section_scripted(Some((0, "Verse")), true);
+        hub.section_scripted(Some((0, "Verse")), true, 0.0);
         assert_eq!(take(&log), RELEASE);
         // setting off: lighting runs over scripted tracks, and turning it on again holds back
         s.skip_scripted_tracks = false;
         hub.apply(&s);
         relit(take(&log));
-        hub.section_scripted(Some((0, "Verse")), true);
-        hub.section_scripted(Some((0, "Verse")), true);
+        hub.section_scripted(Some((0, "Verse")), true, 0.0);
+        hub.section_scripted(Some((0, "Verse")), true, 0.0);
         assert!(take(&log).is_empty() && !hub.skipped());
         s.skip_scripted_tracks = true;
         hub.apply(&s);
@@ -813,7 +846,7 @@ mod tests {
         // manual pause wins and is not reported as a skip; ending the script alone does not resume
         hub.set_paused(true);
         assert!(!hub.skipped());
-        hub.section_scripted(Some((0, "Verse")), false);
+        hub.section_scripted(Some((0, "Verse")), false, 0.0);
         assert!(take(&log).is_empty() && hub.paused());
         hub.set_paused(false);
         relit(take(&log));
@@ -1115,9 +1148,9 @@ mod tests {
         // a scripted skip releases too; a closed port sends nothing
         hub.set_paused(false);
         take(&log);
-        hub.section_scripted(Some((0, "Verse")), true);
+        hub.section_scripted(Some((0, "Verse")), true, 0.0);
         assert_eq!(take(&log), RELEASE);
-        hub.section_scripted(Some((0, "Verse")), false);
+        hub.section_scripted(Some((0, "Verse")), false, 0.0);
         take(&log);
         hub.apply(&Settings::default());
         hub.apply(&s); // reopens already paused
@@ -1125,5 +1158,99 @@ mod tests {
             take(&log).is_empty(),
             "closing the port forgets the override"
         );
+    }
+
+    /// Verse sends only Group 1 = `pct`%, so the first CC tells which table was used.
+    fn verse(pct: u8, bank: Option<u8>) -> BTreeMap<String, SectionCfg> {
+        BTreeMap::from([(
+            "Verse".to_string(),
+            SectionCfg {
+                bank,
+                groups: [Some(pct), None, None, None],
+                ..Default::default()
+            },
+        )])
+    }
+
+    fn ranged() -> Settings {
+        let range = |min, max, pct, bank| BpmRange {
+            min,
+            max,
+            sections: verse(pct, bank),
+        };
+        Settings {
+            midi_enabled: true,
+            section_levels: verse(10, None),
+            bpm_ranges: vec![
+                range(Some(125.0), None, 40, Some(3)),
+                range(None, Some(100.0), 20, None),
+                range(Some(100.0), Some(125.0), 30, Some(2)),
+            ],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn bpm_picks_the_table_at_the_section_message() {
+        let level = |bpm| {
+            let (open, log, _) = mock::opener();
+            let hub = Hub::new(open);
+            hub.apply(&ranged());
+            hub.section_at(Some((0, "Verse")), bpm);
+            take(&log)[0][2]
+        };
+        let pct = percent_to_cc;
+        assert_eq!(level(95.0), pct(20));
+        assert_eq!(level(110.0), pct(30));
+        assert_eq!(level(130.0), pct(40));
+        assert_eq!(level(100.0), pct(30), "half-open: 100 belongs to 100-125");
+        assert_eq!(level(125.0), pct(40));
+        assert_eq!(level(0.0), pct(10), "unknown tempo uses the default table");
+        let mut gap = ranged();
+        gap.bpm_ranges.remove(1); // nothing below 100 now
+        let (open, log, _) = mock::opener();
+        let hub = Hub::new(open);
+        hub.apply(&gap);
+        hub.section_at(Some((0, "Verse")), 80.0);
+        assert_eq!(take(&log)[0][2], pct(10), "no matching range");
+    }
+
+    #[test]
+    fn tempo_drift_inside_a_section_sends_nothing() {
+        let (open, log, _) = mock::opener();
+        let hub = Hub::new(open);
+        hub.apply(&ranged());
+        hub.section_at(Some((0, "Verse")), 95.0);
+        take(&log);
+        hub.section_at(Some((0, "Verse")), 130.0);
+        hub.section_at(Some((0, "Verse")), 110.0);
+        assert!(take(&log).is_empty());
+        hub.section_at(Some((0, "Verse")), 130.0);
+        hub.section_at(None, 130.0);
+        hub.section_at(Some((0, "Verse")), 130.0); // a new section message picks anew
+        assert_eq!(take(&log)[0][2], percent_to_cc(40));
+    }
+
+    #[test]
+    fn apply_compares_against_the_table_of_the_last_send() {
+        let (open, log, _) = mock::opener();
+        let hub = Hub::new(open);
+        hub.apply(&ranged());
+        hub.section_at(Some((0, "Verse")), 130.0); // table 125+, bank 3
+        assert!(mock::is_bank_press(&take(&log)[1..], 3));
+        let mut s = ranged();
+        s.bpm_ranges[2].sections = verse(99, Some(1)); // 100-125: not in force
+        s.section_levels = verse(98, Some(4));
+        hub.apply(&s);
+        assert!(take(&log).is_empty(), "other tables never re-send");
+        s.bpm_ranges[0].sections = verse(50, Some(3)); // levels only: re-send CCs, no press
+        hub.apply(&s);
+        assert_eq!(take(&log), [[0xB0, GROUP_CC[0], percent_to_cc(50)]]);
+        s.bpm_ranges[0].sections = verse(50, Some(1)); // bank changed: press again
+        hub.apply(&s);
+        assert!(mock::is_bank_press(&take(&log)[1..], 1));
+        s.bpm_ranges.remove(0); // the range in force is gone: the default table takes over
+        hub.apply(&s);
+        assert_eq!(take(&log)[0][2], percent_to_cc(98));
     }
 }

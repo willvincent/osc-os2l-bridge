@@ -55,6 +55,15 @@ impl SectionCfg {
     }
 }
 
+/// A table of section settings used while the driving deck's tempo is in `min <= bpm < max` (a blank end is open).
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct BpmRange {
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub sections: BTreeMap<String, SectionCfg>,
+}
+
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Target {
@@ -87,6 +96,8 @@ pub struct Settings {
     /// Section name -> autoloop bank and Group 1-4 percents; blank sends nothing. Default: every section at
     /// 100% on all four groups, no bank (mirrored in DEFAULTS in src/lib/validate.js).
     pub section_levels: BTreeMap<String, SectionCfg>,
+    /// Tables for tempo ranges (never overlapping, so order does not matter); `section_levels` covers every other BPM.
+    pub bpm_ranges: Vec<BpmRange>,
 }
 
 impl Default for Settings {
@@ -115,8 +126,41 @@ impl Default for Settings {
                     )
                 })
                 .into(),
+            bpm_ranges: Vec::new(),
         }
     }
+}
+
+fn check_sections(table: &BTreeMap<String, SectionCfg>) -> Result<(), String> {
+    for (name, levels) in table {
+        if canonical_section(name).is_none() {
+            return Err(format!("Unknown section name: {name}"));
+        }
+        if levels.groups.iter().flatten().any(|&p| p > 100) {
+            return Err("Section levels must be 0-100".into());
+        }
+        if levels.bank.is_some_and(|b| !(1..=4).contains(&b)) {
+            return Err("Bank must be 1 to 4".into());
+        }
+        if levels.loops.iter().any(|k| !(1..=32).contains(k)) {
+            return Err("Loops must be 1 to 32".into());
+        }
+    }
+    Ok(())
+}
+
+fn normalize_sections(table: BTreeMap<String, SectionCfg>) -> BTreeMap<String, SectionCfg> {
+    table
+        .into_iter()
+        .map(|(k, mut v)| {
+            v.loops.sort_unstable();
+            v.loops.dedup();
+            if v.loops.iter().copied().eq(1..=32) {
+                v.loops.clear();
+            }
+            (canonical_section(&k).map_or(k, str::to_string), v)
+        })
+        .collect()
 }
 
 impl Settings {
@@ -130,18 +174,27 @@ impl Settings {
         if self.target == Target::Manual && !valid_addr(self.manual_addr.trim()) {
             return Err("Manual target must look like HOST:PORT (IPv6 in brackets; a zone must be the numeric interface index, e.g. [fe80::1%4]:5000)".into());
         }
-        for (name, levels) in &self.section_levels {
-            if canonical_section(name).is_none() {
-                return Err(format!("Unknown section name: {name}"));
+        check_sections(&self.section_levels)?;
+        let bad = |v: Option<f64>| v.is_some_and(|v| !(1.0..=999.0).contains(&v));
+        for r in &self.bpm_ranges {
+            if r.min.is_none() && r.max.is_none() {
+                return Err("A BPM range needs a From or a To".into());
             }
-            if levels.groups.iter().flatten().any(|&p| p > 100) {
-                return Err("Section levels must be 0-100".into());
+            if bad(r.min) || bad(r.max) {
+                return Err("BPM range limits must be 1 to 999".into());
             }
-            if levels.bank.is_some_and(|b| !(1..=4).contains(&b)) {
-                return Err("Bank must be 1 to 4".into());
+            if r.min.zip(r.max).is_some_and(|(lo, hi)| lo >= hi) {
+                return Err("BPM range: From must be below To".into());
             }
-            if levels.loops.iter().any(|k| !(1..=32).contains(k)) {
-                return Err("Loops must be 1 to 32".into());
+            check_sections(&r.sections)?;
+        }
+        // Half-open ranges overlap when each starts below the other's end (a blank end is infinite).
+        let span = |r: &BpmRange| (r.min.unwrap_or(f64::MIN), r.max.unwrap_or(f64::MAX));
+        for (i, a) in self.bpm_ranges.iter().enumerate() {
+            for b in &self.bpm_ranges[i + 1..] {
+                if span(a).0 < span(b).1 && span(b).0 < span(a).1 {
+                    return Err("BPM ranges overlap".into());
+                }
             }
         }
         Ok(())
@@ -150,17 +203,12 @@ impl Settings {
     /// Stores section names in their canonical spelling and loop lists sorted and unique, with all 32 stored as
     /// empty (call before `validate`; unknown names and out-of-range loops are left for it).
     pub fn normalize(&mut self) {
-        self.section_levels = std::mem::take(&mut self.section_levels)
-            .into_iter()
-            .map(|(k, mut v)| {
-                v.loops.sort_unstable();
-                v.loops.dedup();
-                if v.loops.iter().copied().eq(1..=32) {
-                    v.loops.clear();
-                }
-                (canonical_section(&k).map_or(k, str::to_string), v)
-            })
-            .collect();
+        self.section_levels = normalize_sections(std::mem::take(&mut self.section_levels));
+        let tenth = |v: f64| (v * 10.0).round() / 10.0;
+        for r in &mut self.bpm_ranges {
+            (r.min, r.max) = (r.min.map(tenth), r.max.map(tenth));
+            r.sections = normalize_sections(std::mem::take(&mut r.sections));
+        }
     }
 
     /// Missing file gives the defaults. A file that does not parse is moved to `settings.json.bad` (so the next
@@ -490,5 +538,70 @@ mod tests {
         for bad in [0, 33] {
             assert!(with(vec![bad]).validate().is_err(), "{bad}");
         }
+    }
+
+    // Same cases as src/lib/validate.test.js ("bpm ranges").
+    #[test]
+    fn bpm_range_validation() {
+        let with = |rs: &[(Option<f64>, Option<f64>)]| Settings {
+            bpm_ranges: rs
+                .iter()
+                .map(|&(min, max)| BpmRange {
+                    min,
+                    max,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let (a, b, c) = (Some(100.0), Some(125.0), Some(150.0));
+        for ok in [
+            vec![(None, a)],
+            vec![(a, None)],
+            vec![(Some(1.0), Some(999.0))],
+            vec![(None, a), (a, b), (b, None)], // touching edges are not an overlap
+            vec![(b, c), (None, a)],
+        ] {
+            assert!(with(&ok).validate().is_ok(), "{ok:?}");
+        }
+        for bad in [
+            vec![(None, None)],
+            vec![(Some(0.0), a)],
+            vec![(a, Some(1000.0))],
+            vec![(b, a)],
+            vec![(a, a)],
+            vec![(None, b), (a, c)],
+            vec![(None, a), (None, b)],
+            vec![(a, None), (b, None)],
+            vec![(None, a), (Some(50.0), None)],
+            vec![(a, c), (b, Some(130.0))], // one inside the other
+        ] {
+            assert!(with(&bad).validate().is_err(), "{bad:?}");
+        }
+        assert_eq!(
+            with(&[(None, b), (a, c)]).validate().unwrap_err(),
+            "BPM ranges overlap"
+        );
+    }
+
+    #[test]
+    fn bpm_ranges_load_round_trip_and_normalise() {
+        let old: Settings = serde_json::from_str(r#"{"decks":2}"#).unwrap();
+        assert!(old.bpm_ranges.is_empty());
+        let mut s: Settings = serde_json::from_str(
+            r#"{"bpmRanges":[{"min":99.96,"max":null,"sections":{"chorus":{"bank":2,"loops":[3,1,3]},"Nope":{}}}]}"#,
+        )
+        .unwrap();
+        assert!(s.validate().is_err(), "unknown section inside a range");
+        s.bpm_ranges[0].sections.remove("Nope");
+        s.normalize();
+        let r = &s.bpm_ranges[0];
+        assert_eq!((r.min, r.max), (Some(100.0), None));
+        assert_eq!(r.sections["Chorus"].loops, [1, 3]);
+        assert!(s.validate().is_ok());
+        let j = serde_json::to_string(&s).unwrap();
+        assert_eq!(serde_json::from_str::<Settings>(&j).unwrap(), s);
+        s.bpm_ranges[0].sections.get_mut("Chorus").unwrap().bank = Some(5);
+        assert!(s.validate().is_err());
     }
 }
