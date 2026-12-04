@@ -708,3 +708,110 @@ fn wiggle_nudges_then_settles_on_the_current_value() {
         .handle(1.0, "/djay/mixer/crossfader", &[Arg::F(0.5)])
         .is_empty());
 }
+
+/// 120 BPM at 50 Hz: g = 2 * t. Returns (sample time, beat pos, at) per emitted beat.
+fn synthetic(lead: f64) -> Vec<(f64, i64, f64)> {
+    let mut tr = Translator::new(2);
+    tr.lead = lead;
+    let mut got = vec![];
+    for i in 0..300 {
+        let t = i as f64 * 0.02;
+        for o in pos(&mut tr, t, (10.0 + t) as f32, (4.0 + 2.0 * t) as f32) {
+            if let Output::Beat {
+                at,
+                msg: Message::Beat { pos, .. },
+            } = o
+            {
+                got.push((t, pos, at));
+            }
+        }
+    }
+    got
+}
+
+#[test]
+fn lead_fires_early_and_reports_the_true_time() {
+    limited(|| {
+        let base = synthetic(0.0);
+        let early = synthetic(0.1);
+        assert!(base.len() > 8 && early.len() >= base.len() - 1);
+        // lead 0: the beat goes out at the first sample at or after the crossing
+        for (t, p, at) in &base {
+            let true_t = (*p as f64 - 4.0) / 2.0;
+            assert!((at - true_t).abs() < 1e-3 && *t >= true_t - 1e-9 && *t - true_t < 0.021);
+        }
+        // lead 0.1: sent at the first sample at or after (true time - 0.1), `at` still the true time
+        for (t, p, at) in &early {
+            let true_t = (*p as f64 - 4.0) / 2.0;
+            assert!((at - true_t).abs() < 1e-3, "at {at} vs {true_t}");
+            assert!(*t >= true_t - 0.1 - 1e-9 && *t - (true_t - 0.1) < 0.021);
+        }
+    });
+}
+
+#[test]
+fn lead_changes_nothing_but_timing_on_real_captures() {
+    limited(|| {
+        for file in ["05-deck2-tempochange.jsonl", "08-loop.jsonl"] {
+            let mut a = Translator::new(2);
+            let mut b = Translator::new(2);
+            b.lead = 0.1;
+            let (a, b) = (replay_with(&mut a, file), replay_with(&mut b, file));
+            let (ba, bb) = (beats(&a), beats(&b));
+            let pb: Vec<_> = bb.iter().map(|x| x.1).collect();
+            // (08-loop repeats a beat number at the loop wrap even with lead 0; the lead must not add more)
+            let pa: Vec<_> = ba.iter().map(|x| x.1).collect();
+            assert_eq!(pb, pa, "{file}");
+            let lens = (ba.len(), pb.len());
+            assert!(
+                lens.0 > 8 && lens.0.abs_diff(lens.1) <= 3,
+                "{file}: {lens:?}"
+            );
+            for (x, y) in ba.iter().zip(bb.iter()).filter(|(x, y)| x.1 == y.1) {
+                assert!(
+                    (x.0 - y.0).abs() < 0.03,
+                    "{file}: beat {} at {} vs {}",
+                    x.1,
+                    x.0,
+                    y.0
+                );
+            }
+        }
+    });
+}
+
+#[test]
+fn time_shift_moves_the_reported_position_and_clamps_at_zero() {
+    limited(|| {
+        let mut tr = Translator::new(2);
+        tr.position_interval = 0.0;
+        tr.time_shift = 0.2;
+        let mut out = vec![];
+        for i in 0..4 {
+            let (t, g) = (i as f32 * 0.02, i as f32 * 0.04);
+            out.extend(pos(&mut tr, i as f64 * 0.02, 10.0 + t, 4.0 + g));
+        }
+        let o: Vec<_> = out.into_iter().map(|o| (0.0, o)).collect();
+        let t = changes(&o, "deck 1 get_time elapsed absolute");
+        let b = changes(&o, "deck 1 get_beatpos");
+        // 120 BPM -> 0.2 s = 0.4 beats
+        assert_eq!(
+            n(t.last().unwrap()),
+            (10.06f32 as f64 * 1000.0 - 200.0).round()
+        );
+        assert!(
+            (n(b.last().unwrap()) - (4.12 - 0.4)).abs() < 0.05,
+            "{:?}",
+            b.last()
+        );
+        tr.time_shift = 99.0;
+        let trig = "deck 1 get_time elapsed absolute";
+        assert_eq!(
+            tr.snapshot(&[trig.into()]),
+            vec![Message::Subscribed {
+                trigger: trig.into(),
+                value: Value::Num(0.0)
+            }]
+        );
+    });
+}

@@ -22,6 +22,10 @@
 //!   between the two samples' arrival times (error = arrival jitter, ~+-4 ms). `pos` is that integer (running count
 //!   from the first downbeat). BPM in the message is `playback/bpm`, else the slope of the last 8 beat intervals,
 //!   else the slope since the first sample, else the track BPM, else 120.
+//! * Light offset: with `lead > 0` (seconds) beats are detected `lead` early, on `g + offset + lead * bpm / 60`, so the
+//!   bridge can send a beat BEFORE the sample that shows it; `at` is still the predicted true beat time. Emitted
+//!   beats are tracked in `last_pos` so a shrinking lead (BPM change) never repeats one. `time_shift` moves the
+//!   reported `get_time`/`get_beatpos` by the same amount the lights are delayed.
 //! * Seeks (time jumping faster than wall time, backwards, or a >250 ms gap in the stream) emit no beats for the
 //!   jump, restart `pos` from the new song position and mark the next beat `change`. A loop wrap (jump back by the
 //!   loop length while a loop is active) keeps `pos` counting instead (offset); VirtualDJ's choice is unknown.
@@ -93,6 +97,8 @@ struct Deck {
     last_time: Option<f64>,
     prev: Option<Prev>,
     offset: f64,
+    /// Highest beat number already emitted (lookahead can move the shifted position backwards).
+    last_pos: Option<i64>,
     anchor: Option<(f64, f64, f64)>, // (t, time, g) of the first moving sample
     est_bpm: f64,                    // wall-clock slope from the anchor
     track_est: f64,                  // track-time slope from the anchor
@@ -127,6 +133,7 @@ impl Deck {
             last_time: None,
             prev: None,
             offset: 0.0,
+            last_pos: None,
             anchor: None,
             est_bpm: 0.0,
             track_est: 0.0,
@@ -169,14 +176,22 @@ impl Deck {
         }
     }
 
-    fn value(&self, key: &str) -> Option<Value> {
+    /// `get_time` (ms) and `get_beatpos` as reported: `shift` seconds earlier than the playhead.
+    fn position(&self, shift: f64) -> (f64, f64) {
+        (
+            ((self.time - shift).max(0.0) * 1000.0).round(),
+            self.beatpos - shift * self.bpm_value() / 60.0,
+        )
+    }
+
+    fn value(&self, key: &str, shift: f64) -> Option<Value> {
         let on = |b: bool| Value::Str(if b { "on" } else { "off" }.into());
         Some(match key {
             "get_filepath" => Value::Str(self.path.clone()),
             "get_text '%SOUNDSWITCH_ID'" => Value::Str(self.ss_id.clone()),
             "level" => Value::Num(self.line),
-            "get_time elapsed absolute" => Value::Num((self.time * 1000.0).round()),
-            "get_beatpos" => Value::Num(self.beatpos),
+            "get_time elapsed absolute" => Value::Num(self.position(shift).0),
+            "get_beatpos" => Value::Num(self.position(shift).1),
             "get_firstbeat" => Value::Num(self.fb.map_or(0.0, f64::round)),
             "get_bpm" => Value::Num(self.bpm_value()),
             "play" => on(self.playing),
@@ -188,7 +203,10 @@ impl Deck {
     }
 
     fn discrete(&self) -> Vec<Value> {
-        DISCRETE.iter().map(|k| self.value(k).unwrap()).collect()
+        DISCRETE
+            .iter()
+            .map(|k| self.value(k, 0.0).unwrap())
+            .collect()
     }
 
     fn drop_clock(&mut self) {
@@ -198,7 +216,7 @@ impl Deck {
     }
 
     /// Process the position sample completed at wall time `t`; returns beats as (pos, at, bpm, change).
-    fn sample(&mut self, t: f64, bar_phase: f64) -> Vec<(i64, f64, f64, bool)> {
+    fn sample(&mut self, t: f64, bar_phase: f64, lead: f64) -> Vec<(i64, f64, f64, bool)> {
         // Malformed UDP: ignore the sample entirely (state untouched).
         if !(t.is_finite()
             && (0.0..=MAX_TIME).contains(&self.time)
@@ -231,6 +249,7 @@ impl Deck {
             (time - fb / 1000.0) * tb / 60.0
         } else {
             self.prev = None;
+            self.last_pos = None;
             self.beatpos = 0.0;
             return vec![];
         };
@@ -263,6 +282,7 @@ impl Deck {
         }
 
         let mut q = g + self.offset;
+        let lead_beats = lead * self.bpm_value() / 60.0;
         let mut out = vec![];
         if let Some(p) = &self.prev {
             let (dt, dtime) = (t - p.t, time - p.time);
@@ -283,14 +303,20 @@ impl Deck {
                 || (q - p.q).abs() > MAX_STEP
             {
                 self.offset = 0.0;
+                self.last_pos = None;
                 q = g;
                 self.change = true;
                 self.drop_clock();
             } else if q > p.q {
                 // No `moved` test: g can advance while `time` is quantised flat; a real crossing must not be lost.
-                let (pt, pq) = (p.t, p.q);
-                for k in (pq.floor() as i64 + 1..=q.floor() as i64).take(4) {
-                    let at = pt + (k as f64 - pq) / (q - pq) * dt;
+                let (pt, pq) = (p.t, p.q + lead_beats);
+                let first = self
+                    .last_pos
+                    .map_or(pq.floor() as i64, |l| l.max(pq.floor() as i64))
+                    + 1;
+                for k in (first..=(q + lead_beats).floor() as i64).take(4) {
+                    // predicted true beat time: the shifted position crosses k `lead` before the beat
+                    let at = pt + (k as f64 - pq) / (q + lead_beats - pq) * dt + lead;
                     self.ring.push_back(at);
                     if self.ring.len() > 9 {
                         self.ring.pop_front();
@@ -304,6 +330,8 @@ impl Deck {
                 }
             }
         }
+        let top = (q + lead_beats).floor() as i64;
+        self.last_pos = Some(self.last_pos.map_or(top, |l| l.max(top)));
         self.prev = Some(Prev { t, time, q });
         out
     }
@@ -346,6 +374,10 @@ pub struct Translator {
     driver: Option<usize>,
     /// Minimum seconds between `get_time`/`get_beatpos` updates per deck (SoundSwitch asks for 25 Hz).
     pub position_interval: f64,
+    /// Seconds (>= 0) to detect beats ahead of the position stream (see the module docs); `at` stays the true time.
+    pub lead: f64,
+    /// Seconds subtracted from the reported `get_time`/`get_beatpos` (positive = lights delayed).
+    pub time_shift: f64,
 }
 
 fn num(args: &[Arg]) -> Option<f64> {
@@ -376,6 +408,8 @@ impl Translator {
             crossfader: 0.5,
             driver: None,
             position_interval: 0.04,
+            lead: 0.0,
+            time_shift: 0.0,
         }
     }
 
@@ -415,7 +449,9 @@ impl Translator {
         }
         let (n, key) = trigger.strip_prefix("deck ")?.split_once(' ')?;
         let n: usize = n.parse().ok()?;
-        self.decks.get(n.checked_sub(1)?)?.value(key)
+        self.decks
+            .get(n.checked_sub(1)?)?
+            .value(key, self.time_shift)
     }
 
     /// Initial `Subscribed` for every requested trigger we know (unknown ones are skipped).
@@ -509,7 +545,7 @@ impl Translator {
                 ("playback/time", Some(v)) => d.time = v,
                 ("playback/bar", Some(v)) => d.bar = v,
                 ("playback/barPhase", Some(v)) => {
-                    beats = d.sample(t, v);
+                    beats = d.sample(t, v, self.lead.max(0.0));
                     pos = true;
                 }
                 ("playback/playing", Some(v)) => {
@@ -575,7 +611,7 @@ impl Translator {
                 out.push(changed(format!("deck {} {}", n, k), a));
             }
         }
-        let cur = ((d.time * 1000.0).round(), d.beatpos);
+        let cur = d.position(self.time_shift);
         if pos && cur != d.emitted && t - d.last_emit >= self.position_interval - 1e-9 {
             d.emitted = cur;
             d.last_emit = t;
