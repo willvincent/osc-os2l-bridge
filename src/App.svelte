@@ -9,7 +9,7 @@
   import { mixerOrder, pct } from "./lib/mixer.js";
 
   let settings = $state(structuredClone(DEFAULTS));
-  let status = $state({ state: "stopped", running: false, discovering: false, target: "", service: "", oscMsgsPerSec: 0, lastOscAgeSecs: null, decks: [], crossfader: null, reconnects: 0, lastError: "", warning: "", sectionColors: {} });
+  let status = $state({ state: "stopped", running: false, discovering: false, target: "", service: "", oscMsgsPerSec: 0, lastOscAgeSecs: null, decks: [], crossfader: null, reconnects: 0, lastError: "", warning: "", saveWarning: "", sectionColors: {} });
   let formError = $state("");
   let busy = $state(false);
   let loaded = $state(false);
@@ -44,7 +44,7 @@
       if (status.running) await invoke("stop_bridge");
       else await invoke("start_bridge", { settings: { ...settings, oscPort: Number(settings.oscPort), decks: Number(settings.decks) } });
     } catch (e) {
-      formError = String(e);
+      if (!/already running/i.test(String(e))) formError = String(e); // a second Start is a quiet no-op
     } finally {
       busy = false;
     }
@@ -90,10 +90,9 @@
     if (/already in use/i.test(raw)) return `Another app is using OSC port ${settings.oscPort}. Close it or pick a different port in Settings.`;
     if (/cannot listen/i.test(raw)) return "Couldn't listen for djay on the OSC port. Try a different port in Settings.";
     if (/must (look like|be)|Manual target|Decks must/i.test(raw)) return "Some settings need attention.";
-    if (/cannot save settings|settings folder/i.test(raw)) return "Your settings couldn't be saved. They still apply until you quit.";
+    if (/cannot create the MIDI port/i.test(raw)) return "Couldn't create the MIDI port, so MIDI lighting is off. Details below.";
     if (/database not found/i.test(raw)) return "djay's library database wasn't found, so track file paths can't be resolved.";
-    if (/already running/i.test(raw)) return "The bridge is already running.";
-    return kind === "error" ? "The bridge ran into a problem." : "Heads up.";
+    return kind === "error" ? "The bridge ran into a problem." : "Notice.";
   }
 
   const allNotices = $derived.by(() => {
@@ -101,7 +100,7 @@
     const add = (kind, raw) => raw && out.push({ kind, key: kind + raw, text: friendly(raw, kind), raw });
     add("error", formError || status.lastError);
     add("warn", status.warning);
-    if (status.running && status.state === "searching" && status.discovering)
+    if (status.running && (status.state === "searching" || status.state === "reconnecting") && status.discovering)
       out.push({ kind: "info", key: "waiting", text: "Waiting for SoundSwitch. Make sure it's running and configured for VirtualDJ.", fixed: true });
     return out;
   });
@@ -128,7 +127,7 @@
 
 <main>
   {#if view === "settings"}
-    <Settings bind:settings running={status.running} midiLog={status.midiLog} onback={closeSettings} />
+    <Settings bind:settings running={status.running} saveWarning={status.saveWarning} midiLog={status.midiLog} onback={closeSettings} />
   {:else}
     <header class="top">
       <div class="state {status.state}">

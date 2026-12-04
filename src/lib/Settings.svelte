@@ -10,7 +10,7 @@
   import { DEFAULTS, validate, levelError } from "./validate.js";
   import { SECTIONS, sectionColor } from "./sections.js";
 
-  let { settings = $bindable(), running, midiLog = [], onback } = $props();
+  let { settings = $bindable(), running, saveWarning = "", midiLog = [], onback } = $props();
 
   let saved = $state(false);
   let saveError = $state("");
@@ -119,6 +119,7 @@
   </header>
 
   {#if saveError}<p class="note bad" role="alert">Couldn't save settings. <span class="detail">{saveError}</span></p>{/if}
+  {#if saveWarning}<p class="note" role="status">Settings couldn't be saved, but they still apply until you quit. <span class="detail">{saveWarning}</span></p>{/if}
 
   <div class="tabs" role="tablist" aria-label="Settings sections">
     {#each TABS as t, i (t.id)}

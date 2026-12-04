@@ -59,6 +59,8 @@ struct Tap {
     was_connected: bool,
     reconnects: u32,
     last_error: String,
+    /// Auto-discovery: a refused dial is then a stale advert, not a typo.
+    auto: bool,
 }
 
 fn num(args: &[Arg]) -> Option<f64> {
@@ -168,7 +170,9 @@ impl Tap {
         self.was_connected = connected;
         if connected {
             self.last_error.clear(); // healed: an old error must not keep showing
-        } else if !error.is_empty() && error != os2l::NO_SERVICE {
+        } else if !error.is_empty() && error != os2l::NO_SERVICE
+            && !(self.auto && error == os2l::REFUSED)
+        {
             self.last_error = error.to_string();
         }
         if window_over {
@@ -261,6 +265,8 @@ pub struct Snapshot {
     pub reconnects: u32,
     pub last_error: String,
     pub warning: String,
+    /// A failed settings save (filled in by the app); shown in Settings, not as a banner.
+    pub save_warning: String,
     /// Section name -> "#rrggbb" for colors the user customised in djay (defaults are absent).
     pub section_colors: BTreeMap<String, String>,
     /// Recent MIDI messages written to the port, newest last (filled in by the app).
@@ -286,6 +292,7 @@ impl Snapshot {
             reconnects: 0,
             last_error,
             warning: String::new(),
+            save_warning: String::new(),
             section_colors: BTreeMap::new(),
             midi_log: vec![],
             lighting_paused: false,
@@ -360,6 +367,7 @@ impl Engine {
         let tap = Arc::new(Mutex::new(Tap {
             followed: decks,
             hub,
+            auto: s.target == Target::Auto,
             ..Default::default()
         }));
 
@@ -464,11 +472,8 @@ impl Engine {
                 driving: tap.driver == Some(i),
             })
             .collect();
-        let warning = [self.db_warning.as_str(), st.warning.as_str()]
-            .into_iter()
-            .filter(|w| !w.is_empty())
-            .collect::<Vec<_>>()
-            .join("; ");
+        // st.warning (per-track path lookups) stays in the bridge log, not the window
+        let warning = self.db_warning.clone();
         Snapshot {
             state,
             running: true,
@@ -489,6 +494,7 @@ impl Engine {
             reconnects: tap.reconnects,
             last_error: tap.last_error.clone(),
             warning,
+            save_warning: String::new(),
             section_colors: guard(&self.section_colors).get(&section_colors::default_plist()),
             midi_log: vec![],
             lighting_paused: false,
@@ -1202,6 +1208,18 @@ mod tests {
         );
         t.tick(false, "connection reset", false);
         assert_eq!(t.last_error, "connection reset");
+    }
+
+    #[test]
+    fn refused_dial_is_calm_only_in_auto_mode() {
+        for (auto, want) in [(true, ""), (false, os2l::REFUSED)] {
+            let mut t = Tap {
+                auto,
+                ..Default::default()
+            };
+            t.tick(false, os2l::REFUSED, false);
+            assert_eq!(t.last_error, want, "auto = {auto}");
+        }
     }
 
     #[test]

@@ -21,6 +21,8 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// `Status::last_error` while a connect provider has nothing to dial (shared with the CLI status line).
 pub const NO_SERVICE: &str = "no OS2L service found";
+/// `Status::last_error` when the dial hit `io::ErrorKind::ConnectionRefused` (nothing listening: often a stale advert).
+pub const REFUSED: &str = "connection refused";
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -194,6 +196,7 @@ fn dial(addr: &str, timeout: Duration, stop: &AtomicBool) -> Result<TcpStream, S
                 if e.kind() == std::io::ErrorKind::TimedOut
                     && start.elapsed() < timeout
                     && !stop.load(Ordering::SeqCst) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => return Err(REFUSED.to_string()),
             Err(e) => return Err(e.to_string()),
         }
     }

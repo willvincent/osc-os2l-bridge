@@ -34,5 +34,5 @@ pub mod client;
 pub mod codec;
 pub mod mock;
 
-pub use client::{Client, Config, Status, NO_SERVICE};
+pub use client::{Client, Config, Status, NO_SERVICE, REFUSED};
 pub use codec::{encode, DecodeError, Decoder};

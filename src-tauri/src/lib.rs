@@ -84,11 +84,12 @@ impl App {
         snap.lighting_paused = self.midi.paused();
         snap.lighting_skipped = self.midi.skipped();
         let (midi, save) = (self.midi.warning(), guard(&self.warning).clone());
-        snap.warning = [snap.warning.as_str(), &midi, &save]
+        snap.warning = [snap.warning.as_str(), &midi]
             .into_iter()
             .filter(|w| !w.is_empty())
             .collect::<Vec<_>>()
             .join("; ");
+        snap.save_warning = save;
         snap
     }
 
@@ -422,7 +423,7 @@ mod tests {
         app.start(&s).unwrap();
         let snap = app.snapshot();
         assert!(snap.running);
-        assert!(snap.warning.contains("cannot"), "{}", snap.warning);
+        assert!(snap.save_warning.contains("cannot"), "{}", snap.save_warning);
         assert_eq!(
             guard(&app.settings).decks,
             2,
@@ -430,7 +431,7 @@ mod tests {
         );
         app.stop();
         assert!(
-            app.snapshot().warning.contains("cannot"),
+            app.snapshot().save_warning.contains("cannot"),
             "warning outlives the run until a save works"
         );
     }
@@ -516,7 +517,7 @@ mod tests {
     fn saving_settings_clears_the_save_warning() {
         let app = App::init(cfg("warnclear"));
         *guard(&app.warning) = "cannot save settings: x".into();
-        assert!(app.snapshot().warning.contains("cannot save"));
+        assert!(app.snapshot().save_warning.contains("cannot save"));
         assert!(app
             .save_settings(Settings {
                 decks: 3,
@@ -524,11 +525,11 @@ mod tests {
             })
             .is_err());
         assert!(
-            app.snapshot().warning.contains("cannot save"),
+            app.snapshot().save_warning.contains("cannot save"),
             "a rejected save changes nothing"
         );
         app.save_settings(Settings::default()).unwrap();
-        assert!(app.snapshot().warning.is_empty());
+        assert!(app.snapshot().save_warning.is_empty());
     }
 
     fn midi_on() -> Settings {
