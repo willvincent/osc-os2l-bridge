@@ -10,7 +10,7 @@ use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 const USAGE: &str = "usage: osc-os2l-bridge-cli [--os2l HOST:PORT | [--service NAME]] [--osc-port 8000] [--decks 4] [--db PATH]
-                           [--no-placeholder-paths] [--light-offset MS]
+                           [--no-placeholder-paths] [--no-title-length-match] [--light-offset MS]
                            [--replay FILE.jsonl [--realtime]]
 OSC is received on UDP 0.0.0.0:<osc-port> (all interfaces, so djay can run on another machine).
 --os2l HOST:PORT   connect to this fixed address.
@@ -19,6 +19,7 @@ OSC is received on UDP 0.0.0.0:<osc-port> (all interfaces, so djay can run on an
                    If several services exist, one whose name starts with \"SoundSwitch\" is preferred.
 --service NAME     with discovery: only use a service whose name contains NAME (case-insensitive).
 --no-placeholder-paths  do not send a made-up file path for tracks with no local file (on by default).
+--no-title-length-match  never pick a file by title and length alone when the artist differs.
 --light-offset MS  shift the lights against the music: positive delays beats, negative sends them earlier
                    (-200..500, default 0). Live and --realtime replays only; a fast replay ignores it.";
 
@@ -49,6 +50,7 @@ struct Args {
     replay: Option<String>,
     realtime: bool,
     placeholder_paths: bool,
+    title_length: bool,
     light_offset: i32,
 }
 
@@ -62,6 +64,7 @@ fn parse() -> Result<Args, String> {
         replay: None,
         realtime: false,
         placeholder_paths: true,
+        title_length: true,
         light_offset: 0,
     };
     let mut it = std::env::args().skip(1);
@@ -93,6 +96,7 @@ fn parse() -> Result<Args, String> {
                     .ok_or("--light-offset must be -200..500")?
             }
             "--no-placeholder-paths" => a.placeholder_paths = false,
+            "--no-title-length-match" => a.title_length = false,
             "--placeholder-paths" => {} // now the default; accepted so old scripts keep working
             _ => return Err(format!("unknown argument {k}")),
         }
@@ -162,6 +166,7 @@ fn main() {
         a.db.map(Into::into)
             .unwrap_or_else(bridge::djaylib::default_db);
     let library = Arc::new(DjayLibrary::new(db));
+    library.set_title_length(a.title_length);
     let (t0, mut said) = (Instant::now(), false);
     while library.index_info().building && !STOP.load(Ordering::SeqCst) {
         std::thread::sleep(Duration::from_millis(20));

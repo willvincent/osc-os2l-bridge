@@ -80,6 +80,18 @@ fn light_offset_is_parsed_and_range_checked() {
 }
 
 #[test]
+fn no_title_length_match_flag_is_accepted() {
+    // --help is read after the flag, so exit 0 means it parsed (an unknown flag exits 2)
+    let (code, err) = finish(
+        spawn(&["--no-title-length-match", "--help"]),
+        Duration::from_secs(5),
+    );
+    assert_eq!(code, Some(0), "{err}");
+    let (code, _) = finish(spawn(&["--no-such-flag"]), Duration::from_secs(5));
+    assert_eq!(code, Some(2));
+}
+
+#[test]
 fn ctrl_c_during_replay_wait_is_prompt_and_quiet() {
     // a listener that accepts but never speaks: no `subscribe` ever arrives
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

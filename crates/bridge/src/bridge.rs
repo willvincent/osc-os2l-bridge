@@ -535,7 +535,7 @@ fn lookup(
             return None;
         }
         last = r.resolve_detail(&s.title, &s.artist, s.duration);
-        if let Lookup::Matched(p) = &last {
+        if let Lookup::Matched(p) | Lookup::Approximate(p) = &last {
             // still sent as djay stored it; the warning only explains a SoundSwitch that cannot load it
             if !r.exists(p) && current() {
                 warn(status, format!("deck {deck}: track file not found on disk"));

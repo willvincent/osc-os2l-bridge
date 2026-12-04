@@ -1,6 +1,6 @@
 //! End to end through the real OS2L client, with `MockSoundSwitch` as SoundSwitch. Loopback only, hard timeouts.
 
-use bridge::{osc, replay, Bridge, Event, PathResolver};
+use bridge::{osc, replay, Bridge, Event, Lookup, PathResolver};
 use os2l::mock::{real_subscribe, MockSoundSwitch};
 use os2l::{Client, Config, Message, Value};
 use std::net::UdpSocket;
@@ -181,6 +181,45 @@ fn tagged_mp3(path: &std::path::Path, id: &str) {
     f.extend([0xFF, 0xFB, 0x90, 0x00]);
     f.extend(vec![0u8; 413]);
     std::fs::write(path, f).unwrap();
+}
+
+/// Resolves every track as an approximate (title and length only) match.
+struct Approx(&'static str);
+
+impl PathResolver for Approx {
+    fn resolve(&self, _: &str, _: &str, _: f64) -> Option<String> {
+        None
+    }
+    fn resolve_detail(&self, _: &str, _: &str, _: f64) -> Lookup {
+        Lookup::Approximate(self.0.to_string())
+    }
+}
+
+#[test]
+fn an_approximate_match_is_sent_and_its_tag_is_read_like_a_match() {
+    limited(|| {
+        const NIL: &str = "{00000000-0000-0000-0000-000000000000}";
+        const ID: &str = "{AAAAAAAA-0000-0000-0000-00000000000C}";
+        let dir = std::env::temp_dir().join(format!("e2e-approx-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("near.mp3");
+        tagged_mp3(&file, ID);
+        let path: &'static str = Box::leak(file.to_str().unwrap().to_string().into_boxed_str());
+        let (mock, mut b) = setup_with(Approx(path), 4);
+        replay_file(&mut b, "11-loadeject.jsonl");
+        assert!(
+            mock.wait_for(WAIT, |m| subscribed(m, "deck 1 get_text '%SOUNDSWITCH_ID'")
+                .last()
+                == Some(&on(""))
+                && subscribed(m, "deck 1 get_filepath").last() == Some(&on("")))
+        );
+        let got = mock.received();
+        assert!(subscribed(&got, "deck 1 get_filepath").contains(&on(path)));
+        assert_eq!(
+            subscribed(&got, "deck 1 get_text '%SOUNDSWITCH_ID'"),
+            vec![on(""), on(NIL), on(ID), on("")]
+        );
+    });
 }
 
 #[test]

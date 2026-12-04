@@ -4,7 +4,7 @@
 //! effect: a read-only open of a WAL database can create the -wal/-shm sidecar files when djay is not running
 //! (not `immutable=1`, which would hide rows djay is writing).
 //! Lookups are indexed: the library is scanned once, when `DjayLibrary` is created, on background threads into
-//! a compact in-memory index (64-bit key hashes, index size ~86 bytes per row; lookups answer `Lookup::Building` meanwhile).
+//! a compact in-memory index (64-bit key hashes, index size ~128 bytes per row; lookups answer `Lookup::Building` meanwhile).
 //! Every candidate is re-read from the database and compared exactly, so a hash collision or a reused rowid can
 //! never cause a wrong match. The index is rebuilt only on request (`refresh`), e.g. after adding local tracks.
 //! shortcut: undocumented format, a djay update can break it (lookups then return None); first file:// URL only.
@@ -26,6 +26,8 @@ use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 #[derive(Clone, Debug, PartialEq)]
 pub enum Lookup {
     Matched(String),
+    /// Last-resort match by title and length only (the artist did not match); never a guess between files.
+    Approximate(String),
     NoMatch,
     /// This many distinct local files share the matching tags.
     Ambiguous(usize),
@@ -88,6 +90,8 @@ struct State {
     conn: Mutex<Option<Connection>>,
     /// The latest build thread, joined by `shutdown`.
     thread: Mutex<Option<JoinHandle<()>>>,
+    /// The title-and-length last resort is skipped (see `set_title_length`).
+    title_length_off: AtomicBool,
 }
 
 /// What the Settings page shows about the index.
@@ -152,6 +156,11 @@ impl DjayLibrary {
         }
     }
 
+    /// Turns the last-resort `Lookup::Approximate` tier on (the default) or off.
+    pub fn set_title_length(&self, on: bool) {
+        self.st.title_length_off.store(!on, Ordering::SeqCst);
+    }
+
     pub fn index_info(&self) -> IndexInfo {
         IndexInfo {
             building: self.st.building.load(Ordering::SeqCst),
@@ -170,7 +179,7 @@ impl DjayLibrary {
 
     pub fn lookup(&self, title: &str, artist: &str, duration: f64, tol: f64) -> Option<PathBuf> {
         match self.lookup_detail(title, artist, duration, tol) {
-            Lookup::Matched(p) => Some(p.into()),
+            Lookup::Matched(p) | Lookup::Approximate(p) => Some(p.into()),
             _ => None,
         }
     }
@@ -189,7 +198,8 @@ impl DjayLibrary {
             *conn = open_ro(&self.db).ok();
         }
         conn.as_ref().map_or(Lookup::NoMatch, |c| {
-            ix.lookup(c, title, artist, duration, tol)
+            let tl = !self.st.title_length_off.load(Ordering::SeqCst);
+            ix.lookup(c, title, artist, duration, tol, tl)
         })
     }
 }
@@ -263,7 +273,20 @@ fn run_with(
     true
 }
 
-const TIERS: [Tier; 3] = [Tier::Norm, Tier::Fold, Tier::Loose];
+/// Lookup order, strictest first. Decoded and later tiers run only while nothing was found, so a looser
+/// guess never replaces an Ambiguous or StreamingOnly result; TitleLength (artist ignored) is the last resort.
+const TIERS: [Tier; 6] = [
+    Tier::Norm,
+    Tier::Fold,
+    Tier::Decoded,
+    Tier::Loose,
+    Tier::Plain,
+    Tier::TitleLength,
+];
+
+/// The last-resort tier ignores the artist, so a short generic title ("Intro", "Yes", "1") would pick any
+/// file with that title and length. It needs a Plain key of at least this many letters and digits.
+const MIN_TITLE_LENGTH_KEY: usize = 6;
 
 /// One library row, kept small: strings are not stored, only hashes and where to re-read the row.
 struct Row {
@@ -272,15 +295,16 @@ struct Row {
     loc_row: i64,
     /// NaN when the row has no duration (never within tolerance).
     duration: f32,
-    /// Hashes of the norm and fold artist keys.
-    artist: [u64; 2],
+    /// Hashes of the norm, fold and decoded artist keys.
+    artist: [u64; 3],
 }
 
-/// Rows plus, per tier (Norm, Fold, Loose), the title-key hashes sorted for binary search.
+/// Rows plus, per index slot (Norm, Fold, Decoded, Loose, Plain; TitleLength reuses Plain), the title-key
+/// hashes sorted for binary search.
 /// A hash only proposes candidates; `lookup` re-reads each from SQLite and compares exactly.
 struct Index {
     rows: Vec<Row>,
-    by_title: [Vec<(u64, u32)>; 3],
+    by_title: [Vec<(u64, u32)>; 5],
     /// Peak size of the build's arrays (location list, then rows and key lists before trimming; Vec growth
     /// included, in-flight batches not), for the benchmark.
     peak_bytes: usize,
@@ -400,9 +424,8 @@ fn pipeline<B: Send, O: Send>(
 /// A title row reduced to its index fields (keys already hashed).
 struct Prep {
     row: Row,
-    title: [u64; 3],
-    /// An empty loose key (punctuation-only title) would match every such title; it is not indexed.
-    loose_ok: bool,
+    /// None for an empty loose/plain key (punctuation-only title): it would match every such title.
+    title: [Option<u64>; 5],
 }
 
 /// None when `alive` said stop. Location rows are matched to title rows by a sorted (key hash, rowid) list
@@ -450,16 +473,25 @@ fn build(
                     let h = hash(&key);
                     let at = locs.partition_point(|e| e.0 <= h);
                     let loc = (at > 0 && locs[at - 1].0 == h).then(|| locs[at - 1].1);
-                    let loose = loose_title(&t.title).0;
+                    let nonempty = |s: String| (!s.is_empty()).then(|| hash(&s));
                     Prep {
                         row: Row {
                             title_row,
                             loc_row: loc.unwrap_or(0),
                             duration: t.duration.unwrap_or(f32::NAN),
-                            artist: [hash(&norm(&t.artist)), hash(&fold(&t.artist))],
+                            artist: [
+                                hash(&norm(&t.artist)),
+                                hash(&fold(&t.artist)),
+                                hash(&decoded(&t.artist)),
+                            ],
                         },
-                        title: [hash(&norm(&t.title)), hash(&fold(&t.title)), hash(&loose)],
-                        loose_ok: !loose.is_empty(),
+                        title: [
+                            Some(hash(&norm(&t.title))),
+                            Some(hash(&fold(&t.title))),
+                            Some(hash(&decoded(&t.title))),
+                            nonempty(loose_title(&t.title, false).0),
+                            nonempty(loose_title(&t.title, true).0),
+                        ],
                     }
                 })
                 .collect()
@@ -468,8 +500,8 @@ fn build(
             for p in preps {
                 let i = ix.rows.len() as u32;
                 for (k, v) in ix.by_title.iter_mut().enumerate() {
-                    if k < 2 || p.loose_ok {
-                        v.push((p.title[k], i));
+                    if let Some(h) = p.title[k] {
+                        v.push((h, i));
                     }
                 }
                 ix.rows.push(p.row);
@@ -500,20 +532,39 @@ impl Index {
             + self.by_title.iter().map(|v| v.len() * 16).sum::<usize>()
     }
 
-    fn lookup(&self, c: &Connection, title: &str, artist: &str, duration: f64, tol: f64) -> Lookup {
+    fn lookup(
+        &self,
+        c: &Connection,
+        title: &str,
+        artist: &str,
+        duration: f64,
+        tol: f64,
+        title_length: bool,
+    ) -> Lookup {
         let mut reason = Lookup::NoMatch;
-        // exact (NFC, case, whitespace), then accents/quotes/dashes folded, then the loose feat/version-tolerant tier;
-        // a tier that finds no unique file lets the next one try, and the last informative reason is reported
+        // see TIERS; a tier that finds no unique file lets the next one try, and the last informative reason is reported
         for tier in TIERS {
-            if tier == Tier::Loose && reason != Lookup::NoMatch {
+            if tier >= Tier::Decoded && reason != Lookup::NoMatch {
                 break; // an ambiguous or streaming-only hit is more informative than a looser guess
             }
+            if tier == Tier::TitleLength && !title_length {
+                break;
+            }
             let want = tier.key(title, artist);
-            if tier == Tier::Loose && want.0.is_empty() {
+            if tier.loose_like() && want.0.is_empty() {
                 continue;
             }
-            let (map, h) = (&self.by_title[tier as usize], hash(&want.0));
-            let artist_hash = (tier != Tier::Loose && !artist.is_empty()).then(|| hash(&want.1));
+            if tier == Tier::TitleLength && want.0.chars().count() < MIN_TITLE_LENGTH_KEY {
+                continue;
+            }
+            let tol = if tier == Tier::TitleLength {
+                tol.min(0.5)
+            } else {
+                tol
+            };
+            let (map, h) = (&self.by_title[tier.slot()], hash(&want.0));
+            let aslot = tier.artist_slot().filter(|_| !artist.is_empty());
+            let artist_hash = aslot.map(|_| hash(&want.1));
             let (mut any, mut paths) = (false, Vec::<PathBuf>::new());
             for &(k, i) in &map[map.partition_point(|e| e.0 < h)..] {
                 let row = &self.rows[i as usize];
@@ -521,7 +572,7 @@ impl Index {
                     break;
                 }
                 let near = (row.duration as f64 - duration).abs() <= tol; // false for NaN
-                if !near || artist_hash.is_some_and(|a| row.artist[tier as usize] != a) {
+                if !near || artist_hash.is_some_and(|a| row.artist[aslot.unwrap_or(0)] != a) {
                     continue;
                 }
                 // verify against the rows as they are now, so a hash collision, a changed row or a reused
@@ -555,8 +606,11 @@ impl Index {
             }
             paths.sort();
             paths.dedup();
+            let last = tier == Tier::TitleLength;
             reason = match paths.as_slice() {
+                [] if last => continue, // a streaming row found only by title is no evidence
                 [] => Lookup::StreamingOnly,
+                [p] if last => return Lookup::Approximate(p.to_string_lossy().into_owned()),
                 [p] => return Lookup::Matched(p.to_string_lossy().into_owned()),
                 many => Lookup::Ambiguous(many.len()),
             };
@@ -565,38 +619,62 @@ impl Index {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
 enum Tier {
     Norm,
     Fold,
+    /// Percent-decoded and HTML-unescaped, then folded.
+    Decoded,
+    /// Folded; feat groups and same-recording version suffixes dropped, punctuation stripped, artist token sets.
     Loose,
+    /// Loose with Latin letters transliterated to ASCII (o-slash, ss, ligatures, fullwidth).
+    Plain,
+    /// Last resort: the Plain title alone (artist ignored) with the duration within 0.5 s.
+    TitleLength,
 }
 
-/// What a tier compares: normalised title and artist, plus (loose tier) the artist token set.
+/// What a tier compares: normalised title and artist, plus (Loose, Plain) the artist token set.
 struct Key(String, String, Vec<String>);
 
 impl Tier {
+    /// Which title-hash list the tier searches (TitleLength shares Plain's).
+    fn slot(self) -> usize {
+        (self as usize).min(Tier::Plain as usize)
+    }
+
+    /// Which `Row::artist` hash prefilters candidates (the token-set tiers have none).
+    fn artist_slot(self) -> Option<usize> {
+        (self < Tier::Loose).then_some(self as usize)
+    }
+
+    fn loose_like(self) -> bool {
+        self >= Tier::Loose
+    }
+
     fn key(self, title: &str, artist: &str) -> Key {
         match self {
             Tier::Norm => Key(norm(title), norm(artist), vec![]),
             Tier::Fold => Key(fold(title), fold(artist), vec![]),
-            Tier::Loose => {
-                let (t, feat) = loose_title(title);
-                Key(t, String::new(), artist_tokens(artist, &feat))
+            Tier::Decoded => Key(decoded(title), decoded(artist), vec![]),
+            Tier::Loose | Tier::Plain => {
+                let plain = self == Tier::Plain;
+                let (t, feat) = loose_title(title, plain);
+                Key(t, String::new(), artist_tokens(artist, &feat, plain))
             }
+            Tier::TitleLength => Key(loose_title(title, true).0, String::new(), vec![]),
         }
     }
 
     fn matches(self, t: &Track, want: &Key, no_artist: bool) -> bool {
         let have = self.key(&t.title, &t.artist);
-        if have.0 != want.0 || (self == Tier::Loose && have.0.is_empty()) {
+        if have.0 != want.0 || (self.loose_like() && have.0.is_empty()) {
             return false;
         }
-        if no_artist {
+        if no_artist || self == Tier::TitleLength {
             return true;
         }
         match self {
-            Tier::Loose => {
+            Tier::Loose | Tier::Plain => {
                 let (a, b) = (&have.2, &want.2);
                 a.iter().any(|x| b.contains(x))
                     && (a.iter().all(|x| b.contains(x)) || b.iter().all(|x| a.contains(x)))
@@ -619,8 +697,10 @@ const SAME_VERSIONS: [&str; 5] = [
 
 /// Folded lowercase title without feat groups and same-recording version suffixes, punctuation stripped;
 /// plus the featured names found in the removed groups.
-fn loose_title(s: &str) -> (String, String) {
-    let (mut out, mut feat, mut rest) = (String::new(), String::new(), fold(s));
+/// `plain` selects the Plain key: `plain_fold` and no separators at all (Loose keeps single spaces).
+fn loose_title(s: &str, plain: bool) -> (String, String) {
+    let f = if plain { plain_fold } else { fold };
+    let (mut out, mut feat, mut rest) = (String::new(), String::new(), f(s));
     while let Some(i) = rest.find(['(', '[']) {
         let close = if rest[i..].starts_with('(') { ')' } else { ']' };
         let Some(j) = rest[i..].find(close).map(|j| i + j) else {
@@ -637,21 +717,27 @@ fn loose_title(s: &str) -> (String, String) {
         rest = rest[j + 1..].to_string();
     }
     out.push_str(&rest);
-    (alnum(&out), feat)
+    (alnum(&out, plain), feat)
 }
 
-fn alnum(s: &str) -> String {
-    let plain: String = s
-        .chars()
-        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
-        .collect();
-    norm(&plain)
+fn alnum(s: &str, plain: bool) -> String {
+    let sep = if plain { "" } else { " " };
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if c.is_alphanumeric() {
+            out.push(c);
+        } else {
+            out.push_str(sep);
+        }
+    }
+    norm(&out)
 }
 
 /// Artist names from the artist field and title feat groups, split on joiners, as a sorted set.
-fn artist_tokens(artist: &str, feat: &str) -> Vec<String> {
+fn artist_tokens(artist: &str, feat: &str, plain: bool) -> Vec<String> {
+    let f = if plain { plain_fold } else { fold };
     let mut toks: Vec<String> = vec![];
-    for part in fold(&format!("{artist},{feat}")).split([',', ';', '/', '&']) {
+    for part in f(&format!("{artist},{feat}")).split([',', ';', '/', '&']) {
         let mut cur: Vec<&str> = vec![];
         let words: Vec<&str> = part.split_whitespace().collect();
         for (i, w) in words.iter().enumerate() {
@@ -660,13 +746,13 @@ fn artist_tokens(artist: &str, feat: &str) -> Vec<String> {
                 "and" | "x" | "vs" | "vs." | "feat." | "feat" | "ft." | "ft" | "featuring" | "with"
             );
             if joiner && !cur.is_empty() && i + 1 < words.len() {
-                toks.push(alnum(&cur.join(" ")));
+                toks.push(alnum(&cur.join(" "), plain));
                 cur.clear();
             } else {
                 cur.push(w);
             }
         }
-        toks.push(alnum(&cur.join(" ")));
+        toks.push(alnum(&cur.join(" "), plain));
     }
     toks.retain(|t| !t.is_empty());
     toks.sort();
@@ -686,9 +772,13 @@ fn norm(s: &str) -> String {
 /// `norm` with diacritics stripped and typographic quotes/dashes/ampersands mapped to ASCII.
 /// Marks are stripped only after Latin letters, so other scripts' vowel signs keep distinct titles distinct.
 fn fold(s: &str) -> String {
+    fold_raw(&s.replace("&amp;", "&"))
+}
+
+/// `fold` without the `&amp;` shortcut, for text whose entities were already decoded (never decode twice).
+fn fold_raw(s: &str) -> String {
     let mut latin = false;
     let plain: String = s
-        .replace("&amp;", "&")
         .nfd()
         .filter(|&c| {
             if is_combining_mark(c) {
@@ -706,6 +796,112 @@ fn fold(s: &str) -> String {
         })
         .collect();
     norm(&plain)
+}
+
+/// `fold` after percent-decoding and HTML-unescaping, for titles that arrive (or were stored) encoded.
+fn decoded(s: &str) -> String {
+    let (bytes, n) = unpercent(s.as_bytes());
+    // only a valid %XX run that makes valid UTF-8 counts, so "100%" and "50% Off" stay as they are
+    let text = if n > 0 {
+        String::from_utf8(bytes).ok()
+    } else {
+        None
+    };
+    fold_raw(&unescape(text.as_deref().unwrap_or(s)))
+}
+
+/// A well-formed entity at the start of `tail` (the text after a '&'): its character (None when the name is
+/// unknown or the number out of range) and the bytes it takes up to and including ';'.
+fn entity(tail: &str) -> Option<(Option<char>, usize)> {
+    let j = tail.find(';').filter(|&j| j <= 32)?;
+    let body = &tail[..j];
+    let digits = |d: &str, radix| {
+        (!d.is_empty() && d.chars().all(|c| c.is_digit(radix)))
+            .then(|| u32::from_str_radix(d, radix).ok().and_then(char::from_u32))
+    };
+    let c = match (body, body.strip_prefix('#')) {
+        ("amp", _) => Some('&'),
+        ("lt", _) => Some('<'),
+        ("gt", _) => Some('>'),
+        ("quot", _) => Some('"'),
+        ("apos", _) => Some('\''),
+        (_, Some(n)) => match n.strip_prefix(['x', 'X']) {
+            Some(h) => digits(h, 16)?,
+            None => digits(n, 10)?,
+        },
+        _ if body.starts_with(|c: char| c.is_ascii_alphabetic())
+            && body.chars().all(|c| c.is_ascii_alphanumeric()) =>
+        {
+            None
+        }
+        _ => return None,
+    };
+    Some((c, j + 1))
+}
+
+/// Replaces the common HTML entities (&amp; &lt; &gt; &quot; &apos; and in-range numeric ones) by their
+/// character, in one pass (a decoded "&amp;lt;" stays "&lt;"); anything else is left as written.
+fn unescape(s: &str) -> String {
+    map_entities(s, |c| c)
+}
+
+/// Removes every remaining entity-shaped token (&name; &#digits; &#xhex;), known or not.
+fn strip_entities(s: &str) -> String {
+    map_entities(s, |_| Some('\0')).replace('\0', "")
+}
+
+/// Rewrites each well-formed entity through `f` (its decoded char); None keeps the text as written.
+fn map_entities(s: &str, f: impl Fn(Option<char>) -> Option<char>) -> String {
+    let (mut out, mut rest) = (String::with_capacity(s.len()), s);
+    while let Some(i) = rest.find('&') {
+        out.push_str(&rest[..i]);
+        let tail = &rest[i + 1..];
+        match entity(tail).and_then(|(c, n)| Some((f(c)?, n))) {
+            Some((c, n)) => {
+                out.push(c);
+                rest = &tail[n..];
+            }
+            None => {
+                out.push('&');
+                rest = tail;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `fold` with Latin letters transliterated to plain ASCII (letters that have no decomposition, ligatures,
+/// fullwidth forms); other scripts are left alone. Entities are decoded first (valid ones, once) and any
+/// leftover entity-shaped token (&nbsp; &foo; &#99999999999;) is dropped; this one function builds the Plain
+/// key for the index, the query and the verification alike.
+fn plain_fold(s: &str) -> String {
+    let mut t = String::with_capacity(s.len());
+    // NFD first, so a precomposed letter that decomposes to a table letter plus a mark is transliterated too
+    for c in strip_entities(&unescape(s)).to_lowercase().nfd() {
+        match c {
+            '\u{f8}' => t.push('o'),
+            '\u{e6}' => t.push_str("ae"),
+            '\u{153}' => t.push_str("oe"),
+            '\u{df}' => t.push_str("ss"),
+            '\u{111}' | '\u{f0}' => t.push('d'),
+            '\u{142}' => t.push('l'),
+            '\u{fe}' => t.push_str("th"),
+            '\u{131}' => t.push('i'),
+            '\u{127}' => t.push('h'),
+            '\u{fb00}' => t.push_str("ff"),
+            '\u{fb01}' => t.push_str("fi"),
+            '\u{fb02}' => t.push_str("fl"),
+            '\u{fb03}' => t.push_str("ffi"),
+            '\u{fb04}' => t.push_str("ffl"),
+            '\u{fb05}' | '\u{fb06}' => t.push_str("st"),
+            '\u{ff10}'..='\u{ff19}' | '\u{ff41}'..='\u{ff5a}' => {
+                t.push(char::from_u32(c as u32 - 0xFF00 + 0x20).unwrap_or(c))
+            }
+            c => t.push(c),
+        }
+    }
+    fold_raw(&t)
 }
 
 impl PathResolver for DjayLibrary {
@@ -776,13 +972,21 @@ fn file_url(d: &[u8]) -> Option<PathBuf> {
         .map_or(d.len(), |e| s + e);
     let rest = &d[s..end];
     let rest = &rest[rest.iter().position(|&b| b == b'/')?..];
+    Some(PathBuf::from(
+        String::from_utf8_lossy(&unpercent(rest).0).into_owned(),
+    ))
+}
+
+/// Decodes every valid %XX (a bad or short one stays literal, a decoded '%' is not decoded again);
+/// also returns how many were decoded.
+fn unpercent(rest: &[u8]) -> (Vec<u8>, usize) {
     let hex = |b: Option<&u8>| b.and_then(|&b| (b as char).to_digit(16));
-    let (mut out, mut i) = (Vec::with_capacity(rest.len()), 0);
+    let (mut out, mut i, mut n) = (Vec::with_capacity(rest.len()), 0, 0);
     while i < rest.len() {
         match (rest[i], hex(rest.get(i + 1)), hex(rest.get(i + 2))) {
             (b'%', Some(h), Some(l)) => {
                 out.push((h * 16 + l) as u8);
-                i += 3;
+                (i, n) = (i + 3, n + 1);
             }
             (b, _, _) => {
                 out.push(b);
@@ -790,7 +994,7 @@ fn file_url(d: &[u8]) -> Option<PathBuf> {
             }
         }
     }
-    Some(PathBuf::from(String::from_utf8_lossy(&out).into_owned()))
+    (out, n)
 }
 
 #[cfg(test)]
@@ -892,13 +1096,28 @@ mod tests {
     }
 
     /// The pre-index implementation: every row's keys recomputed per query (reference for the differential test).
-    fn scan(tracks: &[RefTrack], title: &str, artist: &str, duration: f64, tol: f64) -> Lookup {
+    fn scan(
+        tracks: &[RefTrack],
+        title: &str,
+        artist: &str,
+        duration: f64,
+        tol: f64,
+        title_length: bool,
+    ) -> Lookup {
         let mut reason = Lookup::NoMatch;
         for tier in TIERS {
-            if tier == Tier::Loose && reason != Lookup::NoMatch {
+            if tier >= Tier::Decoded && reason != Lookup::NoMatch {
                 break;
             }
+            let last = tier == Tier::TitleLength;
+            if last && !title_length {
+                break;
+            }
+            let tol = if last { tol.min(0.5) } else { tol };
             let want = tier.key(title, artist);
+            if last && want.0.chars().count() < MIN_TITLE_LENGTH_KEY {
+                continue;
+            }
             let hits: Vec<&RefTrack> = tracks
                 .iter()
                 .filter(|t| {
@@ -907,14 +1126,14 @@ mod tests {
                 })
                 .filter(|t| {
                     let have = tier.key(&t.title, &t.artist);
-                    if have.0 != want.0 || (tier == Tier::Loose && have.0.is_empty()) {
+                    if have.0 != want.0 || (tier.loose_like() && have.0.is_empty()) {
                         return false;
                     }
-                    if artist.is_empty() {
+                    if artist.is_empty() || last {
                         return true;
                     }
                     match tier {
-                        Tier::Loose => {
+                        Tier::Loose | Tier::Plain => {
                             let (a, b) = (&have.2, &want.2);
                             a.iter().any(|x| b.contains(x))
                                 && (a.iter().all(|x| b.contains(x))
@@ -931,7 +1150,9 @@ mod tests {
             paths.sort();
             paths.dedup();
             reason = match paths.as_slice() {
+                [] if last => continue,
                 [] => Lookup::StreamingOnly,
+                [p] if last => return Lookup::Approximate(p.to_string_lossy().into_owned()),
                 [p] => return Lookup::Matched(p.to_string_lossy().into_owned()),
                 many => Lookup::Ambiguous(many.len()),
             };
@@ -1033,6 +1254,40 @@ mod tests {
     }
 
     #[test]
+    fn file_url_edge_cases() {
+        // a literal %41 stored as %2541 is decoded once, not twice
+        assert_eq!(url("file:///a/%2541.mp3").as_deref(), Some("/a/%41.mp3"));
+        // short or invalid tails stay literal
+        assert_eq!(url("file:///a/x%4").as_deref(), Some("/a/x%4"));
+        assert_eq!(url("file:///a/%zz.mp3").as_deref(), Some("/a/%zz.mp3"));
+        assert_eq!(url("file:///a/x%4z").as_deref(), Some("/a/x%4z"));
+        assert_eq!(url("file:///a/x%").as_deref(), Some("/a/x%"));
+        // multi-byte names, encoded or raw
+        assert_eq!(
+            url("file:///a/%E6%97%A5%E6%9C%AC%20%F0%9F%8E%B5.mp3").as_deref(),
+            Some("/a/\u{65e5}\u{672c} \u{1f3b5}.mp3")
+        );
+        assert_eq!(
+            url("file:///a/\u{65e5}\u{1f3b5}.mp3").as_deref(),
+            Some("/a/\u{65e5}\u{1f3b5}.mp3")
+        );
+        assert_eq!(
+            url("file:///a/A%23B%3FC%2BD").as_deref(),
+            Some("/a/A#B?C+D")
+        );
+        // trailing space, encoded or raw
+        assert_eq!(url("file:///a/name%20").as_deref(), Some("/a/name "));
+        assert_eq!(url("file:///a/name ").as_deref(), Some("/a/name "));
+        // any host part is dropped
+        assert_eq!(url("file://otherhost/a/b.mp3").as_deref(), Some("/a/b.mp3"));
+        // Apple style: ' ( ) ! stay raw while spaces are %20
+        assert_eq!(
+            url("file:///Users/me/Music/It's%20(Live)!%20Mix.mp3").as_deref(),
+            Some("/Users/me/Music/It's (Live)! Mix.mp3")
+        );
+    }
+
+    #[test]
     fn unicode_matching() {
         let dir = tmp("unicode");
         let db = make_db(
@@ -1107,8 +1362,9 @@ mod tests {
 
     /// One local row (stored title/artist/duration) and the OSC query that should or should not find it.
     fn one(stored: (&str, &str, f32), q: (&str, &str, f64)) -> Lookup {
+        static N: AtomicUsize = AtomicUsize::new(0); // tests run in parallel
         let db = make_db(
-            &tmp("one"),
+            &tmp(&format!("one{}", N.fetch_add(1, Ordering::SeqCst))),
             &[("u1", stored.0, stored.1, stored.2, Some("file:///m/a.mp3"))],
         );
         open(db).lookup_detail(q.0, q.1, q.2, 1.0)
@@ -1219,6 +1475,277 @@ mod tests {
     }
 
     #[test]
+    fn decoded_and_plain_tiers() {
+        let hit = |l: Lookup| l == Lookup::Matched("/m/a.mp3".into());
+        // (stored title, stored artist, query title, query artist, should match)
+        let cases: &[(&str, &str, &str, &str, bool)] = &[
+            // percent-decoding and entities, either side, titles and artists
+            ("Caf%C3%A9 X", "A", "Caf\u{e9} X", "A", true),
+            ("Caf\u{e9} X", "A", "Caf%C3%A9 X", "A", true),
+            ("T", "Beyonc%C3%A9", "T", "Beyonc\u{e9}", true),
+            ("R&amp;B", "A", "R&B", "A", true),
+            ("R&#38;B", "A", "R&#x26;B", "A", true),
+            ("It&#39;s", "A", "It&apos;s", "A", true),
+            ("&lt;3 &quot;Hi&quot; &gt;", "A", "<3 \"Hi\" >", "A", true),
+            // a % that is not a valid escape leaves the string alone
+            ("100%", "A", "100%", "A", true),
+            ("50% Off", "A", "50%25 Off", "A", true),
+            ("50% Off", "A", "50% Of", "A", false),
+            ("Caf\u{e9}", "A", "Caf%E9", "A", false), // invalid UTF-8: not decoded
+            ("T", "A", "%41", "A", false),
+            // a decoded % is not decoded twice
+            ("%2541", "A", "%41", "A", false),
+            ("A", "A", "%2541", "A", false),
+            // transliteration, titles and artists
+            ("Bj\u{f8}rk", "A", "Bjork", "A", true),
+            ("Stra\u{df}e", "A", "Strasse", "A", true),
+            ("\u{e6}on \u{153}uvre", "A", "aeon oeuvre", "A", true),
+            ("\u{142}\u{f3}d\u{17a}", "A", "lodz", "A", true),
+            ("\u{111}\u{f0} \u{fe}or", "A", "dd thor", "A", true),
+            ("\u{fb01}re", "A", "fire", "A", true),
+            ("\u{ff21}\u{ff22}c", "A", "abc", "A", true),
+            ("T", "Bj\u{f8}rn", "T", "Bjorn", true),
+            ("T", "Beyonc\u{e9}", "T", "Beyonce", true),
+            // feat groups and the allowed version suffixes go through the same transform
+            (
+                "Sch\u{f6}n\u{df} (feat. J\u{f8})",
+                "A",
+                "Schonss (Original Mix)",
+                "A, Jo",
+                true,
+            ),
+            // other scripts keep their own letters and are never romanised
+            (
+                "\u{41f}\u{440}\u{438}\u{432}\u{435}\u{442}",
+                "A",
+                "Privet",
+                "A",
+                false,
+            ),
+            ("\u{4f60}\u{597d}", "A", "\u{4f60}\u{597d}", "A", true),
+            ("\u{4f60}\u{597d}", "A", "\u{597d}\u{4f60}", "A", false),
+            ("Song \u{1f3b5}", "A", "Song", "A", true),
+            // different versions stay different
+            ("Fi\u{f8} (X Remix)", "A", "Fio", "A", false),
+            ("Fio", "A", "Fi\u{f8} (Extended Mix)", "A", false),
+            ("Fio (Dub)", "A", "Fi\u{f8}", "A", false),
+            // first-listed artist only, either direction, in Loose and Plain
+            ("T", "Main One, Main Two", "T", "Main One", true),
+            ("T", "Main One", "T", "Main One feat. Main Two", true),
+            ("T", "Bj\u{f8}rn, Other", "T", "Bjorn", true),
+            ("T", "Bjorn", "T", "Bj\u{f8}rn & Other", true),
+            (
+                "T",
+                "Main One, Main Two",
+                "T",
+                "Main Three, Main One",
+                false,
+            ),
+        ];
+        for (i, (st, sa, qt, qa, ok)) in cases.iter().enumerate() {
+            let got = one((st, sa, 200.0), (qt, qa, 200.0));
+            // anything that is not a title+artist match must be a plain miss (never a title-only guess here)
+            assert_eq!(
+                hit(got.clone()),
+                *ok,
+                "case {i}: {st:?}/{sa:?} vs {qt:?}/{qa:?}: {got:?}"
+            );
+            if !ok {
+                assert!(
+                    matches!(got, Lookup::NoMatch | Lookup::Approximate(_)),
+                    "case {i}: {got:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn plain_key_decodes_then_strips_entities_symmetrically() {
+        let hit = |l: Lookup| l == Lookup::Matched("/m/a.mp3".into());
+        let both = |a: &str, b: &str, ok: bool| {
+            // the entity on the query side only, then on the stored side only
+            for (st, q) in [(a, b), (b, a)] {
+                let got = one((st, "A", 200.0), (q, "A", 200.0));
+                assert_eq!(hit(got.clone()), ok, "{st:?} vs {q:?}: {got:?}");
+                let got = one(("T Song", st, 200.0), ("T Song", q, 200.0));
+                assert_eq!(hit(got.clone()), ok, "artist {st:?} vs {q:?}: {got:?}");
+            }
+        };
+        let amp = [
+            "Rock & Roll",
+            "Rock &amp; Roll",
+            "Rock &#38; Roll",
+            "Rock &#x26; Roll",
+        ];
+        let apos = [
+            "It's Here",
+            "It&#39;s Here",
+            "It&apos;s Here",
+            "It&#x27;s Here",
+            "It\u{2019}s Here",
+        ];
+        for group in [&amp[..], &apos[..]] {
+            for a in group {
+                for b in group {
+                    both(a, b, true);
+                }
+            }
+        }
+        both("Don&#39;t", "Dont", true);
+        both("Don't", "Dont", true);
+        // malformed or unknown entity-shaped tokens are stripped on both sides, valid ones never twice
+        both("Song&nbsp;Name", "SongName", true);
+        both("Song&foo;Name", "Song Name", true);
+        both("Alpha&#99999999999;Beta", "AlphaBeta", true);
+        both("Alpha&#xZZ;Beta", "AlphaBeta", false); // not entity-shaped: the '&#xZZ;' letters stay
+                                                     // Plain drops what is left over, so '&' never decides a title (artists still split on a decoded '&')
+        let got = one(("A &amp;amp; B", "A", 200.0), ("A &amp; B", "A", 200.0));
+        assert!(hit(got));
+        both("Rock &amp; Roll", "Rock Roll X", false);
+        // a double-decoded Decoded key would equal the single-decoded one: it must not
+        assert_eq!(decoded("A &amp;amp; B"), "a &amp; b");
+        assert_eq!(decoded("A &amp; B"), "a & b");
+        assert_ne!(decoded("A &amp;amp; B"), decoded("A & B"));
+        assert_eq!(fold("A &amp; B"), "a & b"); // the Fold tier keeps its &amp; shortcut
+        assert_eq!(plain_fold("Caf&eacute; &#233;"), plain_fold("Caf  &#233;"));
+        // strip only: &eacute; is unknown
+    }
+
+    #[test]
+    fn small_fold_and_token_rules() {
+        // precomposed letters that decompose to a hand-table letter plus a mark
+        assert_eq!(plain_fold("\u{1ff}\u{1fd}"), "oae");
+        assert_eq!(loose_title("\u{1ff}", true).0, loose_title("O", true).0);
+        // a mark is stripped only right after a Latin letter: Devanagari signs later in the string stay
+        assert_eq!(
+            fold("Caf\u{e9} \u{915}\u{93f} e\u{301}"),
+            "cafe \u{915}\u{93f} e"
+        );
+        // 'x', 'and', 'with' split artist names; documents that "Brand X Band" is two names
+        assert_eq!(artist_tokens("Brand X Band", "", false), ["band", "brand"]);
+        assert_eq!(
+            artist_tokens("Ann and Bob with Cy", "", false),
+            ["ann", "bob", "cy"]
+        );
+        // ...so a single short token overlaps any credit that contains it (documented, not changed)
+        let hit = |l: Lookup| l == Lookup::Matched("/m/a.mp3".into());
+        assert!(hit(one(
+            ("Songbird", "DJ", 200.0),
+            ("Songbird", "Quinn & DJ", 200.0)
+        )));
+        assert!(hit(one(
+            ("Songbird", "Brand X Band", 200.0),
+            ("Songbird", "Band", 200.0)
+        )));
+    }
+
+    #[test]
+    fn title_length_is_the_last_resort() {
+        let a = |p: &'static str| Lookup::Approximate(p.into());
+        let row = |k, t, ar, d, u| (k, t, ar, d, u);
+        let local = Some("file:///m/a.mp3");
+        let q = |items: &[Item], t, ar, d| {
+            open(make_db(&tmp("tl"), items)).lookup_detail(t, ar, d, 1.0)
+        };
+        let one_row = [row("u1", "Starlight", "Other", 200.0, local)];
+        assert_eq!(q(&one_row, "starlight", "Main", 200.4), a("/m/a.mp3"));
+        assert_eq!(
+            q(&one_row, "Starlight (Original Mix)", "Main", 199.6),
+            a("/m/a.mp3")
+        );
+        // outside 0.5 s, another title, another version: a miss
+        assert_eq!(q(&one_row, "Starlight", "Main", 200.6), Lookup::NoMatch);
+        assert_eq!(q(&one_row, "Starlights", "Main", 200.0), Lookup::NoMatch);
+        assert_eq!(
+            q(&one_row, "Starlight (X Remix)", "Main", 200.0),
+            Lookup::NoMatch
+        );
+        assert_eq!(
+            q(&one_row, "Starlight (Extended Mix)", "Main", 200.0),
+            Lookup::NoMatch
+        );
+        assert_eq!(q(&one_row, "!!!", "Main", 200.0), Lookup::NoMatch);
+        // the caller's tolerance still caps it
+        let lib = open(make_db(&tmp("tl2"), &one_row));
+        assert_eq!(
+            lib.lookup_detail("Starlight", "Main", 200.4, 0.1),
+            Lookup::NoMatch
+        );
+        // two different files are ambiguous, never a guess; the same file twice is fine
+        let two = [
+            row("u1", "Starlight", "X", 200.0, local),
+            row("u2", "Starlight", "Y", 200.0, Some("file:///m/b.mp3")),
+        ];
+        assert_eq!(q(&two, "Starlight", "Main", 200.0), Lookup::Ambiguous(2));
+        let same = [
+            row("u1", "Starlight", "X", 200.0, local),
+            row("u2", "Starlight", "Y", 200.0, local),
+        ];
+        assert_eq!(q(&same, "Starlight", "Main", 200.0), a("/m/a.mp3"));
+        // a streaming-only title match is not evidence
+        let stream = [row("u1", "Starlight", "X", 200.0, None)];
+        assert_eq!(q(&stream, "Starlight", "Main", 200.0), Lookup::NoMatch);
+        // never when an earlier tier had any hit: Matched, Ambiguous and StreamingOnly stand
+        let other = row("u9", "Starlight", "Zed", 200.0, Some("file:///m/z.mp3"));
+        let hit = [row("u1", "Starlight", "Main", 200.0, local), other];
+        assert_eq!(
+            q(&hit, "Starlight", "Main", 200.0),
+            Lookup::Matched("/m/a.mp3".into())
+        );
+        let amb = [
+            row("u1", "Starlight", "Main", 200.0, local),
+            row("u2", "Starlight", "Main", 200.0, Some("file:///m/b.mp3")),
+            other,
+        ];
+        assert_eq!(q(&amb, "Starlight", "Main", 200.0), Lookup::Ambiguous(2));
+        let so = [row("u1", "Starlight", "Main", 200.0, None), other];
+        assert_eq!(q(&so, "Starlight", "Main", 200.0), Lookup::StreamingOnly);
+        // a looser tier never replaces an ambiguous exact one either
+        let loose = [
+            row("u1", "Starlight", "Main", 200.0, local),
+            row("u2", "Starlight", "Main", 200.0, Some("file:///m/b.mp3")),
+            row(
+                "u3",
+                "Starlight (Original Mix)",
+                "Main",
+                200.0,
+                Some("file:///m/c.mp3"),
+            ),
+        ];
+        assert_eq!(q(&loose, "Starlight", "Main", 200.0), Lookup::Ambiguous(2));
+        // switched off
+        let lib = open(make_db(&tmp("tl3"), &one_row));
+        lib.set_title_length(false);
+        assert_eq!(
+            lib.lookup_detail("Starlight", "Main", 200.0, 1.0),
+            Lookup::NoMatch
+        );
+        lib.set_title_length(true);
+        assert_eq!(
+            lib.lookup_detail("Starlight", "Main", 200.0, 1.0),
+            a("/m/a.mp3")
+        );
+        assert_eq!(
+            lib.resolve("Starlight", "Main", 200.0).as_deref(),
+            Some("/m/a.mp3")
+        );
+
+        // generic short titles never get a title-only guess; a 7-letter one does (key length is >= 6)
+        for generic in ["Intro", "Yes", "1", "Intro (Original Mix)", "I-n-t-r-o"] {
+            let rows = [row("u1", generic, "Other", 200.0, local)];
+            assert_eq!(
+                q(&rows, generic, "Main", 200.0),
+                Lookup::NoMatch,
+                "{generic}"
+            );
+        }
+        let rows = [row("u1", "Lantern", "Other", 200.0, local)];
+        assert_eq!(q(&rows, "Lantern", "Main", 200.0), a("/m/a.mp3"));
+        let rows = [row("u1", "Lantern", "Main", 200.0, local)];
+        assert_eq!(q(&rows, "Intro", "Main", 200.0), Lookup::NoMatch);
+    }
+
+    #[test]
     fn streaming_rows_never_block_a_local_file() {
         let local = ("l", "T", "A", 100.0, Some("file:///m/a.mp3"));
         let stream = ("s", "T", "A", 100.0, None);
@@ -1271,7 +1798,7 @@ mod tests {
 
     /// Invented names heavy on special characters: accents, curly quotes, dashes, ampersands, brackets, NBSP,
     /// fullwidth, Latin-1, non-Latin scripts and emoji; many pairs differ only by accents, punctuation or case.
-    const TITLE_POOL: [&str; 22] = [
+    const TITLE_POOL: [&str; 38] = [
         "Caf\u{e9} Ni\u{f1}o",
         "Cafe Nino",
         "CAF\u{c9} NI\u{d1}O",
@@ -1294,6 +1821,22 @@ mod tests {
         "\u{41f}\u{440}\u{438}\u{432}\u{435}\u{442} \u{3b1}\u{3b2}\u{3b3} \u{4f60}\u{597d}",
         "\u{915}\u{93f} \u{915}\u{940} \u{1f3b5}",
         "Full\u{ff57}idth \u{ff21}\u{ff22}",
+        "Caf%C3%A9 Ni%C3%B1o",
+        "100% Pure",
+        "50% Off",
+        "Tom &amp; Jerry&#39;s",
+        "Tom &#x26; Jerry's",
+        "Stra\u{df}e \u{f8}",
+        "Strasse o",
+        "\u{fb01}re \u{e6}on",
+        "Fire aeon",
+        "Don&#x27;t Stop",
+        "Dont Stop",
+        "Song&nbsp;Name",
+        "Song&foo;Name",
+        "SongName",
+        "Intro",
+        "Alpha&#99999999999;Beta",
     ];
 
     /// A title or artist drawn from the pools, with random decoration (feat, versions, spacing, case, NFD).
@@ -1321,6 +1864,9 @@ mod tests {
                 "Ann",
                 "B\u{e9}b",
                 "Beb",
+                "Bj\u{f8}rn",
+                "Bjorn",
+                "Tom &amp; Jerry",
                 "Cy\u{f8}",
                 "Dee & Co",
                 "\u{41f}\u{435}\u{442}\u{44f}",
@@ -1344,7 +1890,12 @@ mod tests {
 
     /// A query title written differently from the stored one.
     fn variant_of(r: &mut Rng, t: &str) -> String {
-        match r.next(8) {
+        match r.next(13) {
+            11 => t.replace('\'', "&#39;").replace('\u{2019}', "&apos;"),
+            12 => t.replace(' ', "&nbsp;").replace('&', "&#x26;"),
+            8 => t.replace('\u{e9}', "%C3%A9"),
+            9 => t.replace('&', "&#38;").replace('\'', "&apos;"),
+            10 => t.replace('\u{f8}', "o").replace('\u{df}', "ss"),
             0 => t.to_lowercase(),
             1 => format!("{t} (Original Mix)"),
             2 => t.replace('\u{e9}', "e"),
@@ -1382,7 +1933,7 @@ mod tests {
         let db = make_db(&tmp("diff"), &items(&rows));
         let lib = open(&db);
         let tracks = load(&db).unwrap();
-        let mut seen = [0; 4];
+        let mut seen = [0; 5];
         for q in 0..2500 {
             let (title, artist, dur) = if q % 3 == 0 {
                 let d = 100.0 + r.next(8) as f64 * 0.3;
@@ -1390,26 +1941,36 @@ mod tests {
             } else {
                 // mostly queries derived from a stored row, so hits and collisions are common
                 let row = &rows[r.next(rows.len())];
-                let a = if r.next(5) == 0 {
-                    String::new()
-                } else {
-                    row.2.clone()
+                let a = match r.next(6) {
+                    0 => String::new(),
+                    1 => variant(&mut r, false),
+                    _ => row.2.clone(),
                 };
                 let d = row.3 as f64 + [0.0, 0.5, 1.2][r.next(3)];
                 (variant_of(&mut r, &row.1), a, d)
             };
             let tol = [1.0, 0.1][r.next(2)];
             let got = lib.lookup_detail(&title, &artist, dur, tol);
-            let want = scan(&tracks, &title, &artist, dur, tol);
+            let want = scan(&tracks, &title, &artist, dur, tol, true);
             assert_eq!(got, want, "{title:?} {artist:?} {dur}");
             seen[match got {
                 Lookup::Matched(_) => 0,
                 Lookup::NoMatch => 1,
                 Lookup::Ambiguous(_) => 2,
+                Lookup::Approximate(_) => 4,
                 _ => 3,
             }] += 1;
         }
         assert!(seen.iter().all(|&n| n > 20), "weak coverage: {seen:?}");
+        // the last resort can be switched off, with the same answers as the reference otherwise
+        lib.set_title_length(false);
+        for _ in 0..200 {
+            let row = &rows[r.next(rows.len())];
+            let (t, a) = (variant_of(&mut r, &row.1), variant(&mut r, false));
+            let got = lib.lookup_detail(&t, &a, row.3 as f64, 1.0);
+            assert!(!matches!(got, Lookup::Approximate(_)));
+            assert_eq!(got, scan(&tracks, &t, &a, row.3 as f64, 1.0, false));
+        }
     }
 
     #[test]
@@ -1735,7 +2296,7 @@ mod tests {
             let t0 = Instant::now();
             for i in 0..reps as usize {
                 let (t, a, d) = q(i);
-                scan(&load(&db).unwrap(), &t, &a, d, 1.0);
+                scan(&load(&db).unwrap(), &t, &a, d, 1.0, true);
             }
             let scan_t = t0.elapsed() / reps;
             let ix = guard(&lib.st.index).clone().unwrap();
