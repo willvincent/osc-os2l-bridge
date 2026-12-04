@@ -2457,6 +2457,7 @@ dependencies = [
  "os2l",
  "plist",
  "rosc",
+ "rusqlite",
  "serde",
  "serde_json",
  "tauri",

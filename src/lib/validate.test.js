@@ -35,6 +35,7 @@ describe("validate", () => {
   });
   test("scripted tracks are skipped by default", () => expect(DEFAULTS.skipScriptedTracks).toBe(true));
   test("placeholder paths are on by default", () => expect(DEFAULTS.placeholderPaths).toBe(true));
+  test("title and length matching is on by default", () => expect(DEFAULTS.titleLengthMatch).toBe(true));
   test("lighting is not paused by default", () => expect(DEFAULTS.lightingPaused).toBe(false));
   test("settings", () => {
     expect(validate(DEFAULTS)).toEqual({});

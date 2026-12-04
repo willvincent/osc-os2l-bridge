@@ -27,3 +27,4 @@ midir = "0.11.2"
 
 [dev-dependencies]
 rosc = "0.11"
+rusqlite = { version = "0.37", features = ["bundled"] }

@@ -122,12 +122,13 @@
   const mixer = $derived(mixerOrder(settings.decks).map((n) => shownDecks.find((d) => d.deck === n)).filter(Boolean));
   const xf = $derived(status.crossfader);
   const two = $derived(settings.decks < 4);
-  const PATH_LABEL = { matching: "Matching...", matched: "File found", missingOnDisk: "File missing", streamingOnly: "Streaming track", ambiguous: "Ambiguous match" };
+  const PATH_LABEL = { matching: "Matching...", matched: "File found", missingOnDisk: "File missing", streamingOnly: "Streaming track", ambiguous: "Ambiguous match", approximate: "Approximate match" };
   const pathReason = (ps) => ({
     noMatch: "djay's library has no single local file with this title, artist and length. If you just added this track, rebuild the library index in Settings > Advanced.",
     ambiguous: `${ps.n} library entries share these tags`,
     streamingOnly: "Streaming track, no local file",
     missingOnDisk: "The library lists a file that is not on disk",
+    approximate: "The artist did not match, so this file was chosen by title and length.",
   })[ps.kind] ?? "";
 </script>
 
@@ -198,7 +199,7 @@
             <p class="artist" title={d.artist}>{d.artist || " "}</p>
             <div class="row small">
               <span>{d.bpm ? d.bpm.toFixed(1) : "-"} BPM</span>
-              <span class:ok={d.pathStatus.kind === "matched"} class:warn={d.pathStatus.kind === "missingOnDisk"} title={pathReason(d.pathStatus)}>{!d.title ? "-" : PATH_LABEL[d.pathStatus.kind] ?? "No library match"}</span>
+              <span class:ok={d.pathStatus.kind === "matched"} class:warn={d.pathStatus.kind === "missingOnDisk"} class:approx={d.pathStatus.kind === "approximate"} title={pathReason(d.pathStatus)}>{!d.title ? "-" : PATH_LABEL[d.pathStatus.kind] ?? "No library match"}</span>
             </div>
             <div class="pos" role="progressbar" aria-label="Deck {d.deck} position" aria-valuemin="0" aria-valuemax="100" aria-valuenow={d.position == null ? undefined : Math.round(d.position * 100)}>
               {#if d.position != null}<span style="width: {d.position * 100}%"></span>{/if}
@@ -279,6 +280,7 @@
   .small { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
   .small .ok { color: var(--ok); }
   .small .warn { color: var(--warn); }
+  .small .approx { color: var(--accent); }
   .pos { height: 4px; background: var(--line); border-radius: 2px; overflow: hidden; margin-top: var(--s1); }
   .pos span { display: block; height: 100%; background: var(--accent); }
   .mixer { gap: var(--s2); }

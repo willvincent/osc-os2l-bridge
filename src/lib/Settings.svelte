@@ -389,6 +389,14 @@
           </label>
           <p class="help">SoundSwitch may treat a deck with no file path as empty and not play autoloops for it. The bridge sends a made-up path for streaming tracks (and any track it can't find on disk) so SoundSwitch plays lights normally. SoundSwitch will log that the file isn't found. Turn off if it causes problems. Applies the next time the bridge starts.</p>
         </div>
+        <h2>Library matching</h2>
+        <div class="card">
+          <label class="check">
+            <input type="checkbox" bind:checked={settings.titleLengthMatch} onchange={commit} />
+            <span>Match by title and length when the artist differs</span>
+          </label>
+          <p class="help">Last resort when no track matches title and artist: use the one file with the same title and a length within half a second. The deck card shows "Approximate match". Never used when several files fit. Applies the next time the bridge starts.</p>
+        </div>
         <h2>Startup</h2>
         <div class="card">
           <label class="check">

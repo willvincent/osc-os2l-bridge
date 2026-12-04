@@ -93,6 +93,8 @@ pub struct Settings {
     pub skip_scripted_tracks: bool,
     /// Send SoundSwitch a made-up file path for tracks with no local file (applies on next start).
     pub placeholder_paths: bool,
+    /// Last-resort library match by title and length when the artist differs (applies on next start).
+    pub title_length_match: bool,
     /// Light timing in ms (-200..=500): positive delays beats and section MIDI, negative sends beats earlier
     /// (section MIDI cannot go earlier and is left alone). Applies live.
     pub light_offset_ms: i16,
@@ -117,6 +119,7 @@ impl Default for Settings {
             lighting_paused: false,
             skip_scripted_tracks: true,
             placeholder_paths: true,
+            title_length_match: true,
             light_offset_ms: 0,
             section_levels: SECTIONS
                 .map(|n| {
@@ -429,7 +432,11 @@ mod tests {
         let s = Settings::load(&p);
         assert_eq!((s.osc_port, s.decks, s.auto_start), (9000, 2, true));
         assert!(
-            !s.midi_enabled && !s.lighting_paused && s.skip_scripted_tracks && s.placeholder_paths
+            !s.midi_enabled
+                && !s.lighting_paused
+                && s.skip_scripted_tracks
+                && s.placeholder_paths
+                && s.title_length_match
         );
         assert_eq!(s.section_levels, Settings::default().section_levels);
         assert_eq!(s.light_offset_ms, 0);
@@ -439,6 +446,8 @@ mod tests {
             !Settings::load(&p).placeholder_paths,
             "explicit false is honoured"
         );
+        std::fs::write(&p, r#"{"titleLengthMatch":false}"#).unwrap();
+        assert!(!Settings::load(&p).title_length_match);
         std::fs::write(&p, r#"{"sectionLevels":{}}"#).unwrap();
         assert!(
             Settings::load(&p).section_levels.is_empty(),

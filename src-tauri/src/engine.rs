@@ -245,7 +245,7 @@ struct Tracked {
 impl PathResolver for Tracked {
     fn resolve(&self, title: &str, artist: &str, duration: f64) -> Option<String> {
         match self.resolve_detail(title, artist, duration) {
-            Lookup::Matched(p) => Some(p),
+            Lookup::Matched(p) | Lookup::Approximate(p) => Some(p),
             _ => None,
         }
     }
@@ -253,8 +253,11 @@ impl PathResolver for Tracked {
     fn resolve_detail(&self, title: &str, artist: &str, duration: f64) -> Lookup {
         let r = self.inner.resolve_detail(title, artist, duration);
         let (status, scripted) = match &r {
-            Lookup::Matched(p) if !self.inner.exists(p) => (PathStatus::MissingOnDisk, false),
+            Lookup::Matched(p) | Lookup::Approximate(p) if !self.inner.exists(p) => {
+                (PathStatus::MissingOnDisk, false)
+            }
             Lookup::Matched(p) => (PathStatus::Matched, !self.tags.id(p).is_empty()),
+            Lookup::Approximate(p) => (PathStatus::Approximate, !self.tags.id(p).is_empty()),
             Lookup::NoMatch => (PathStatus::NoMatch, false),
             Lookup::Ambiguous(n) => (PathStatus::Ambiguous { n: *n }, false),
             Lookup::StreamingOnly => (PathStatus::StreamingOnly, false),
@@ -262,7 +265,13 @@ impl PathResolver for Tracked {
         };
         let key = (title.to_string(), artist.to_string());
         guard(&self.status).insert(key.clone(), status);
-        guard(&self.results).insert(key, (matches!(r, Lookup::Matched(_)), scripted));
+        guard(&self.results).insert(
+            key,
+            (
+                matches!(r, Lookup::Matched(_) | Lookup::Approximate(_)),
+                scripted,
+            ),
+        );
         r
     }
 
@@ -293,6 +302,8 @@ fn guard<T: ?Sized>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 pub enum PathStatus {
     Matching,
     Matched,
+    /// Found by title and length only; the artist did not match.
+    Approximate,
     NoMatch,
     Ambiguous {
         n: usize,
@@ -426,6 +437,13 @@ fn clamp_offset(ms: i16) -> i32 {
     i32::from(ms).clamp(-200, 500)
 }
 
+/// The real library resolver, with the title-and-length last resort set as in the settings.
+fn library(db: PathBuf, title_length: bool) -> Box<dyn PathResolver> {
+    let lib = DjayLibrary::new(db);
+    lib.set_title_length(title_length);
+    Box::new(lib)
+}
+
 impl Engine {
     /// Applies a new light-timing offset to the running bridge at once.
     pub fn set_offset(&self, ms: i16) {
@@ -435,7 +453,8 @@ impl Engine {
     /// Binds the OSC port first so a failure leaves nothing running.
     /// Section lighting goes through `hub`, which the app owns; the engine only feeds it sections.
     pub fn start(s: &Settings, hub: Arc<Hub>) -> Result<Engine, String> {
-        Engine::start_with(s, hub, |db| Box::new(DjayLibrary::new(db)))
+        let title_length = s.title_length_match;
+        Engine::start_with(s, hub, move |db| library(db, title_length))
     }
 
     /// `start` with the library resolver supplied (tests): it is given the database path.
@@ -1487,6 +1506,67 @@ mod tests {
     }
 
     #[test]
+    fn the_title_length_setting_reaches_the_library() {
+        // a one-track synthetic library: the title matches, the artist does not
+        let db = std::env::temp_dir().join(format!("engine-tl-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&db);
+        let c = rusqlite::Connection::open(&db).unwrap();
+        c.execute(
+            "create table database2 (collection text, key text, data blob)",
+            [],
+        )
+        .unwrap();
+        let blob = |fields: &[(&str, &str)], dur: Option<f32>, url: Option<&str>| {
+            let mut b = b"TSAF\x01\x02\x03".to_vec();
+            for (k, v) in fields {
+                b.extend(format!("\x08{v}\0\x08{k}\0").as_bytes());
+            }
+            if let Some(d) = dur {
+                b.push(0x13);
+                b.extend(d.to_le_bytes());
+                b.extend(b"\x08duration\0");
+            }
+            if let Some(u) = url {
+                b.extend(format!("\x08{u}\0\x08sourceURIs\0").as_bytes());
+            }
+            b
+        };
+        for (coll, data) in [
+            (
+                "mediaItemTitleIDs",
+                blob(
+                    &[("title", "Starlight"), ("artist", "Other")],
+                    Some(200.0),
+                    None,
+                ),
+            ),
+            (
+                "localMediaItemLocations",
+                blob(&[], None, Some("file:///m/near.mp3")),
+            ),
+        ] {
+            c.execute(
+                "insert into database2 values (?1, 'u1', ?2)",
+                rusqlite::params![coll, data],
+            )
+            .unwrap();
+        }
+        drop(c);
+        for (on, want) in [
+            (true, Lookup::Approximate("/m/near.mp3".into())),
+            (false, Lookup::NoMatch),
+        ] {
+            let lib = library(db.clone(), on);
+            while lib.index_info().is_some_and(|i| i.building) {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert_eq!(lib.resolve_detail("Starlight", "Main", 200.0), want);
+            lib.stop_index();
+        }
+        let _ = std::fs::remove_file(&db);
+    }
+
+    #[test]
     fn tracked_records_why_a_lookup_missed() {
         struct Stub(Lookup);
         impl PathResolver for Stub {
@@ -1514,6 +1594,18 @@ mod tests {
         assert_eq!(status(Lookup::NoMatch), PathStatus::NoMatch);
         assert_eq!(status(Lookup::Ambiguous(3)), PathStatus::Ambiguous { n: 3 });
         assert_eq!(status(Lookup::StreamingOnly), PathStatus::StreamingOnly);
+        assert_eq!(
+            status(Lookup::Approximate("/near.mp3".into())),
+            PathStatus::Approximate
+        );
+        assert_eq!(
+            status(Lookup::Approximate("/gone.mp3".into())),
+            PathStatus::MissingOnDisk
+        );
+        assert_eq!(
+            serde_json::to_string(&PathStatus::Approximate).unwrap(),
+            r#"{"kind":"approximate"}"#
+        );
         assert_eq!(
             status(Lookup::Matched("/gone.mp3".into())),
             PathStatus::MissingOnDisk

@@ -135,7 +135,7 @@ Tune by eye and ear: start at 0 and adjust in 20-50 ms steps. SoundSwitch script
 
 ```
 osc-os2l-bridge-cli [--os2l HOST:PORT | [--service NAME]] [--osc-port 8000] [--decks 4] [--db PATH]
-                    [--no-placeholder-paths] [--replay FILE.jsonl [--realtime]]
+                    [--no-placeholder-paths] [--no-title-length-match] [--replay FILE.jsonl [--realtime]]
 ```
 
 - `--os2l HOST:PORT` connects to a fixed address. Without it, SoundSwitch is discovered through Bonjour and followed across restarts.
@@ -196,7 +196,8 @@ The deck card says "No library match" (hover for the reason: no match, several f
   - The section pill colors follow the section colors you set in djay. The bridge reads them (read-only) from djay's preferences file and falls back to djay's default colors. macOS may ask whether the bridge may access data from another app.
   - Scripted-track detection relies on SoundSwitch's `SOUNDSWITCH_ID` file tag (not a documented API) and only covers tracks that resolve to a local file.
   - djay's library database format is undocumented and could change with a djay update.
-  - Track lookup ignores accent, case and quote-style differences between djay's playback info and its library.
+  - Track lookup tries stricter comparisons first and moves on only if nothing matched: exact (case, whitespace), then accent/quote/dash-insensitive, then percent-encoded (`%C3%A9`) or HTML-escaped (`&amp;`) text, then ignoring "feat." credits, Original Mix / Radio Edit style suffixes and punctuation (and a track credited to only one of several artists), then plain-letter spelling (o-slash = o, sharp s = ss, ligatures and fullwidth letters; other scripts are compared as written). Remix, Extended, Dub and Edit versions are never treated as the original, and a result must be exactly one local file.
+  - As a last resort, when nothing matches title and artist, the one file with the same title and a length within half a second is used and the deck card says "Approximate match" (never when several files fit, and never for short titles under 6 letters and digits, such as "Intro"). Turn it off in Settings > Advanced ("Match by title and length when the artist differs", applies on the next start) or with `--no-title-length-match` for the CLI.
   - djay OSC has no state dump on connect, so deck values appear only after the first updates arrive.
 
 ## License
