@@ -121,6 +121,13 @@
   const mixer = $derived(mixerOrder(settings.decks).map((n) => shownDecks.find((d) => d.deck === n)).filter(Boolean));
   const xf = $derived(status.crossfader);
   const two = $derived(settings.decks < 4);
+  const PATH_LABEL = { matching: "Matching...", matched: "File found", missingOnDisk: "File missing" };
+  const pathReason = (ps) => ({
+    noMatch: "djay's library has no single local file with this title, artist and length",
+    ambiguous: `${ps.n} library entries share these tags`,
+    streamingOnly: "Streaming track, no local file",
+    missingOnDisk: "The library lists a file that is not on disk",
+  })[ps.kind] ?? "";
 </script>
 
 <svelte:window {onkeydown} />
@@ -190,7 +197,7 @@
             <p class="artist" title={d.artist}>{d.artist || " "}</p>
             <div class="row small">
               <span>{d.bpm ? d.bpm.toFixed(1) : "-"} BPM</span>
-              <span class:ok={d.pathResolved}>{d.pathResolved ? "File found" : "File not found"}</span>
+              <span class:ok={d.pathStatus.kind === "matched"} class:warn={d.pathStatus.kind === "missingOnDisk"} title={pathReason(d.pathStatus)}>{!d.title ? "-" : PATH_LABEL[d.pathStatus.kind] ?? "No library match"}</span>
             </div>
             <div class="pos" role="progressbar" aria-label="Deck {d.deck} position" aria-valuemin="0" aria-valuemax="100" aria-valuenow={d.position == null ? undefined : Math.round(d.position * 100)}>
               {#if d.position != null}<span style="width: {d.position * 100}%"></span>{/if}
@@ -270,6 +277,7 @@
   .artist { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .small { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
   .small .ok { color: var(--ok); }
+  .small .warn { color: var(--warn); }
   .pos { height: 4px; background: var(--line); border-radius: 2px; overflow: hidden; margin-top: var(--s1); }
   .pos span { display: block; height: 100%; background: var(--accent); }
   .mixer { gap: var(--s2); }

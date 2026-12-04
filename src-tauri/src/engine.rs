@@ -9,7 +9,7 @@ use crate::section_colors;
 use crate::settings::{Settings, Target};
 use bridge::bridge::{join_threads, lock};
 use bridge::scripted;
-use bridge::{osc, Bridge, Discovery, DjayLibrary, PathResolver, Status};
+use bridge::{osc, Bridge, Discovery, DjayLibrary, Lookup, PathResolver, Status};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
 use std::net::UdpSocket;
@@ -220,23 +220,54 @@ fn deck_key(address: &str) -> Option<(usize, &str)> {
 struct Tracked {
     inner: DjayLibrary,
     results: Mutex<HashMap<(String, String), (bool, bool)>>,
+    /// Why each (title, artist) did or did not resolve, for the deck card.
+    status: Mutex<HashMap<(String, String), PathStatus>>,
     tags: scripted::Cache,
 }
 
 impl PathResolver for Tracked {
     fn resolve(&self, title: &str, artist: &str, duration: f64) -> Option<String> {
-        let r = self.inner.resolve(title, artist, duration);
-        let scripted = r.as_deref().is_some_and(|p| !self.tags.id(p).is_empty());
-        self.results
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert((title.into(), artist.into()), (r.is_some(), scripted));
+        match self.resolve_detail(title, artist, duration) {
+            Lookup::Matched(p) => Some(p),
+            _ => None,
+        }
+    }
+
+    fn resolve_detail(&self, title: &str, artist: &str, duration: f64) -> Lookup {
+        let r = self.inner.resolve_detail(title, artist, duration);
+        let (status, scripted) = match &r {
+            Lookup::Matched(p) if !self.inner.exists(p) => (PathStatus::MissingOnDisk, false),
+            Lookup::Matched(p) => (PathStatus::Matched, !self.tags.id(p).is_empty()),
+            Lookup::NoMatch => (PathStatus::NoMatch, false),
+            Lookup::Ambiguous(n) => (PathStatus::Ambiguous { n: *n }, false),
+            Lookup::StreamingOnly => (PathStatus::StreamingOnly, false),
+        };
+        let key = (title.to_string(), artist.to_string());
+        guard(&self.status).insert(key.clone(), status);
+        guard(&self.results).insert(key, (matches!(r, Lookup::Matched(_)), scripted));
         r
+    }
+
+    fn exists(&self, path: &str) -> bool {
+        self.inner.exists(path)
     }
 }
 
 fn guard<T: ?Sized>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Library lookup state of a deck's track, as the deck card shows it.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum PathStatus {
+    Matching,
+    Matched,
+    NoMatch,
+    Ambiguous { n: usize },
+    StreamingOnly,
+    /// The library path does not exist on disk.
+    MissingOnDisk,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -247,7 +278,7 @@ pub struct DeckSnap {
     pub artist: String,
     pub playing: bool,
     pub bpm: f64,
-    pub path_resolved: bool,
+    pub path_status: PathStatus,
     /// The track's file has a SoundSwitch script (SOUNDSWITCH_ID tag); false while unresolved.
     pub scripted: bool,
     /// Line fader 0..1; 1.0 until djay sends one (it only sends on movement).
@@ -386,6 +417,7 @@ impl Engine {
         let resolver = Arc::new(Tracked {
             inner: DjayLibrary::new(db),
             results: Default::default(),
+            status: Default::default(),
             tags: Default::default(),
         });
         let mut b = Bridge::new(client, decks, resolver.clone());
@@ -477,7 +509,7 @@ impl Engine {
     pub fn snapshot(&self) -> Snapshot {
         let st = lock(&self.status).clone();
         let tap = guard(&self.tap);
-        let results = guard(&self.resolver.results);
+        let statuses = guard(&self.resolver.status);
         let state = if st.os2l_connected {
             "connected"
         } else if tap.ever_connected {
@@ -501,10 +533,10 @@ impl Engine {
                 artist: d.artist.clone(),
                 playing: d.playing,
                 bpm: d.bpm,
-                path_resolved: results
+                path_status: statuses
                     .get(&(d.title.clone(), d.artist.clone()))
-                    .is_some_and(|r| r.0)
-                    && !d.title.is_empty(),
+                    .filter(|_| !d.title.is_empty())
+                    .map_or(PathStatus::Matching, |s| *s),
                 scripted: d.scripted,
                 // djay sends faders only when they move: assume full until seen, like the translator.
                 level: Some(quantize(d.line.unwrap_or(1.0).clamp(0.0, 1.0), 0.01)),
@@ -1341,6 +1373,22 @@ mod tests {
     }
 
     #[test]
+    fn tracked_records_why_a_lookup_missed() {
+        let t = Tracked {
+            inner: DjayLibrary::new("/nonexistent/db"),
+            results: Default::default(),
+            status: Default::default(),
+            tags: Default::default(),
+        };
+        assert_eq!(t.resolve_detail("T", "A", 1.0), Lookup::NoMatch);
+        assert_eq!(guard(&t.status).get(&("T".into(), "A".into())), Some(&PathStatus::NoMatch));
+        assert_eq!(
+            serde_json::to_string(&PathStatus::Ambiguous { n: 2 }).unwrap(),
+            r#"{"kind":"ambiguous","n":2}"#
+        );
+    }
+
+    #[test]
     fn end_to_end_with_mock_soundswitch() {
         let mock = MockSoundSwitch::start();
         let probe = UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -1381,13 +1429,14 @@ mod tests {
         assert_eq!(snap.state, "connected");
         assert_eq!(snap.decks.len(), 2);
         assert_eq!(
-            (
-                snap.decks[0].title.as_str(),
-                snap.decks[0].playing,
-                snap.decks[0].path_resolved
-            ),
-            ("Some Title", true, false)
+            (snap.decks[0].title.as_str(), snap.decks[0].playing),
+            ("Some Title", true)
         );
+        // the lookup against the missing database is still retrying, then settles on a miss
+        assert!(matches!(
+            snap.decks[0].path_status,
+            PathStatus::Matching | PathStatus::NoMatch
+        ));
         // no faders received: all decks full, crossfader centred
         assert_eq!(
             snap.decks.iter().map(|d| d.level).collect::<Vec<_>>(),

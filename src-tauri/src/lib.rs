@@ -328,7 +328,7 @@ mod tests {
             artist: String::new(),
             playing: true,
             bpm: 0.0,
-            path_resolved: false,
+            path_status: engine::PathStatus::Matching,
             scripted: false,
             level: None,
             position: None,
