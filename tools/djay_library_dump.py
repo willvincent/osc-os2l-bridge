@@ -56,13 +56,29 @@ def row(t):
     return f"{t['title']} | {t['artist']} | {d} | {t['path'] or '-'}"
 
 
+def grep(tracks, sub):
+    """Lines for rows whose title or artist contains `sub` (case-insensitive). repr() shows NBSP, odd dashes and
+    double spaces; only the file's basename is shown, so the output is safe to send."""
+    s = sub.casefold()
+    hits = [t for t in tracks if s in t["title"].casefold() or s in t["artist"].casefold()]
+    out = []
+    for t in hits:
+        dur = "?" if t["duration"] is None else format(t["duration"], ".3f")
+        where = f"local {os.path.basename(t['path'])!r}" if t["path"] else "streaming"
+        out.append(f"title={t['title']!r} artist={t['artist']!r} duration={dur} {where}")
+    out.append(f"# {len(hits)} rows, {len({t['path'] for t in hits if t['path']})} distinct paths")
+    return out
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("--find"); ap.add_argument("--artist"); ap.add_argument("--duration", type=float)
+    ap.add_argument("--find"); ap.add_argument("--grep", metavar="SUBSTR"); ap.add_argument("--artist"); ap.add_argument("--duration", type=float)
     ap.add_argument("--tolerance", type=float, default=1.0); ap.add_argument("--db", default=DB)
     a = ap.parse_args()
     tracks, rows = load(a.db)
-    if not a.find:
+    if a.grep:
+        print("\n".join(grep(tracks, a.grep)))
+    elif not a.find:
         print("title | artist | duration | path")
         for t in sorted(tracks, key=lambda t: (t["artist"].casefold(), t["title"].casefold())):
             print(row(t))
