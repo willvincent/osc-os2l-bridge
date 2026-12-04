@@ -13,7 +13,7 @@ use bridge::{osc, Bridge, Discovery, DjayLibrary, PathResolver, Status};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
 use std::net::UdpSocket;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
@@ -160,6 +160,7 @@ impl Tap {
             self.driver.map(|i| (i, self.decks[i].section.as_str())),
             scripted,
             self.driver.map_or(0.0, |i| self.decks[i].effective_bpm()),
+            Instant::now(),
         );
     }
 
@@ -326,6 +327,8 @@ pub struct Engine {
     tap_thread: JoinHandle<()>,
     status: Arc<Mutex<Status>>,
     tap: Arc<Mutex<Tap>>,
+    /// The bridge's live light-timing offset (ms).
+    offset_ms: Arc<AtomicI32>,
     resolver: Arc<Tracked>,
     disc: Option<Arc<Discovery>>,
     decks: usize,
@@ -338,7 +341,16 @@ pub struct Engine {
     pub(crate) stop_delay: Duration,
 }
 
+fn clamp_offset(ms: i16) -> i32 {
+    i32::from(ms).clamp(-200, 500)
+}
+
 impl Engine {
+    /// Applies a new light-timing offset to the running bridge at once.
+    pub fn set_offset(&self, ms: i16) {
+        self.offset_ms.store(clamp_offset(ms), Ordering::Relaxed);
+    }
+
     /// Binds the OSC port first so a failure leaves nothing running.
     /// Section lighting goes through `hub`, which the app owns; the engine only feeds it sections.
     pub fn start(s: &Settings, hub: Arc<Hub>) -> Result<Engine, String> {
@@ -378,6 +390,9 @@ impl Engine {
         });
         let mut b = Bridge::new(client, decks, resolver.clone());
         b.placeholder_paths = s.placeholder_paths;
+        b.offset_ms
+            .store(clamp_offset(s.light_offset_ms), Ordering::Relaxed);
+        let offset_ms = b.offset_ms.clone();
         let status = b.status();
         let drops: Arc<AtomicU64> = b.osc_drops.clone();
         let stop = Arc::new(AtomicBool::new(false));
@@ -397,10 +412,17 @@ impl Engine {
         let tap_thread = {
             let (tap, stop, status, resolver) =
                 (tap.clone(), stop.clone(), status.clone(), resolver.clone());
+            let hub = guard(&tap).hub.clone();
             std::thread::spawn(move || {
                 let mut window = Instant::now();
                 while !stop.load(Ordering::SeqCst) {
-                    match rx_in.recv_timeout(Duration::from_millis(100)) {
+                    hub.fire_due(Instant::now());
+                    // wake in time for a delayed section send
+                    let wait = hub.next_due().map_or(Duration::from_millis(100), |d| {
+                        d.saturating_duration_since(Instant::now())
+                            .min(Duration::from_millis(100))
+                    });
+                    match rx_in.recv_timeout(wait) {
                         Ok(e) => {
                             guard(&tap).observe(&e.address, &e.args);
                             if let Err(TrySendError::Full(_)) = tx_out.try_send(e) {
@@ -431,6 +453,7 @@ impl Engine {
             tap_thread,
             status,
             tap,
+            offset_ms,
             resolver,
             disc,
             decks,
@@ -705,6 +728,29 @@ mod tests {
             &format!("/djay/mixer/turntable{n}/lineFader"),
             &[Arg::F(fader as f32)],
         );
+    }
+
+    #[test]
+    fn delayed_section_press_fires_after_fire_due_not_before() {
+        let (mut t, log) = lit_tap();
+        t.hub.apply(&Settings {
+            midi_enabled: true,
+            light_offset_ms: 200,
+            section_levels: BTreeMap::from([(
+                "Bridge".into(),
+                SectionCfg {
+                    bank: Some(2),
+                    ..Default::default()
+                },
+            )]),
+            ..Default::default()
+        });
+        play(&mut t, 1, 1.0);
+        let (a, v) = seg(1, "Bridge");
+        t.observe(&a, &v);
+        assert!(take(&log).is_empty() && t.hub.next_due().is_some());
+        t.hub.fire_due(Instant::now() + Duration::from_millis(300));
+        assert!(mock::is_bank_press(&take(&log), 2));
     }
 
     #[test]

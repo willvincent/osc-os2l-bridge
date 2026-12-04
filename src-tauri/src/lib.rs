@@ -119,6 +119,9 @@ impl App {
         if self.midi.apply(&s) {
             self.midi.nudge(); // live, running or not
         }
+        if let Some(e) = guard(&self.engine).as_ref() {
+            e.set_offset(s.light_offset_ms);
+        }
         Ok(())
     }
 

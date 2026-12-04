@@ -6,6 +6,7 @@
 use crate::settings::{SectionCfg, Settings};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 pub const PORT_NAME: &str = "OSC to OS2L Bridge";
 /// Group 1-4 intensity. CC 102-105 are undefined in the MIDI spec, so they collide with nothing.
@@ -144,6 +145,11 @@ struct State {
     last_note: [Option<u8>; 4],
     /// We believe SoundSwitch's override is on (a bank press turns it on); going quiet presses it off once.
     override_engaged: bool,
+    /// Light timing: section changes are delayed by this much (negative offsets leave them immediate).
+    delay: Duration,
+    /// The one delayed section send waiting to fire: (due, section, tempo at the section change). The table is
+    /// picked from that tempo, as for an immediate send; a newer section replaces it.
+    pending: Option<(Instant, String, f64)>,
 }
 
 impl Default for State {
@@ -165,6 +171,8 @@ impl Default for State {
             rng: Rng::from_clock(),
             last_note: [None; 4],
             override_engaged: false,
+            delay: Duration::ZERO,
+            pending: None,
         }
     }
 }
@@ -184,6 +192,7 @@ impl State {
         let now = self.held();
         if now && !was {
             self.sent = None;
+            self.pending = None;
             if self.override_engaged && self.sink.is_some() {
                 self.override_engaged = false;
                 self.override_press("release scripted-track override");
@@ -362,8 +371,10 @@ impl Hub {
     pub fn apply(&self, s: &Settings) -> bool {
         let mut st = self.lock();
         let mut opened = false;
+        st.delay = Duration::from_millis(s.light_offset_ms.max(0) as u64);
         if !s.midi_enabled {
             st.sink = None;
+            st.pending = None;
             st.override_engaged = false;
             st.warning.clear();
             st.log.clear();
@@ -397,7 +408,8 @@ impl Hub {
         // Inputs save on every keystroke: only a changed bank or loop set (or a fresh port) presses the bank again.
         let press = opened || resumed || old.map(|o| (o.0, o.2)) != new.map(|n| (n.0, n.2));
         if let Some(c) = current.filter(|_| opened || resumed || old != new) {
-            // A fresh port or a resume lights for the tempo now; a plain edit re-sends in the table in force.
+            st.pending = None; // the immediate re-send below supersedes a delayed one
+                               // A fresh port or a resume lights for the tempo now; a plain edit re-sends in the table in force.
             let at = if opened || resumed { st.tempo } else { bpm };
             st.send(&c, press, at);
         }
@@ -407,18 +419,25 @@ impl Hub {
     /// The driving deck and its section; sends that section's messages when this differs from last time.
     #[cfg(test)]
     pub fn section(&self, now: Option<(usize, &str)>) {
-        self.section_scripted(now, false, 0.0);
+        self.section_scripted(now, false, 0.0, Instant::now());
     }
 
     #[cfg(test)]
     pub fn section_at(&self, now: Option<(usize, &str)>, bpm: f64) {
-        self.section_scripted(now, false, bpm);
+        self.section_scripted(now, false, bpm, Instant::now());
     }
 
     /// `section`, also saying whether the driving deck's track is scripted. While that is held back (setting on),
     /// nothing is sent; when it ends, the current section is relit like a section change. `bpm` is the driving
     /// deck's tempo (0 = unknown); it picks the table only when a section message is sent.
-    pub fn section_scripted(&self, now: Option<(usize, &str)>, scripted: bool, bpm: f64) {
+    /// `at` is the clock reading for the light-timing delay.
+    pub fn section_scripted(
+        &self,
+        now: Option<(usize, &str)>,
+        scripted: bool,
+        bpm: f64,
+        at: Instant,
+    ) {
         #[cfg(test)]
         self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let mut st = self.lock();
@@ -428,11 +447,17 @@ impl Hub {
         let resumed = st.hold_changed(was);
         if now != st.last.as_ref().map(|(i, s)| (*i, s.as_str())) {
             match now {
+                Some((_, section)) if !st.delay.is_zero() => {
+                    st.pending = Some((at + st.delay, section.to_string(), bpm));
+                }
                 Some((_, section)) => {
                     let press = st.sent.as_deref() != Some(&section.to_lowercase());
                     st.send(section, press, bpm);
                 }
-                None => st.sent = None,
+                None => {
+                    st.sent = None;
+                    st.pending = None;
+                }
             }
             st.last = now.map(|(i, s)| (i, s.to_string()));
         } else if let Some((_, sec)) = now.filter(|_| resumed) {
@@ -472,6 +497,22 @@ impl Hub {
         let mut st = self.lock();
         st.last = None;
         st.sent = None;
+        st.pending = None;
+    }
+
+    /// Performs the delayed section send once it is due (`send` re-checks pause and scripted holds).
+    pub fn fire_due(&self, now: Instant) {
+        let mut st = self.lock();
+        if st.pending.as_ref().is_some_and(|p| p.0 <= now) {
+            let (_, section, bpm) = st.pending.take().unwrap();
+            let press = st.sent.as_deref() != Some(&section.to_lowercase());
+            st.send(&section, press, bpm);
+        }
+    }
+
+    /// When the delayed section send is due, if one is waiting.
+    pub fn next_due(&self) -> Option<Instant> {
+        self.lock().pending.as_ref().map(|p| p.0)
     }
 
     /// Nudges the group faders if the port is open (no-op otherwise); for when the bridge starts.
@@ -567,6 +608,96 @@ mod tests {
             midi_enabled: true,
             ..Default::default()
         }
+    }
+
+    /// A hub with Verse (G1 100%) and Bridge (bank 2) and the given light timing.
+    fn delayed(offset: i16) -> (Hub, mock::Log) {
+        let (open, log, _) = mock::opener();
+        let hub = Hub::new(open);
+        hub.apply(&Settings {
+            light_offset_ms: offset,
+            section_levels: BTreeMap::from([
+                (
+                    "Verse".into(),
+                    SectionCfg {
+                        groups: [Some(100), None, None, None],
+                        ..Default::default()
+                    },
+                ),
+                (
+                    "Bridge".into(),
+                    SectionCfg {
+                        bank: Some(2),
+                        ..Default::default()
+                    },
+                ),
+            ]),
+            ..on()
+        });
+        (hub, log)
+    }
+
+    fn change(hub: &Hub, name: &str, at: Instant) {
+        hub.section_scripted(Some((0, name)), false, 0.0, at);
+    }
+
+    #[test]
+    fn no_delay_sends_at_once_and_negative_offsets_never_wait() {
+        for off in [0, -150] {
+            let (hub, log) = delayed(off);
+            change(&hub, "Verse", Instant::now());
+            assert_eq!(take(&log).len(), 1, "{off}");
+            assert_eq!(hub.next_due(), None);
+        }
+    }
+
+    #[test]
+    fn delayed_section_waits_for_fire_due_and_sends_once() {
+        let (hub, log) = delayed(200);
+        let t0 = Instant::now();
+        change(&hub, "Verse", t0);
+        assert!(take(&log).is_empty());
+        assert_eq!(hub.next_due(), Some(t0 + Duration::from_millis(200)));
+        hub.fire_due(t0 + Duration::from_millis(199));
+        assert!(take(&log).is_empty());
+        hub.fire_due(t0 + Duration::from_millis(200));
+        assert_eq!(take(&log).len(), 1);
+        hub.fire_due(t0 + Duration::from_secs(5));
+        assert!(take(&log).is_empty() && hub.next_due().is_none());
+    }
+
+    #[test]
+    fn a_newer_section_replaces_the_pending_one() {
+        let (hub, log) = delayed(200);
+        let t0 = Instant::now();
+        change(&hub, "Verse", t0);
+        change(&hub, "Bridge", t0 + Duration::from_millis(50));
+        hub.fire_due(t0 + Duration::from_millis(250));
+        let m = take(&log);
+        assert!(mock::is_bank_press(&m, 2) && m.len() == 2, "{m:?}");
+    }
+
+    #[test]
+    fn pause_or_closing_the_port_during_the_delay_sends_nothing() {
+        let (hub, log) = delayed(200);
+        let t0 = Instant::now();
+        let later = t0 + Duration::from_secs(1);
+        change(&hub, "Verse", t0);
+        hub.set_paused(true);
+        hub.set_paused(false); // resume relights at once, not the dropped pending send
+        assert_eq!(take(&log).len(), 1);
+        hub.fire_due(later);
+        assert!(take(&log).is_empty());
+        change(&hub, "Bridge", t0);
+        hub.apply(&Settings {
+            light_offset_ms: 200,
+            ..Default::default()
+        });
+        hub.fire_due(later);
+        assert!(take(&log).is_empty() && hub.next_due().is_none());
+        change(&hub, "Verse", t0);
+        hub.clear_last();
+        assert!(hub.next_due().is_none());
     }
 
     #[test]
@@ -822,33 +953,33 @@ mod tests {
         );
         hub.apply(&s);
         take(&log);
-        hub.section_scripted(Some((0, "Verse")), true, 0.0);
-        hub.section_scripted(Some((1, "Verse")), true, 0.0); // handover between scripted tracks
+        hub.section_scripted(Some((0, "Verse")), true, 0.0, Instant::now());
+        hub.section_scripted(Some((1, "Verse")), true, 0.0, Instant::now()); // handover between scripted tracks
         hub.nudge();
         assert!(take(&log).is_empty() && hub.skipped() && !hub.paused());
         let relit = |sent: Vec<[u8; 3]>| {
             assert_eq!(sent[0], [0xB0, 102, 64]);
             assert!(mock::is_bank_press(&sent[1..], 2), "{sent:?}");
         };
-        hub.section_scripted(Some((1, "Verse")), false, 0.0); // the tag result says unscripted / track replaced
+        hub.section_scripted(Some((1, "Verse")), false, 0.0, Instant::now()); // the tag result says unscripted / track replaced
         relit(take(&log));
         assert!(!hub.skipped());
-        hub.section_scripted(Some((1, "Verse")), false, 0.0);
+        hub.section_scripted(Some((1, "Verse")), false, 0.0, Instant::now());
         assert!(take(&log).is_empty(), "no second relight");
         // the driver changes from a scripted to an unscripted deck on the same section: one relight with a press
-        hub.section_scripted(Some((1, "Verse")), true, 0.0);
+        hub.section_scripted(Some((1, "Verse")), true, 0.0, Instant::now());
         assert_eq!(take(&log), RELEASE);
-        hub.section_scripted(Some((0, "Verse")), false, 0.0);
+        hub.section_scripted(Some((0, "Verse")), false, 0.0, Instant::now());
         relit(take(&log));
         // the scripted track appears after the section already started: stop, then relight on release
-        hub.section_scripted(Some((0, "Verse")), true, 0.0);
+        hub.section_scripted(Some((0, "Verse")), true, 0.0, Instant::now());
         assert_eq!(take(&log), RELEASE);
         // setting off: lighting runs over scripted tracks, and turning it on again holds back
         s.skip_scripted_tracks = false;
         hub.apply(&s);
         relit(take(&log));
-        hub.section_scripted(Some((0, "Verse")), true, 0.0);
-        hub.section_scripted(Some((0, "Verse")), true, 0.0);
+        hub.section_scripted(Some((0, "Verse")), true, 0.0, Instant::now());
+        hub.section_scripted(Some((0, "Verse")), true, 0.0, Instant::now());
         assert!(take(&log).is_empty() && !hub.skipped());
         s.skip_scripted_tracks = true;
         hub.apply(&s);
@@ -857,7 +988,7 @@ mod tests {
         // manual pause wins and is not reported as a skip; ending the script alone does not resume
         hub.set_paused(true);
         assert!(!hub.skipped());
-        hub.section_scripted(Some((0, "Verse")), false, 0.0);
+        hub.section_scripted(Some((0, "Verse")), false, 0.0, Instant::now());
         assert!(take(&log).is_empty() && hub.paused());
         hub.set_paused(false);
         relit(take(&log));
@@ -1159,9 +1290,9 @@ mod tests {
         // a scripted skip releases too; a closed port sends nothing
         hub.set_paused(false);
         take(&log);
-        hub.section_scripted(Some((0, "Verse")), true, 0.0);
+        hub.section_scripted(Some((0, "Verse")), true, 0.0, Instant::now());
         assert_eq!(take(&log), RELEASE);
-        hub.section_scripted(Some((0, "Verse")), false, 0.0);
+        hub.section_scripted(Some((0, "Verse")), false, 0.0, Instant::now());
         take(&log);
         hub.apply(&Settings::default());
         hub.apply(&s); // reopens already paused
@@ -1286,7 +1417,7 @@ mod tests {
         hub.apply(&s);
         hub.section_at(Some((0, "Verse")), 95.0);
         s.skip_scripted_tracks = true;
-        hub.section_scripted(Some((0, "Verse")), true, 95.0); // held: scripted track
+        hub.section_scripted(Some((0, "Verse")), true, 95.0, Instant::now()); // held: scripted track
         hub.set_tempo(130.0);
         take(&log);
         s.skip_scripted_tracks = false; // un-skip in Settings
