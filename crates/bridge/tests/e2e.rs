@@ -1099,3 +1099,55 @@ fn placeholder_is_replaced_by_the_real_path_when_a_retry_resolves() {
         );
     });
 }
+
+/// Live-paced synthetic deck 1 at 120 BPM (beat 5 is true at 0.5 s after the start, 50 Hz samples) with the given
+/// light offset; returns the seconds from the start until the first beat reaches the mock.
+fn first_beat_after(offset_ms: i32) -> f64 {
+    let (mock, mut b) = setup(Fake(None));
+    assert!(b.wait_subscribe(WAIT, &AtomicBool::new(false)));
+    b.offset_ms.store(offset_ms, Ordering::SeqCst);
+    let (tx, stop, worker) = spawn_run(b);
+    let t0 = Instant::now();
+    let feeder = std::thread::spawn(move || {
+        for i in 0..60 {
+            let t = i as f64 * 0.02;
+            std::thread::sleep(
+                (t0 + Duration::from_secs_f64(t)).saturating_duration_since(Instant::now()),
+            );
+            let a = |k: &str| format!("/djay/turntable1/playback/{k}");
+            let g = 4.0 + 2.0 * t;
+            for (k, v) in [
+                ("time", 10.0 + t),
+                ("bar", (g / 4.0).floor() + 1.0),
+                ("barPhase", g % 4.0),
+            ] {
+                let _ = tx.send(ev(t, &a(k), translator::Arg::F(v as f32)));
+            }
+        }
+    });
+    let got = mock.wait_for(WAIT, |m| {
+        m.iter().any(|m| matches!(m, Message::Beat { .. }))
+    });
+    let dt = t0.elapsed().as_secs_f64();
+    assert!(got);
+    feeder.join().unwrap();
+    stop.store(true, Ordering::SeqCst);
+    worker.join().unwrap();
+    dt
+}
+
+#[test]
+fn positive_light_offset_delays_beats() {
+    limited(|| {
+        let dt = first_beat_after(200);
+        assert!((0.68..1.0).contains(&dt), "first beat after {dt} s"); // true 0.5 s + 0.2 s
+    });
+}
+
+#[test]
+fn negative_light_offset_sends_beats_before_their_true_time() {
+    limited(|| {
+        let dt = first_beat_after(-100);
+        assert!((0.3..0.5).contains(&dt), "first beat after {dt} s"); // true 0.5 s - 0.1 s
+    });
+}

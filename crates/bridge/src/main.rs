@@ -10,7 +10,7 @@ use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 const USAGE: &str = "usage: osc-os2l-bridge-cli [--os2l HOST:PORT | [--service NAME]] [--osc-port 8000] [--decks 4] [--db PATH]
-                           [--no-placeholder-paths]
+                           [--no-placeholder-paths] [--light-offset MS]
                            [--replay FILE.jsonl [--realtime]]
 OSC is received on UDP 0.0.0.0:<osc-port> (all interfaces, so djay can run on another machine).
 --os2l HOST:PORT   connect to this fixed address.
@@ -18,7 +18,9 @@ OSC is received on UDP 0.0.0.0:<osc-port> (all interfaces, so djay can run on an
                    changes on every launch, so the address is looked up again on every connect attempt.
                    If several services exist, one whose name starts with \"SoundSwitch\" is preferred.
 --service NAME     with discovery: only use a service whose name contains NAME (case-insensitive).
---no-placeholder-paths  do not send a made-up file path for tracks with no local file (on by default).";
+--no-placeholder-paths  do not send a made-up file path for tracks with no local file (on by default).
+--light-offset MS  shift the lights against the music: positive delays beats, negative sends them earlier
+                   (-200..500, default 0). Live and --realtime replays only; a fast replay ignores it.";
 
 static STOP: AtomicBool = AtomicBool::new(false);
 
@@ -47,6 +49,7 @@ struct Args {
     replay: Option<String>,
     realtime: bool,
     placeholder_paths: bool,
+    light_offset: i32,
 }
 
 fn parse() -> Result<Args, String> {
@@ -59,6 +62,7 @@ fn parse() -> Result<Args, String> {
         replay: None,
         realtime: false,
         placeholder_paths: true,
+        light_offset: 0,
     };
     let mut it = std::env::args().skip(1);
     while let Some(k) = it.next() {
@@ -81,6 +85,13 @@ fn parse() -> Result<Args, String> {
             "--db" => a.db = Some(val()?),
             "--replay" => a.replay = Some(val()?),
             "--realtime" => a.realtime = true,
+            "--light-offset" => {
+                a.light_offset = val()?
+                    .parse()
+                    .ok()
+                    .filter(|v| (-200..=500).contains(v))
+                    .ok_or("--light-offset must be -200..500")?
+            }
             "--no-placeholder-paths" => a.placeholder_paths = false,
             "--placeholder-paths" => {} // now the default; accepted so old scripts keep working
             _ => return Err(format!("unknown argument {k}")),
@@ -170,6 +181,9 @@ fn main() {
     };
     let mut b = Bridge::new(client, a.decks, Arc::new(DjayLibrary::new(db)));
     b.placeholder_paths = a.placeholder_paths;
+    if a.replay.is_none() || a.realtime {
+        b.offset_ms.store(a.light_offset, Ordering::SeqCst);
+    }
     let status = b.status();
     let stop = Arc::new(AtomicBool::new(false));
 

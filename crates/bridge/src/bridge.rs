@@ -3,8 +3,10 @@
 //! internal channel, so a slow database never delays beats.
 //!
 //! Beats are sent to SoundSwitch as soon as the translator emits them. `Output::Beat::at` is the interpolated
-//! moment of the beat, a few ms before now; it is ignored because OS2L `beat` has no timestamp (shortcut: the
-//! beat is stamped by arrival at SoundSwitch, i.e. ~now plus loop and network latency).
+//! moment of the beat, a few ms before now; OS2L `beat` has no timestamp, so SoundSwitch stamps it by arrival
+//! (~now plus loop and network latency). The one lever is WHEN we send: with `offset_ms != 0` a beat is sent at
+//! `at + offset` (positive = later, held in `Delayed`; negative = earlier, the translator looks ahead by `lead`),
+//! and the reported `get_time`/`get_beatpos` shift with it. At 0 nothing is queued and nothing changes.
 
 use crate::{
     djaylib::PathResolver,
@@ -12,7 +14,8 @@ use crate::{
     Event,
 };
 use os2l::{Client, Message};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
@@ -69,7 +72,32 @@ struct Song {
     duration: f64,
 }
 
+/// Messages waiting for their send time, in push order (a later push never overtakes an earlier one).
+#[derive(Default)]
+struct Delayed(VecDeque<(Instant, Message)>);
+
+impl Delayed {
+    fn push(&mut self, due: Instant, m: Message) {
+        self.0.push_back((due, m));
+    }
+
+    fn pop_due(&mut self, now: Instant) -> Option<Message> {
+        if self.0.front()?.0 <= now {
+            return self.0.pop_front().map(|x| x.1);
+        }
+        None
+    }
+
+    fn next_due(&self) -> Option<Instant> {
+        self.0.front().map(|x| x.0)
+    }
+}
+
 pub struct Bridge {
+    /// Light timing offset in ms, read before every OSC message: positive delays the lights (beats sent later),
+    /// negative sends them earlier. The app shares this; the bridge clamps it to -1000..=1000.
+    pub offset_ms: Arc<AtomicI32>,
+    delayed: Delayed,
     translator: Translator,
     client: Client,
     resolver: Arc<dyn PathResolver>,
@@ -105,6 +133,8 @@ impl Bridge {
     pub fn new(client: Client, decks: usize, resolver: Arc<dyn PathResolver>) -> Bridge {
         let (paths_tx, paths_rx) = mpsc::channel();
         Bridge {
+            offset_ms: Default::default(),
+            delayed: Default::default(),
             translator: Translator::new(decks),
             client,
             resolver,
@@ -169,17 +199,62 @@ impl Bridge {
             while let Ok((deck, gen, path)) = self.paths_rx.try_recv() {
                 self.on_path(deck, gen, path);
             }
-            match events.recv_timeout(Duration::from_millis(20)) {
+            self.flush_due();
+            let wait = self
+                .delayed
+                .next_due()
+                .map_or(Duration::from_millis(20), |d| {
+                    d.saturating_duration_since(Instant::now())
+                        .min(Duration::from_millis(20))
+                });
+            match events.recv_timeout(wait) {
                 Ok(e) => self.on_event(e),
                 Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Disconnected) => {
+                    // end of a replay: let the beats still waiting go out on time
+                    while let (false, Some(d)) =
+                        (stop.load(Ordering::SeqCst), self.delayed.next_due())
+                    {
+                        std::thread::sleep(d.saturating_duration_since(Instant::now()));
+                        self.flush_due();
+                    }
+                    break;
+                }
             }
         }
+    }
+
+    fn flush_due(&mut self) {
+        while let Some(m) = self.delayed.pop_due(Instant::now()) {
+            self.send_beat(m);
+        }
+    }
+
+    fn send_beat(&mut self, msg: Message) {
+        if let Message::Beat { bpm, .. } = &msg {
+            lock(&self.status).bpm = *bpm;
+        }
+        if self.client.send(msg) {
+            lock(&self.status).beats_sent += 1;
+        }
+    }
+
+    /// Hands the translator the current light offset (a negative one needs one extra 25 ms sample of lookahead so
+    /// the send queue can hit the exact time).
+    fn apply_offset(&mut self) {
+        let ms = self.offset_ms.load(Ordering::Relaxed).clamp(-1000, 1000);
+        self.translator.lead = if ms < 0 {
+            -ms as f64 / 1000.0 + 0.025
+        } else {
+            0.0
+        };
+        self.translator.time_shift = ms as f64 / 1000.0;
     }
 
     /// SoundSwitch sends `subscribe` once per (re)connect: answer with the current value of every trigger,
     /// then wiggle the faders (see `Translator::wiggle`).
     fn on_incoming(&mut self, m: Message) {
+        self.apply_offset();
         if let Message::Subscribe { trigger, .. } = m {
             for s in self.translator.snapshot(&trigger) {
                 self.client.send(s);
@@ -241,8 +316,12 @@ impl Bridge {
                 }
             }
         }
+        self.apply_offset();
+        if loaded.is_some() {
+            self.delayed.0.clear(); // no stale beats after an eject or a new load
+        }
         let outs = self.translator.handle(e.t, &e.address, &e.args);
-        self.emit(outs);
+        self.emit_at(outs, Some(e.t));
         if let Some((deck, on)) = loaded {
             self.on_loaded(deck, on);
         }
@@ -298,16 +377,26 @@ impl Bridge {
     }
 
     fn emit(&mut self, outs: Vec<Output>) {
+        self.emit_at(outs, None);
+    }
+
+    /// `t`: arrival time of the OSC event that produced `outs`, the reference for a beat's send time.
+    fn emit_at(&mut self, outs: Vec<Output>, t: Option<f64>) {
+        let offset = self.offset_ms.load(Ordering::Relaxed).clamp(-1000, 1000) as f64 / 1000.0;
         for o in outs {
             match o {
-                Output::Beat { msg, .. } => {
-                    if let Message::Beat { bpm, .. } = &msg {
-                        lock(&self.status).bpm = *bpm;
+                Output::Beat { at, msg } => match t {
+                    Some(t) if offset != 0.0 || !self.delayed.0.is_empty() => {
+                        let wait = (at + offset - t).max(0.0);
+                        let due = Instant::now() + Duration::from_secs_f64(wait);
+                        if wait == 0.0 && self.delayed.0.is_empty() {
+                            self.send_beat(msg);
+                        } else {
+                            self.delayed.push(due, msg);
+                        }
                     }
-                    if self.client.send(msg) {
-                        lock(&self.status).beats_sent += 1;
-                    }
-                }
+                    _ => self.send_beat(msg),
+                },
                 Output::Changed(msg) => {
                     if self.client.send(msg) {
                         lock(&self.status).changes_sent += 1;
@@ -424,6 +513,30 @@ mod tests {
         assert!(join_threads(quiet_panic(), quiet_panic())
             .unwrap_err()
             .contains("bridge and OSC reader"));
+    }
+
+    #[test]
+    fn delayed_releases_in_order_and_only_when_due() {
+        let t0 = Instant::now();
+        let at = |ms| t0 + Duration::from_millis(ms);
+        let beat = |pos| Message::Beat {
+            change: false,
+            pos,
+            bpm: 120.0,
+            strength: 0.5,
+        };
+        let mut d = Delayed::default();
+        assert!(d.pop_due(at(1000)).is_none() && d.next_due().is_none());
+        d.push(at(200), beat(1));
+        d.push(at(150), beat(2)); // due earlier but pushed later: must not overtake
+        d.push(at(300), beat(3));
+        assert_eq!(d.next_due(), Some(at(200)));
+        assert!(d.pop_due(at(199)).is_none());
+        assert_eq!(d.pop_due(at(250)), Some(beat(1)));
+        assert_eq!(d.pop_due(at(250)), Some(beat(2)));
+        assert!(d.pop_due(at(250)).is_none());
+        assert_eq!(d.pop_due(at(300)), Some(beat(3)));
+        assert!(d.next_due().is_none());
     }
 
     #[test]
