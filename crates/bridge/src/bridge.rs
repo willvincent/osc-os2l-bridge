@@ -9,7 +9,7 @@
 //! and the reported `get_time`/`get_beatpos` shift with it. At 0 nothing is queued and nothing changes.
 
 use crate::{
-    djaylib::PathResolver,
+    djaylib::{Lookup, PathResolver},
     scripted::{self, NIL_ID},
     Event,
 };
@@ -477,6 +477,7 @@ fn lookup(
     gen: u64,
 ) -> Option<String> {
     let current = || gens[deck - 1].load(Ordering::SeqCst) == gen;
+    let mut last = Lookup::NoMatch;
     for i in 0..tries.max(1) {
         if !current() {
             return None;
@@ -484,18 +485,30 @@ fn lookup(
         if i > 0 {
             std::thread::sleep(delay);
         }
-        if let Some(p) = r.resolve(&s.title, &s.artist, s.duration) {
+        last = r.resolve_detail(&s.title, &s.artist, s.duration);
+        if let Lookup::Matched(p) = &last {
             // still sent as djay stored it; the warning only explains a SoundSwitch that cannot load it
-            if !r.exists(&p) && current() {
+            if !r.exists(p) && current() {
                 warn(status, format!("deck {deck}: track file not found on disk"));
             }
-            return Some(p);
+            return Some(p.clone());
         }
     }
     if !current() {
         return None; // superseded by a reload or eject: its outcome is not news
     }
-    warn(status, format!("deck {deck}: no unique file path for \"{}\" by \"{}\" ({:.1} s): ambiguous or not in the djay library", s.title, s.artist, s.duration));
+    let why = match last {
+        Lookup::Ambiguous(n) => format!("ambiguous: {n} files share these tags"),
+        Lookup::StreamingOnly => "streaming only (no local file)".into(),
+        _ => "no library match".into(),
+    };
+    warn(
+        status,
+        format!(
+            "deck {deck}: {why} for \"{}\" by \"{}\" ({:.1} s)",
+            s.title, s.artist, s.duration
+        ),
+    );
     None
 }
 

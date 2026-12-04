@@ -10,9 +10,25 @@ use rusqlite::{Connection, OpenFlags};
 use std::path::{Path, PathBuf};
 use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
+/// Outcome of a library lookup; the non-match cases tell the user why.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Lookup {
+    Matched(String),
+    NoMatch,
+    /// This many distinct local files share the matching tags.
+    Ambiguous(usize),
+    /// Only streaming (pathless) rows match.
+    StreamingOnly,
+}
+
 pub trait PathResolver: Send + Sync {
     /// Path of the unique library track matching these, or None (no match, ambiguous, or no local file).
     fn resolve(&self, title: &str, artist: &str, duration: f64) -> Option<String>;
+    /// `resolve` with the miss reason; resolvers that only know `resolve` report every miss as NoMatch.
+    fn resolve_detail(&self, title: &str, artist: &str, duration: f64) -> Lookup {
+        self.resolve(title, artist, duration)
+            .map_or(Lookup::NoMatch, Lookup::Matched)
+    }
     /// Whether a resolved path exists on disk (diagnostic only; the path is sent either way).
     fn exists(&self, _path: &str) -> bool {
         true
@@ -38,29 +54,164 @@ impl DjayLibrary {
     }
 
     pub fn lookup(&self, title: &str, artist: &str, duration: f64, tol: f64) -> Option<PathBuf> {
-        let tracks = load(&self.db).ok()?;
-        // exact (NFC, case, whitespace) first; only if that finds nothing, retry with accents/quotes/dashes folded
-        [norm as fn(&str) -> String, fold]
-            .into_iter()
-            .find_map(|key| {
-                let hits: Vec<&Track> = tracks
-                    .iter()
-                    .filter(|t| {
-                        key(&t.title) == key(title)
-                            && (artist.is_empty() || key(&t.artist) == key(artist))
-                    })
-                    .filter(|t| {
-                        t.duration
-                            .is_some_and(|d| (d as f64 - duration).abs() <= tol)
-                    })
-                    .collect();
-                let first = hits.first()?.path.as_ref()?;
-                // a unique file across all matching rows
-                hits.iter()
-                    .all(|t| t.path.as_ref() == Some(first))
-                    .then(|| first.clone())
-            })
+        match self.lookup_detail(title, artist, duration, tol) {
+            Lookup::Matched(p) => Some(p.into()),
+            _ => None,
+        }
     }
+
+    pub fn lookup_detail(&self, title: &str, artist: &str, duration: f64, tol: f64) -> Lookup {
+        let Ok(tracks) = load(&self.db) else {
+            return Lookup::NoMatch;
+        };
+        let mut reason = Lookup::NoMatch;
+        // exact (NFC, case, whitespace), then accents/quotes/dashes folded, then the loose feat/version-tolerant tier;
+        // a tier that finds no unique file lets the next one try, and the last informative reason is reported
+        for tier in [Tier::Norm, Tier::Fold, Tier::Loose] {
+            if tier == Tier::Loose && reason != Lookup::NoMatch {
+                break; // an ambiguous or streaming-only hit is more informative than a looser guess
+            }
+            let want = tier.key(title, artist);
+            let hits: Vec<&Track> = tracks
+                .iter()
+                .filter(|t| tier.matches(t, &want, artist.is_empty()))
+                .filter(|t| {
+                    t.duration
+                        .is_some_and(|d| (d as f64 - duration).abs() <= tol)
+                })
+                .collect();
+            if hits.is_empty() {
+                continue;
+            }
+            // streaming rows share metadata with local files but can never be the answer
+            let mut paths: Vec<&PathBuf> = hits.iter().filter_map(|t| t.path.as_ref()).collect();
+            paths.sort();
+            paths.dedup();
+            reason = match paths.as_slice() {
+                [] => Lookup::StreamingOnly,
+                [p] => return Lookup::Matched(p.to_string_lossy().into_owned()),
+                many => Lookup::Ambiguous(many.len()),
+            };
+        }
+        reason
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Tier {
+    Norm,
+    Fold,
+    Loose,
+}
+
+/// What a tier compares: normalised title and artist, plus (loose tier) the artist token set.
+struct Key(String, String, Vec<String>);
+
+impl Tier {
+    fn key(self, title: &str, artist: &str) -> Key {
+        match self {
+            Tier::Norm => Key(norm(title), norm(artist), vec![]),
+            Tier::Fold => Key(fold(title), fold(artist), vec![]),
+            Tier::Loose => {
+                let (t, feat) = loose_title(title);
+                Key(t, String::new(), artist_tokens(artist, &feat))
+            }
+        }
+    }
+
+    fn matches(self, t: &Track, want: &Key, no_artist: bool) -> bool {
+        let have = self.key(&t.title, &t.artist);
+        if have.0 != want.0 {
+            return false;
+        }
+        if no_artist {
+            return true;
+        }
+        match self {
+            Tier::Loose => {
+                let (a, b) = (&have.2, &want.2);
+                a.iter().any(|x| b.contains(x))
+                    && (a.iter().all(|x| b.contains(x)) || b.iter().all(|x| a.contains(x)))
+            }
+            _ => have.1 == want.1,
+        }
+    }
+}
+
+const FEAT_PREFIXES: [&str; 8] = [
+    "feat. ",
+    "feat ",
+    "ft. ",
+    "ft ",
+    "featuring ",
+    "with ",
+    "w/ ",
+    "f/ ",
+];
+// Only versions that are the same recording; never Remix/Extended/Dub/Edit/VIP/Acoustic/Live.
+const SAME_VERSIONS: [&str; 5] = [
+    "original",
+    "original mix",
+    "original version",
+    "radio edit",
+    "album version",
+];
+
+/// Folded lowercase title without feat groups and same-recording version suffixes, punctuation stripped;
+/// plus the featured names found in the removed groups.
+fn loose_title(s: &str) -> (String, String) {
+    let (mut out, mut feat, mut rest) = (String::new(), String::new(), fold(s));
+    while let Some(i) = rest.find(['(', '[']) {
+        let close = if rest[i..].starts_with('(') { ')' } else { ']' };
+        let Some(j) = rest[i..].find(close).map(|j| i + j) else {
+            break;
+        };
+        let inner = rest[i + 1..j].trim();
+        out.push_str(&rest[..i]);
+        if let Some(names) = FEAT_PREFIXES.iter().find_map(|p| inner.strip_prefix(p)) {
+            feat.push_str(names);
+            feat.push(',');
+        } else if !SAME_VERSIONS.contains(&inner) {
+            out.push_str(&rest[i..=j]);
+        }
+        rest = rest[j + 1..].to_string();
+    }
+    out.push_str(&rest);
+    (alnum(&out), feat)
+}
+
+fn alnum(s: &str) -> String {
+    let plain: String = s
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+        .collect();
+    norm(&plain)
+}
+
+/// Artist names from the artist field and title feat groups, split on joiners, as a sorted set.
+fn artist_tokens(artist: &str, feat: &str) -> Vec<String> {
+    let mut toks: Vec<String> = vec![];
+    for part in fold(&format!("{artist},{feat}")).split([',', ';', '/', '&']) {
+        let mut cur: Vec<&str> = vec![];
+        let words: Vec<&str> = part.split_whitespace().collect();
+        for (i, w) in words.iter().enumerate() {
+            let joiner = matches!(
+                *w,
+                "and" | "x" | "vs" | "vs." | "feat." | "feat" | "ft." | "ft" | "featuring" | "with"
+            );
+            if joiner && !cur.is_empty() && i + 1 < words.len() {
+                toks.push(alnum(&cur.join(" ")));
+                cur.clear();
+            } else {
+                cur.push(w);
+            }
+        }
+        toks.push(alnum(&cur.join(" ")));
+    }
+    toks.retain(|t| !t.is_empty());
+    toks.sort();
+    toks.dedup();
+    toks
 }
 
 fn norm(s: &str) -> String {
@@ -72,15 +223,17 @@ fn norm(s: &str) -> String {
         .to_lowercase()
 }
 
-/// `norm` with diacritics stripped and typographic quotes/dashes mapped to ASCII.
+/// `norm` with diacritics stripped and typographic quotes/dashes/ampersands mapped to ASCII.
 fn fold(s: &str) -> String {
     let plain: String = s
+        .replace("&amp;", "&")
         .nfd()
         .filter(|c| !is_combining_mark(*c))
         .map(|c| match c {
             '\u{2018}' | '\u{2019}' => '\'',
             '\u{201C}' | '\u{201D}' => '"',
-            '\u{2013}' | '\u{2014}' => '-',
+            '\u{2010}'..='\u{2014}' | '\u{2212}' | '\u{FF0D}' => '-',
+            '\u{FF06}' => '&',
             c => c,
         })
         .collect();
@@ -91,6 +244,10 @@ impl PathResolver for DjayLibrary {
     fn resolve(&self, title: &str, artist: &str, duration: f64) -> Option<String> {
         self.lookup(title, artist, duration, DURATION_TOLERANCE)
             .map(|p| p.to_string_lossy().into_owned())
+    }
+
+    fn resolve_detail(&self, title: &str, artist: &str, duration: f64) -> Lookup {
+        self.lookup_detail(title, artist, duration, DURATION_TOLERANCE)
     }
 
     fn exists(&self, path: &str) -> bool {
@@ -404,6 +561,118 @@ mod tests {
             Some("/m/a.mp3".into())
         );
         assert_eq!(lib.lookup("T", "Rene", 10.0, 1.0), None);
+    }
+
+    /// One local row (stored title/artist/duration) and the OSC query that should or should not find it.
+    fn one(stored: (&str, &str, f32), q: (&str, &str, f64)) -> Lookup {
+        let db = make_db(
+            &tmp("one"),
+            &[("u1", stored.0, stored.1, stored.2, Some("file:///m/a.mp3"))],
+        );
+        DjayLibrary::new(db).lookup_detail(q.0, q.1, q.2, 1.0)
+    }
+
+    #[test]
+    fn forgiving_tiers() {
+        let hit = || Lookup::Matched("/m/a.mp3".into());
+        let t = "Title (feat. Guest A & Guest B)";
+        let cases: &[((&str, &str, f32), (&str, &str, f64), bool)] = &[
+            (
+                ("Title", "Main One", 200.0),
+                ("  Title ", "main\u{a0}one", 200.9),
+                true,
+            ),
+            (
+                ("Title", "Main One", 200.0),
+                ("Title", "Main One", 201.5),
+                false,
+            ),
+            // feat in the artist field on one side, in the title on the other
+            (
+                (t, "Main One", 200.0),
+                ("Title", "Main One, Guest A, Guest B", 200.0),
+                true,
+            ),
+            (
+                ("Title", "Main One, Guest A, Guest B", 200.0),
+                (t, "Main One", 200.0),
+                true,
+            ),
+            // joiners and order
+            (
+                ("T", "Main One, Main Two", 200.0),
+                ("T", "Main One & Main Two", 200.0),
+                true,
+            ),
+            (
+                ("T", "Main One & Main Two", 200.0),
+                ("T", "Main Two and Main One", 200.0),
+                true,
+            ),
+            (
+                ("T", "Main One &amp; Main Two", 200.0),
+                ("T", "Main One & Main Two", 200.0),
+                true,
+            ),
+            (
+                ("T", "Main One", 200.0),
+                ("T", "Main One \u{ff06} Main Two", 200.0),
+                true,
+            ),
+            // same-recording version suffix on either side
+            (("T", "A", 200.0), ("T (Original Mix)", "A", 200.0), true),
+            (
+                ("T (Original Version)", "A", 200.0),
+                ("T", "A", 200.0),
+                true,
+            ),
+            // a different version is a different track
+            (("T (Extended Mix)", "A", 200.0), ("T", "A", 200.0), false),
+            (("T", "A", 200.0), ("T (Extended Mix)", "A", 200.0), false),
+            (("T (X Remix)", "A", 200.0), ("T", "A", 200.0), false),
+            (("T", "A", 200.0), ("T (X Remix)", "A", 200.0), false),
+            // dash variants
+            (
+                ("Re-Edit", "A", 200.0),
+                ("Re\u{2010}Edit", "A", 200.0),
+                true,
+            ),
+            (
+                ("Re-Edit", "A", 200.0),
+                ("Re\u{2212}Edit", "A", 200.0),
+                true,
+            ),
+            // disjoint artists never match
+            (("T", "Main One", 200.0), ("T", "Main Two", 200.0), false),
+        ];
+        for (i, (st, q, ok)) in cases.iter().enumerate() {
+            assert_eq!(one(*st, *q) == hit(), *ok, "case {i}: {st:?} vs {q:?}");
+        }
+    }
+
+    #[test]
+    fn streaming_rows_never_block_a_local_file() {
+        let local = ("l", "T", "A", 100.0, Some("file:///m/a.mp3"));
+        let stream = ("s", "T", "A", 100.0, None);
+        for items in [[local, stream], [stream, local]] {
+            let lib = DjayLibrary::new(make_db(&tmp("mix"), &items));
+            assert_eq!(
+                lib.lookup_detail("T", "A", 100.0, 1.0),
+                Lookup::Matched("/m/a.mp3".into())
+            );
+        }
+        let lib = DjayLibrary::new(make_db(&tmp("so"), &[stream]));
+        assert_eq!(
+            lib.lookup_detail("T", "A", 100.0, 1.0),
+            Lookup::StreamingOnly
+        );
+        assert_eq!(lib.lookup_detail("Q", "A", 100.0, 1.0), Lookup::NoMatch);
+        let two = [local, ("l2", "T", "A", 100.0, Some("file:///m/b.mp3"))];
+        let lib = DjayLibrary::new(make_db(&tmp("amb"), &two));
+        assert_eq!(
+            lib.lookup_detail("T", "A", 100.0, 1.0),
+            Lookup::Ambiguous(2)
+        );
     }
 
     #[test]
