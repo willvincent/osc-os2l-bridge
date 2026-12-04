@@ -13,6 +13,7 @@ use bridge::{osc, Bridge, Discovery, DjayLibrary, Lookup, PathResolver, Status};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
 use std::net::UdpSocket;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -73,6 +74,8 @@ struct Tap {
     last_error: String,
     /// Auto-discovery: a refused dial is then a stale advert, not a typo.
     auto: bool,
+    /// The library index is still being built: state is tracked but nothing goes to the MIDI hub.
+    held: bool,
 }
 
 fn num(args: &[Arg]) -> Option<f64> {
@@ -127,7 +130,7 @@ impl Tap {
             }
             _ => {}
         }
-        if matches!(key, "playback/bpm" | "song/bpm") && self.driver == Some(n - 1) {
+        if matches!(key, "playback/bpm" | "song/bpm") && self.driver == Some(n - 1) && !self.held {
             self.hub.set_tempo(self.decks[n - 1].effective_bpm());
         }
         if matches!(
@@ -155,6 +158,9 @@ impl Tap {
             *g = translator::deck_gain(i, d.playing, d.line.unwrap_or(1.0), cross);
         }
         self.driver = translator::pick_driver(&gains[..self.followed], self.driver);
+        if self.held {
+            return;
+        }
         let scripted = self.driver.is_some_and(|i| self.decks[i].scripted);
         self.hub.section_scripted(
             self.driver.map(|i| (i, self.decks[i].section.as_str())),
@@ -178,6 +184,17 @@ impl Tap {
         if changed {
             self.relight();
         }
+    }
+
+    /// The library index is ready: lights the current section once.
+    fn release(&mut self) {
+        self.held = false;
+        self.hub.nudge(); // what `App::start` skips while preparing
+        self.hub.clear_last();
+        if let Some(i) = self.driver {
+            self.hub.set_tempo(self.decks[i].effective_bpm());
+        }
+        self.relight();
     }
 
     /// Called every ~100 ms with the bridge's connection flag and error text.
@@ -241,6 +258,7 @@ impl PathResolver for Tracked {
             Lookup::NoMatch => (PathStatus::NoMatch, false),
             Lookup::Ambiguous(n) => (PathStatus::Ambiguous { n: *n }, false),
             Lookup::StreamingOnly => (PathStatus::StreamingOnly, false),
+            Lookup::Building => return r, // not an outcome: the deck card keeps showing Matching
         };
         let key = (title.to_string(), artist.to_string());
         guard(&self.status).insert(key.clone(), status);
@@ -250,6 +268,18 @@ impl PathResolver for Tracked {
 
     fn exists(&self, path: &str) -> bool {
         self.inner.exists(path)
+    }
+
+    fn index_info(&self) -> Option<bridge::IndexInfo> {
+        self.inner.index_info()
+    }
+
+    fn rebuild_index(&self) {
+        self.inner.rebuild_index();
+    }
+
+    fn stop_index(&self) {
+        self.inner.stop_index();
     }
 }
 
@@ -264,7 +294,9 @@ pub enum PathStatus {
     Matching,
     Matched,
     NoMatch,
-    Ambiguous { n: usize },
+    Ambiguous {
+        n: usize,
+    },
     StreamingOnly,
     /// The library path does not exist on disk.
     MissingOnDisk,
@@ -295,10 +327,22 @@ fn quantize(v: f64, step: f64) -> f64 {
     (v / step).round() * step
 }
 
+/// The djay library index, for Settings (`building`: a first build or a manual rebuild is running).
+#[derive(Serialize, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexSnap {
+    pub building: bool,
+    pub entries: usize,
+    pub millis: u64,
+}
+
+/// "Preparing" is shown only for a first build that takes longer than this.
+const PREPARING_AFTER: Duration = Duration::from_millis(300);
+
 #[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
-    /// stopped | searching | connected | reconnecting
+    /// stopped | preparing | searching | connected | reconnecting
     pub state: &'static str,
     pub running: bool,
     /// Auto-discovery (vs a manual address): decides whether "searching" means looking for a service.
@@ -325,6 +369,7 @@ pub struct Snapshot {
     pub lighting_paused: bool,
     /// Automatic MIDI lighting is held back by the scripted-track skip (filled in by the app).
     pub lighting_skipped: bool,
+    pub index: IndexSnap,
 }
 
 impl Snapshot {
@@ -347,12 +392,17 @@ impl Snapshot {
             midi_log: vec![],
             lighting_paused: false,
             lighting_skipped: false,
+            index: IndexSnap::default(),
         }
     }
 }
 
 pub struct Engine {
     pub(crate) stop: Arc<AtomicBool>,
+    /// False while the library index is first built (nothing is sent to SoundSwitch or MIDI until it is true).
+    ready: Arc<AtomicBool>,
+    started: Instant,
+    gated: bool,
     worker: JoinHandle<()>,
     reader: JoinHandle<()>,
     tap_thread: JoinHandle<()>,
@@ -385,6 +435,15 @@ impl Engine {
     /// Binds the OSC port first so a failure leaves nothing running.
     /// Section lighting goes through `hub`, which the app owns; the engine only feeds it sections.
     pub fn start(s: &Settings, hub: Arc<Hub>) -> Result<Engine, String> {
+        Engine::start_with(s, hub, |db| Box::new(DjayLibrary::new(db)))
+    }
+
+    /// `start` with the library resolver supplied (tests): it is given the database path.
+    fn start_with(
+        s: &Settings,
+        hub: Arc<Hub>,
+        library: impl FnOnce(PathBuf) -> Box<dyn PathResolver>,
+    ) -> Result<Engine, String> {
         s.validate()?;
         let sock = UdpSocket::bind(("0.0.0.0", s.osc_port)).map_err(|e| match e.kind() {
             std::io::ErrorKind::AddrInUse => format!("OSC port {} is already in use", s.osc_port),
@@ -401,27 +460,37 @@ impl Engine {
             "djay library database not found; file paths cannot be resolved".into()
         };
         let cfg = os2l::Config::default();
+        // With no database there is no index to wait for: start at once, as before.
+        let gated = db.is_file();
+        let ready = Arc::new(AtomicBool::new(!gated));
         let (disc, client) = match s.target {
-            Target::Manual => (None, os2l::Client::connect(s.manual_addr.trim(), cfg)),
+            Target::Manual => {
+                let addr = s.manual_addr.trim().to_string();
+                (
+                    None,
+                    os2l::Client::connect_gated(move || Some(addr.clone()), cfg, ready.clone()),
+                )
+            }
             Target::Auto => {
                 let filter = Some(s.service_filter.trim().to_string()).filter(|f| !f.is_empty());
                 let d = Arc::new(Discovery::start(filter)?);
                 let d2 = d.clone();
                 (
                     Some(d),
-                    os2l::Client::connect_with(move || d2.current(), cfg),
+                    os2l::Client::connect_gated(move || d2.current(), cfg, ready.clone()),
                 )
             }
         };
         let decks = s.decks as usize;
         let resolver = Arc::new(Tracked {
-            inner: Box::new(DjayLibrary::new(db)),
+            inner: library(db),
             results: Default::default(),
             status: Default::default(),
             tags: Default::default(),
         });
         let mut b = Bridge::new(client, decks, resolver.clone());
         b.placeholder_paths = s.placeholder_paths;
+        b.ready = ready.clone();
         b.offset_ms
             .store(clamp_offset(s.light_offset_ms), Ordering::Relaxed);
         let offset_ms = b.offset_ms.clone();
@@ -433,6 +502,7 @@ impl Engine {
             followed: decks,
             hub,
             auto: s.target == Target::Auto,
+            held: gated,
             ..Default::default()
         }));
 
@@ -442,8 +512,13 @@ impl Engine {
         let worker_stop = stop.clone();
         let worker = std::thread::spawn(move || b.run(&rx_out, &worker_stop));
         let tap_thread = {
-            let (tap, stop, status, resolver) =
-                (tap.clone(), stop.clone(), status.clone(), resolver.clone());
+            let (tap, stop, status, resolver, ready) = (
+                tap.clone(),
+                stop.clone(),
+                status.clone(),
+                resolver.clone(),
+                ready.clone(),
+            );
             let hub = guard(&tap).hub.clone();
             std::thread::spawn(move || {
                 let mut window = Instant::now();
@@ -464,6 +539,13 @@ impl Engine {
                         Err(RecvTimeoutError::Timeout) => {}
                         Err(RecvTimeoutError::Disconnected) => break,
                     }
+                    if !ready.load(Ordering::SeqCst)
+                        && !resolver.index_info().is_some_and(|i| i.building)
+                    {
+                        // ready first: lookups that start now cannot relight a held tap, so `release` is the one relight
+                        ready.store(true, Ordering::SeqCst);
+                        guard(&tap).release();
+                    }
                     let (connected, error) = {
                         let st = lock(&status);
                         (st.os2l_connected, st.os2l_error.clone())
@@ -480,6 +562,9 @@ impl Engine {
         };
         Ok(Engine {
             stop,
+            ready,
+            started: Instant::now(),
+            gated,
             worker,
             reader,
             tap_thread,
@@ -510,13 +595,16 @@ impl Engine {
         let st = lock(&self.status).clone();
         let tap = guard(&self.tap);
         let statuses = guard(&self.resolver.status);
-        let state = if st.os2l_connected {
-            "connected"
-        } else if tap.ever_connected {
-            "reconnecting"
-        } else {
-            "searching"
-        };
+        let state =
+            if !self.ready.load(Ordering::SeqCst) && self.started.elapsed() >= PREPARING_AFTER {
+                "preparing" // not for a build that is done in a blink
+            } else if st.os2l_connected {
+                "connected"
+            } else if tap.ever_connected {
+                "reconnecting"
+            } else {
+                "searching"
+            };
         let service = self
             .disc
             .as_ref()
@@ -546,7 +634,14 @@ impl Engine {
             })
             .collect();
         // st.warning (per-track path lookups) stays in the bridge log, not the window
-        let warning = self.db_warning.clone();
+        let index = self.resolver.index_info();
+        let warning = if !self.db_warning.is_empty() {
+            self.db_warning.clone()
+        } else if index.is_some_and(|i| i.failed) {
+            "djay library database could not be read; file paths cannot be resolved".into()
+        } else {
+            String::new()
+        };
         Snapshot {
             state,
             running: true,
@@ -572,7 +667,25 @@ impl Engine {
             midi_log: vec![],
             lighting_paused: false,
             lighting_skipped: false,
+            index: self
+                .resolver
+                .index_info()
+                .map_or_else(IndexSnap::default, |i| IndexSnap {
+                    building: i.building,
+                    entries: i.entries,
+                    millis: i.millis,
+                }),
         }
+    }
+
+    /// Started while the library index was being built: MIDI is nudged once it is ready, not at start.
+    pub fn gated(&self) -> bool {
+        self.gated
+    }
+
+    /// Rebuilds the djay library index in the background; the old one keeps serving until the new one is ready.
+    pub fn rebuild_index(&self) {
+        self.resolver.rebuild_index();
     }
 
     /// Stops all threads and drops the OS2L client and discovery. Returns the last error text, if a thread panicked.
@@ -587,6 +700,7 @@ impl Engine {
             .err()
             .map(|_| "the OSC tap thread panicked".to_string());
         drop(self.disc);
+        self.resolver.stop_index(); // no build thread outlives the engine, so a quick restart never overlaps one
         guard(&self.tap).hub.clear_last();
         r.or(t)
     }
@@ -1400,7 +1514,10 @@ mod tests {
         assert_eq!(status(Lookup::NoMatch), PathStatus::NoMatch);
         assert_eq!(status(Lookup::Ambiguous(3)), PathStatus::Ambiguous { n: 3 });
         assert_eq!(status(Lookup::StreamingOnly), PathStatus::StreamingOnly);
-        assert_eq!(status(Lookup::Matched("/gone.mp3".into())), PathStatus::MissingOnDisk);
+        assert_eq!(
+            status(Lookup::Matched("/gone.mp3".into())),
+            PathStatus::MissingOnDisk
+        );
         assert_eq!(
             serde_json::to_string(&PathStatus::Ambiguous { n: 2 }).unwrap(),
             r#"{"kind":"ambiguous","n":2}"#
@@ -1517,5 +1634,280 @@ mod tests {
             [[0xB0, 102, 127]],
             "playback/bpm 100 beats song/bpm 128"
         );
+    }
+
+    #[test]
+    fn a_held_tap_tracks_state_but_sends_no_midi_until_released() {
+        let (mut t, log) = lit_tap();
+        t.held = true;
+        play(&mut t, 1, 1.0);
+        let (a, v) = seg(1, "Verse");
+        t.observe(&a, &v);
+        t.observe("/djay/mixer/crossfader", &[Arg::F(0.2)]);
+        assert!(take(&log).is_empty(), "nothing while the index is built");
+        assert_eq!((t.driver, t.decks[0].section.as_str()), (Some(0), "Verse"));
+        assert_eq!(t.crossfader, Some(0.2f32 as f64));
+        t.release();
+        let m = take(&log);
+        assert!(
+            m.contains(&[0xB0, 102, 127]),
+            "the section is lit once: {m:?}"
+        );
+        assert!(!t.held);
+    }
+
+    /// Resolver stand-in whose index build the test controls.
+    struct Building(Arc<AtomicBool>);
+    impl PathResolver for Building {
+        fn resolve(&self, _: &str, _: &str, _: f64) -> Option<String> {
+            None
+        }
+        fn index_info(&self) -> Option<bridge::IndexInfo> {
+            Some(bridge::IndexInfo {
+                building: self.0.load(Ordering::SeqCst),
+                entries: 7,
+                millis: 3,
+                failed: false,
+            })
+        }
+    }
+
+    fn gated_engine(
+        building: &Arc<AtomicBool>,
+        mock: &MockSoundSwitch,
+    ) -> (Engine, u16, Arc<Hub>, mock::Log) {
+        let probe = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+        let (open, log, _) = mock::opener();
+        let hub = Arc::new(Hub::new(open));
+        let s = Settings {
+            osc_port: port,
+            decks: 2,
+            target: Target::Manual,
+            manual_addr: mock.addr().to_string(),
+            // any existing file: the gate applies when the database exists
+            db_path: std::env::current_exe().unwrap().display().to_string(),
+            midi_enabled: true,
+            ..Default::default()
+        };
+        hub.apply(&s);
+        let b = building.clone();
+        let e = Engine::start_with(&s, hub.clone(), move |_| Box::new(Building(b))).unwrap();
+        (e, port, hub, log)
+    }
+
+    fn osc_send(port: u16, addr: &str, arg: OscType) {
+        let p = encoder::encode(&OscPacket::Message(OscMessage {
+            addr: addr.into(),
+            args: vec![arg],
+        }))
+        .unwrap();
+        UdpSocket::bind("127.0.0.1:0")
+            .unwrap()
+            .send_to(&p, ("127.0.0.1", port))
+            .unwrap();
+    }
+
+    #[test]
+    fn preparing_holds_output_tracks_state_then_connects() {
+        let (mock, building) = (MockSoundSwitch::start(), Arc::new(AtomicBool::new(true)));
+        let (e, port, _hub, log) = gated_engine(&building, &mock);
+        assert!(e.gated());
+        // a build that is done in a blink never flashes "preparing"
+        assert_ne!(e.snapshot().state, "preparing");
+        osc_send(
+            port,
+            "/djay/turntable1/song/title",
+            OscType::String("T".into()),
+        );
+        osc_send(
+            port,
+            "/djay/turntable1/playback/playing",
+            OscType::Float(1.0),
+        );
+        osc_send(
+            port,
+            "/djay/turntable1/playback/segment/type",
+            OscType::String("Verse".into()),
+        );
+        std::thread::sleep(PREPARING_AFTER + Duration::from_millis(300));
+        let snap = e.snapshot();
+        assert_eq!(snap.state, "preparing");
+        assert!(
+            snap.decks[0].playing && snap.decks[0].title == "T" && snap.decks[0].section == "Verse"
+        );
+        assert!(snap.index.building && snap.index.entries == 7);
+        assert_eq!(
+            mock.connection_count(),
+            0,
+            "no OS2L connection while preparing"
+        );
+        assert!(take(&log).is_empty(), "no MIDI while preparing");
+        building.store(false, Ordering::SeqCst);
+        let end = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < end && e.snapshot().state != "connected" {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let snap = e.snapshot();
+        assert_eq!(snap.state, "connected");
+        assert_eq!(snap.decks[0].title, "T", "state tracked meanwhile");
+        let m = take(&log);
+        // the nudge interleaves 126/127 per group; the section itself is a run of final values
+        let lit = m
+            .windows(2)
+            .filter(|w| w[0] == [0xB0, 102, 127] && w[1] == [0xB0, 103, 127])
+            .count();
+        assert_eq!(
+            lit, 1,
+            "the current section is lit exactly once when ready: {m:?}"
+        );
+        assert_eq!(e.stop(), None);
+    }
+
+    #[test]
+    fn stop_while_preparing_is_prompt() {
+        let (mock, building) = (MockSoundSwitch::start(), Arc::new(AtomicBool::new(true)));
+        let (e, ..) = gated_engine(&building, &mock);
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(e.snapshot().state, "preparing");
+        let t0 = Instant::now();
+        assert_eq!(e.stop(), None);
+        assert!(t0.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn a_missing_database_skips_the_gate() {
+        let mock = MockSoundSwitch::start();
+        let probe = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+        let s = Settings {
+            osc_port: port,
+            decks: 2,
+            target: Target::Manual,
+            manual_addr: mock.addr().to_string(),
+            db_path: "/nonexistent/db".into(),
+            ..Default::default()
+        };
+        let e = Engine::start_with(&s, Default::default(), |_| {
+            Box::new(Building(Arc::new(AtomicBool::new(true))))
+        })
+        .unwrap();
+        assert!(!e.gated());
+        let end = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < end && mock.connection_count() == 0 {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            mock.connection_count(),
+            1,
+            "connected without waiting for an index"
+        );
+        assert_ne!(e.snapshot().state, "preparing");
+        assert_eq!(e.stop(), None);
+    }
+
+    /// Counts stop requests and lets a manual rebuild "run" until it is stopped.
+    struct Probe {
+        building: Arc<AtomicBool>,
+        stops: Arc<std::sync::atomic::AtomicUsize>,
+    }
+    impl PathResolver for Probe {
+        fn resolve(&self, _: &str, _: &str, _: f64) -> Option<String> {
+            None
+        }
+        fn index_info(&self) -> Option<bridge::IndexInfo> {
+            Some(bridge::IndexInfo {
+                building: self.building.load(Ordering::SeqCst),
+                ..Default::default()
+            })
+        }
+        fn rebuild_index(&self) {
+            self.building.store(true, Ordering::SeqCst);
+        }
+        fn stop_index(&self) {
+            self.building.store(false, Ordering::SeqCst);
+            self.stops.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    fn ungated_settings() -> (Settings, MockSoundSwitch) {
+        let mock = MockSoundSwitch::start();
+        let probe = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+        let s = Settings {
+            osc_port: port,
+            decks: 2,
+            target: Target::Manual,
+            manual_addr: mock.addr().to_string(),
+            db_path: "/nonexistent/db".into(),
+            ..Default::default()
+        };
+        (s, mock)
+    }
+
+    #[test]
+    fn stop_stops_the_index_and_a_quick_restart_starts_clean() {
+        let (s, _mock) = ungated_settings();
+        let stops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        for round in 1..=2 {
+            let (b, st) = (Arc::new(AtomicBool::new(false)), stops.clone());
+            let e = Engine::start_with(&s, Default::default(), move |_| {
+                Box::new(Probe {
+                    building: b,
+                    stops: st,
+                })
+            })
+            .unwrap();
+            e.rebuild_index(); // a manual rebuild is running when Stop is pressed
+            assert!(e.snapshot().index.building);
+            let t0 = Instant::now();
+            assert_eq!(e.stop(), None);
+            assert!(t0.elapsed() < Duration::from_secs(3));
+            assert_eq!(
+                stops.load(Ordering::SeqCst),
+                round,
+                "the index was stopped and joined"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unreadable_database_releases_the_gate_and_is_reported() {
+        let mock = MockSoundSwitch::start();
+        let junk = std::env::temp_dir().join(format!("bridge-junk-{}.db", std::process::id()));
+        std::fs::write(&junk, b"this is not a sqlite database").unwrap();
+        let probe = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+        let s = Settings {
+            osc_port: port,
+            decks: 2,
+            target: Target::Manual,
+            manual_addr: mock.addr().to_string(),
+            db_path: junk.display().to_string(),
+            ..Default::default()
+        };
+        let e = Engine::start(&s, Default::default()).unwrap();
+        assert!(
+            e.gated(),
+            "the file exists, so the gate applies until the build has failed"
+        );
+        let end = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < end && e.snapshot().state != "connected" {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let snap = e.snapshot();
+        assert_eq!(snap.state, "connected", "the gate opened");
+        assert!(
+            snap.warning.contains("could not be read"),
+            "{}",
+            snap.warning
+        );
+        assert!(!snap.index.building);
+        assert_eq!(e.stop(), None);
+        let _ = std::fs::remove_file(&junk);
     }
 }

@@ -1197,3 +1197,59 @@ fn loading_a_deck_drops_only_that_decks_pending_beats() {
         assert!(beat_survives_load_of(2));
     });
 }
+
+#[test]
+fn the_gate_holds_all_output_and_lookups_until_ready() {
+    limited(|| {
+        let mock = MockSoundSwitch::start();
+        let cfg = Config {
+            backoff_min: Duration::from_millis(20),
+            backoff_max: Duration::from_millis(100),
+            connect_timeout: Duration::from_secs(1),
+        };
+        let ready = Arc::new(AtomicBool::new(false));
+        let addr = mock.addr().to_string();
+        let client = Client::connect_gated(move || Some(addr.clone()), cfg, ready.clone());
+        let mut b = Bridge::new(
+            client,
+            4,
+            Arc::new(Fake(Some(("Gated", "Test Artist", "/p/gated.mp3")))),
+        );
+        b.ready = ready.clone();
+        b.placeholder_paths = false;
+        let status = b.status();
+        let (tx, stop, worker) = spawn_run(b);
+        load(1, "Gated", 0.0)
+            .into_iter()
+            .for_each(|e| tx.send(e).unwrap());
+        // state changes while held are not lost: SoundSwitch's subscribe snapshot carries the latest values
+        use translator::Arg::F;
+        for (t, addr, v) in [
+            (0.1, "/djay/mixer/turntable2/lineFader", 0.25),
+            (0.2, "/djay/mixer/turntable2/lineFader", 0.5),
+            (0.2, "/djay/mixer/crossfader", 0.75),
+            (0.2, "/djay/turntable1/loop/active", 1.0),
+        ] {
+            tx.send(ev(t, addr, F(v))).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(mock.connection_count(), 0, "no OS2L connection while held");
+        assert!(mock.received().is_empty());
+        {
+            let st = status.lock().unwrap();
+            assert_eq!((st.beats_sent, st.changes_sent), (0, 0));
+            assert!(st.last_osc.is_some(), "OSC is still being tracked");
+        }
+        ready.store(true, Ordering::SeqCst);
+        // connected as normal; the deck that was loaded meanwhile is looked up now
+        assert!(mock.wait_for(WAIT, |m| subscribed(m, "deck 1 get_filepath")
+            .contains(&on("/p/gated.mp3"))));
+        assert!(mock.wait_for(WAIT, |m| {
+            subscribed(m, "deck 2 level").last() == Some(&Value::Num(0.5))
+                && subscribed(m, "crossfader").last() == Some(&Value::Num(0.75))
+                && subscribed(m, "deck 1 loop").last() == Some(&on("on"))
+        }));
+        stop.store(true, Ordering::SeqCst);
+        worker.join().unwrap();
+    });
+}

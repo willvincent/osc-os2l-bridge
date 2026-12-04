@@ -75,13 +75,22 @@ impl Client {
         provider: impl Fn() -> Option<String> + Send + 'static,
         cfg: Config,
     ) -> Client {
+        Client::connect_gated(provider, cfg, Arc::new(AtomicBool::new(true)))
+    }
+
+    /// Like `connect_with`, but does not dial (nor touch the status or backoff) until `ready` is true.
+    pub fn connect_gated(
+        provider: impl Fn() -> Option<String> + Send + 'static,
+        cfg: Config,
+        ready: Arc<AtomicBool>,
+    ) -> Client {
         let (out, out_rx) = mpsc::sync_channel(QUEUE_CAP);
         let (in_tx, incoming) = mpsc::channel();
         let status = Arc::new(Mutex::new(Status::default()));
         let stop = Arc::new(AtomicBool::new(false));
         let (s, st) = (status.clone(), stop.clone());
         let thread = Some(thread::spawn(move || {
-            run(provider, cfg, out_rx, in_tx, s, st)
+            run(provider, cfg, out_rx, in_tx, s, st, ready)
         }));
         Client {
             out,
@@ -132,10 +141,15 @@ fn run(
     in_tx: mpsc::Sender<Message>,
     status: Arc<Mutex<Status>>,
     stop: Arc<AtomicBool>,
+    ready: Arc<AtomicBool>,
 ) {
     let mut backoff = cfg.backoff_min;
     let mut ever = false;
     while !stop.load(Ordering::SeqCst) {
+        if !ready.load(Ordering::SeqCst) {
+            thread::sleep(POLL);
+            continue;
+        }
         let dialed = match provider() {
             Some(addr) => {
                 status.lock().unwrap().addr = Some(addr.clone());

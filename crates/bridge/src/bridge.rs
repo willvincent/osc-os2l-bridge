@@ -133,6 +133,20 @@ pub struct Bridge {
     /// Answer `get_filepath` with a made-up path (`placeholder_path`) when a loaded track has no
     /// resolved file, so SoundSwitch sees the change instead of keeping the previous track's path.
     pub placeholder_paths: bool,
+    /// False while the library index is first built: OSC is still tracked, but nothing is sent to SoundSwitch
+    /// and lookups wait (decks loaded meanwhile are looked up when this turns true). Shared with the OS2L client.
+    pub ready: Arc<AtomicBool>,
+    /// Decks whose lookup was held back by `ready`.
+    pending: [bool; 4],
+}
+
+impl Drop for Bridge {
+    /// Ends lookups still running on helper threads (e.g. waiting for the library index) when the bridge stops.
+    fn drop(&mut self) {
+        for g in self.generation.iter() {
+            g.fetch_add(1, Ordering::SeqCst);
+        }
+    }
 }
 
 impl Bridge {
@@ -159,6 +173,8 @@ impl Bridge {
             retry_delay: Duration::from_millis(200),
             inline_resolve: false,
             placeholder_paths: true,
+            ready: Arc::new(AtomicBool::new(true)),
+            pending: [false; 4],
         }
     }
 
@@ -204,6 +220,9 @@ impl Bridge {
             }
             while let Ok((deck, gen, path)) = self.paths_rx.try_recv() {
                 self.on_path(deck, gen, path);
+            }
+            if self.pending.contains(&true) && self.ready.load(Ordering::SeqCst) {
+                self.start_pending_lookups();
             }
             self.flush_due();
             let wait = self
@@ -350,9 +369,30 @@ impl Bridge {
         self.loaded[deck - 1] = loaded.then(|| song.clone());
         self.reannounced[deck - 1] = false;
         self.in_flight[deck - 1] = false;
+        self.pending[deck - 1] = false;
         if !loaded {
             return; // the translator clears the path on eject
         }
+        if !self.ready.load(Ordering::SeqCst) {
+            self.pending[deck - 1] = true; // looked up once the library index is ready
+            return;
+        }
+        self.begin_lookup(deck, gen, song);
+    }
+
+    fn start_pending_lookups(&mut self) {
+        for deck in 1..=4 {
+            if std::mem::take(&mut self.pending[deck - 1]) {
+                if let Some(song) = self.loaded[deck - 1].clone() {
+                    let gen = self.generation[deck - 1].load(Ordering::SeqCst);
+                    self.begin_lookup(deck, gen, song);
+                }
+            }
+        }
+    }
+
+    fn begin_lookup(&mut self, deck: usize, gen: u64, song: Song) {
+        let gens = self.generation.clone();
         // a new load without an eject must not keep telling SoundSwitch the old track's path
         let mut outs = self.translator.set_filepath(deck, "");
         outs.extend(self.translator.set_soundswitch_id(deck, NIL_ID));
@@ -395,8 +435,13 @@ impl Bridge {
     /// `ev`: (arrival time, deck, offset in s) of the OSC event that produced `outs`; the offset is the one the
     /// translator used for this event, so lead and send delay agree.
     fn emit_at(&mut self, outs: Vec<Output>, ev: Option<(f64, usize, f64)>) {
+        // Held back while preparing. Nothing is lost: every Changed is a `Subscribed` for a trigger that
+        // `Translator::value` also answers, and SoundSwitch's `subscribe` on connect is answered from that state
+        // (`snapshot` + `wiggle`), while `begin_lookup` re-sends the path and tag.
+        let ready = self.ready.load(Ordering::SeqCst);
         for o in outs {
             match o {
+                Output::Beat { .. } | Output::Changed(_) if !ready => {}
                 Output::Beat { at, msg } => match ev {
                     Some((t, deck, offset)) if offset != 0.0 || !self.delayed.0.is_empty() => {
                         let wait = (at + offset - t).max(0.0);
@@ -465,6 +510,11 @@ fn guarded_lookup(
     })
 }
 
+/// How long a lookup waits for the library index to finish building, polling this often (and noticing
+/// a reload, eject or bridge stop, which bump the generation).
+const INDEX_WAIT: Duration = Duration::from_secs(5);
+const INDEX_POLL: Duration = Duration::from_millis(100);
+
 #[allow(clippy::too_many_arguments)]
 fn lookup(
     r: &dyn PathResolver,
@@ -478,12 +528,11 @@ fn lookup(
 ) -> Option<String> {
     let current = || gens[deck - 1].load(Ordering::SeqCst) == gen;
     let mut last = Lookup::NoMatch;
-    for i in 0..tries.max(1) {
+    let (tries, started) = (tries.max(1), Instant::now());
+    let mut i = 0;
+    while i < tries {
         if !current() {
             return None;
-        }
-        if i > 0 {
-            std::thread::sleep(delay);
         }
         last = r.resolve_detail(&s.title, &s.artist, s.duration);
         if let Lookup::Matched(p) = &last {
@@ -493,6 +542,15 @@ fn lookup(
             }
             return Some(p.clone());
         }
+        // the library index is still being built: wait for it without using up a try
+        if last == Lookup::Building && started.elapsed() < INDEX_WAIT {
+            std::thread::sleep(INDEX_POLL);
+            continue;
+        }
+        i += 1;
+        if i < tries {
+            std::thread::sleep(delay);
+        }
     }
     if !current() {
         return None; // superseded by a reload or eject: its outcome is not news
@@ -500,6 +558,7 @@ fn lookup(
     let why = match last {
         Lookup::Ambiguous(n) => format!("ambiguous: {n} files share these tags"),
         Lookup::StreamingOnly => "streaming only (no local file)".into(),
+        Lookup::Building => "library index still building".into(),
         _ => "no library match".into(),
     };
     warn(
@@ -524,6 +583,84 @@ mod tests {
 
     fn ok() -> JoinHandle<()> {
         std::thread::spawn(|| {})
+    }
+
+    struct Stub(Lookup);
+    impl PathResolver for Stub {
+        fn resolve(&self, _: &str, _: &str, _: f64) -> Option<String> {
+            None
+        }
+        fn resolve_detail(&self, _: &str, _: &str, _: f64) -> Lookup {
+            self.0.clone()
+        }
+    }
+
+    #[test]
+    fn the_index_wait_ends_promptly_when_superseded_or_stopped() {
+        let gens: Arc<[AtomicU64; 4]> = Default::default();
+        let (g, status) = (gens.clone(), Shared::default());
+        let h = std::thread::spawn(move || {
+            let r = Stub(Lookup::Building);
+            lookup(&r, 1, &Song::default(), 5, Duration::ZERO, &status, &g, 0)
+        });
+        std::thread::sleep(Duration::from_millis(150));
+        let t0 = Instant::now();
+        gens[0].fetch_add(1, Ordering::SeqCst); // a new song, an eject or the bridge being dropped
+        assert_eq!(h.join().unwrap(), None);
+        assert!(t0.elapsed() < Duration::from_secs(2));
+    }
+
+    /// Building for the first calls, then a match: the wait does not use up tries.
+    struct SoonReady(std::sync::atomic::AtomicUsize);
+    impl PathResolver for SoonReady {
+        fn resolve(&self, _: &str, _: &str, _: f64) -> Option<String> {
+            None
+        }
+        fn resolve_detail(&self, _: &str, _: &str, _: f64) -> Lookup {
+            if self.0.fetch_add(1, Ordering::SeqCst) < 3 {
+                Lookup::Building
+            } else {
+                Lookup::Matched("/p/ready.mp3".into())
+            }
+        }
+    }
+
+    #[test]
+    fn the_building_fallback_waits_without_using_tries() {
+        let (gens, status) = (<[AtomicU64; 4]>::default(), Shared::default());
+        let r = SoonReady(Default::default());
+        let got = lookup(
+            &r,
+            1,
+            &Song::default(),
+            1,
+            Duration::ZERO,
+            &status,
+            &gens,
+            0,
+        );
+        assert_eq!(got.as_deref(), Some("/p/ready.mp3"));
+        assert_eq!(r.0.load(Ordering::SeqCst), 4);
+    }
+
+    #[test]
+    fn a_missing_library_is_a_no_match_not_a_wait() {
+        let (gens, status) = (<[AtomicU64; 4]>::default(), Shared::default());
+        let r = crate::DjayLibrary::new("/nonexistent/library.db");
+        let t0 = Instant::now();
+        let got = lookup(
+            &r,
+            1,
+            &Song::default(),
+            3,
+            Duration::from_millis(5),
+            &status,
+            &gens,
+            0,
+        );
+        assert_eq!(got, None);
+        assert!(t0.elapsed() < Duration::from_secs(5));
+        assert!(lock(&status).warning.contains("no library match"));
     }
 
     #[test]

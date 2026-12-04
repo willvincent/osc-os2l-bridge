@@ -161,6 +161,18 @@ fn main() {
     let db =
         a.db.map(Into::into)
             .unwrap_or_else(bridge::djaylib::default_db);
+    let library = Arc::new(DjayLibrary::new(db));
+    let (t0, mut said) = (Instant::now(), false);
+    while library.index_info().building && !STOP.load(Ordering::SeqCst) {
+        std::thread::sleep(Duration::from_millis(20));
+        if !said && t0.elapsed() > Duration::from_millis(300) {
+            eprintln!("preparing library index...");
+            said = true;
+        }
+    }
+    if STOP.load(Ordering::SeqCst) {
+        return; // Ctrl-C while preparing: nothing has started yet
+    }
     let cfg = os2l::Config::default();
     let disc = match &a.os2l {
         Some(_) => None,
@@ -179,7 +191,7 @@ fn main() {
         }
         _ => unreachable!(),
     };
-    let mut b = Bridge::new(client, a.decks, Arc::new(DjayLibrary::new(db)));
+    let mut b = Bridge::new(client, a.decks, library);
     b.placeholder_paths = a.placeholder_paths;
     if a.replay.is_none() || a.realtime {
         b.offset_ms.store(a.light_offset, Ordering::SeqCst);

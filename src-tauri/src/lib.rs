@@ -156,14 +156,23 @@ impl App {
                 return Err(msg);
             }
         };
+        let gated = engine.gated();
         *guard(&self.engine) = Some(engine);
         guard(&self.error).clear();
         // The bridge is running with `s`; a failed save is a warning, not a failed start.
         *guard(&self.settings) = s.clone();
         *guard(&self.warning) = s.save(&self.settings_path).err().unwrap_or_default();
         self.midi.apply(s); // retries a port that failed to open
-        self.midi.nudge(); // SoundSwitch is likely already running
+        if !gated {
+            self.midi.nudge(); // SoundSwitch is likely already running
+        }
         Ok(())
+    }
+
+    fn rebuild_library_index(&self) {
+        if let Some(e) = guard(&self.engine).as_ref() {
+            e.rebuild_index();
+        }
     }
 
     fn stop(&self) {
@@ -225,6 +234,11 @@ fn export_soundswitch_mapping() -> Result<String, String> {
         .arg(&path)
         .spawn(); // reveal in Finder; non-fatal
     Ok(path.display().to_string())
+}
+
+#[tauri::command]
+fn rebuild_library_index(state: State<App>) {
+    state.rebuild_library_index()
 }
 
 #[tauri::command]
@@ -300,7 +314,8 @@ pub fn run() {
             start_bridge,
             stop_bridge,
             export_soundswitch_mapping,
-            get_status
+            get_status,
+            rebuild_library_index
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -627,6 +642,14 @@ mod tests {
         assert!(snap.running && snap.warning.contains("no CoreMIDI"));
         assert!(guard(&app.settings).midi_enabled, "the toggle stays on");
         app.stop();
+    }
+
+    #[test]
+    fn rebuilding_the_index_while_stopped_is_a_safe_noop() {
+        let app = App::init(cfg("rebuild-stopped"));
+        app.rebuild_library_index();
+        let snap = app.snapshot();
+        assert_eq!((snap.state, snap.index.building), ("stopped", false));
     }
 
     #[test]

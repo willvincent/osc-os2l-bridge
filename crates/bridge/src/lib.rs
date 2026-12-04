@@ -12,7 +12,7 @@ pub mod scripted;
 
 pub use bridge::{Bridge, Status};
 pub use discovery::Discovery;
-pub use djaylib::{DjayLibrary, Lookup, PathResolver};
+pub use djaylib::{DjayLibrary, IndexInfo, Lookup, PathResolver};
 
 use translator::Arg;
 
