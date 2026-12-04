@@ -147,8 +147,9 @@ struct State {
     override_engaged: bool,
     /// Light timing: section changes are delayed by this much (negative offsets leave them immediate).
     delay: Duration,
-    /// The one delayed section send waiting to fire: (due, section, tempo at the section change). The table is
-    /// picked from that tempo, as for an immediate send; a newer section replaces it.
+    /// The one delayed section send waiting to fire: (when queued, section, tempo at the section change); due at
+    /// queued + `delay`, so a delay change reschedules it. The table is picked from that tempo when it fires
+    /// (so a table edit meanwhile applies); a newer section replaces it.
     pending: Option<(Instant, String, f64)>,
 }
 
@@ -408,10 +409,16 @@ impl Hub {
         // Inputs save on every keystroke: only a changed bank or loop set (or a fresh port) presses the bank again.
         let press = opened || resumed || old.map(|o| (o.0, o.2)) != new.map(|n| (n.0, n.2));
         if let Some(c) = current.filter(|_| opened || resumed || old != new) {
-            st.pending = None; // the immediate re-send below supersedes a delayed one
-                               // A fresh port or a resume lights for the tempo now; a plain edit re-sends in the table in force.
-            let at = if opened || resumed { st.tempo } else { bpm };
-            st.send(&c, press, at);
+            if st.pending.is_some() {
+                // That section has not lit yet: the delayed send picks up the new table (and presses a changed bank).
+                if press {
+                    st.sent = None;
+                }
+            } else {
+                // A fresh port or a resume lights for the tempo now; a plain edit re-sends in the table in force.
+                let at = if opened || resumed { st.tempo } else { bpm };
+                st.send(&c, press, at);
+            }
         }
         opened
     }
@@ -448,7 +455,7 @@ impl Hub {
         if now != st.last.as_ref().map(|(i, s)| (*i, s.as_str())) {
             match now {
                 Some((_, section)) if !st.delay.is_zero() => {
-                    st.pending = Some((at + st.delay, section.to_string(), bpm));
+                    st.pending = Some((at, section.to_string(), bpm));
                 }
                 Some((_, section)) => {
                     let press = st.sent.as_deref() != Some(&section.to_lowercase());
@@ -503,7 +510,7 @@ impl Hub {
     /// Performs the delayed section send once it is due (`send` re-checks pause and scripted holds).
     pub fn fire_due(&self, now: Instant) {
         let mut st = self.lock();
-        if st.pending.as_ref().is_some_and(|p| p.0 <= now) {
+        if st.pending.as_ref().is_some_and(|p| p.0 + st.delay <= now) {
             let (_, section, bpm) = st.pending.take().unwrap();
             let press = st.sent.as_deref() != Some(&section.to_lowercase());
             st.send(&section, press, bpm);
@@ -512,7 +519,8 @@ impl Hub {
 
     /// When the delayed section send is due, if one is waiting.
     pub fn next_due(&self) -> Option<Instant> {
-        self.lock().pending.as_ref().map(|p| p.0)
+        let st = self.lock();
+        st.pending.as_ref().map(|p| p.0 + st.delay)
     }
 
     /// Nudges the group faders if the port is open (no-op otherwise); for when the bridge starts.
@@ -675,6 +683,59 @@ mod tests {
         hub.fire_due(t0 + Duration::from_millis(250));
         let m = take(&log);
         assert!(mock::is_bank_press(&m, 2) && m.len() == 2, "{m:?}");
+    }
+
+    #[test]
+    fn table_edit_during_the_delay_waits_and_uses_the_new_table() {
+        let (hub, log) = delayed(200);
+        let t0 = Instant::now();
+        change(&hub, "Bridge", t0);
+        hub.apply(&Settings {
+            light_offset_ms: 200,
+            section_levels: BTreeMap::from([(
+                "Bridge".into(),
+                SectionCfg {
+                    bank: Some(3),
+                    ..Default::default()
+                },
+            )]),
+            ..on()
+        });
+        assert!(take(&log).is_empty(), "no early send");
+        assert_eq!(hub.next_due(), Some(t0 + Duration::from_millis(200)));
+        hub.fire_due(t0 + Duration::from_millis(200));
+        assert!(mock::is_bank_press(&take(&log), 3));
+    }
+
+    #[test]
+    fn delay_change_reschedules_the_pending_send() {
+        let (hub, log) = delayed(200);
+        let t0 = Instant::now();
+        change(&hub, "Verse", t0);
+        let mut s = Settings {
+            light_offset_ms: 400,
+            ..on()
+        };
+        hub.apply(&s);
+        assert_eq!(hub.next_due(), Some(t0 + Duration::from_millis(400)));
+        s.light_offset_ms = 50;
+        hub.apply(&s);
+        assert_eq!(hub.next_due(), Some(t0 + Duration::from_millis(50)));
+        s.light_offset_ms = 0;
+        hub.apply(&s);
+        assert!(take(&log).is_empty());
+        hub.fire_due(t0);
+        assert!(!take(&log).is_empty(), "never lost");
+    }
+
+    #[test]
+    fn pending_send_during_a_scripted_skip_sends_nothing() {
+        let (hub, log) = delayed(200);
+        let t0 = Instant::now();
+        change(&hub, "Verse", t0);
+        hub.section_scripted(Some((0, "Verse")), true, 0.0, t0);
+        hub.fire_due(t0 + Duration::from_secs(1));
+        assert!(take(&log).is_empty() && hub.next_due().is_none());
     }
 
     #[test]

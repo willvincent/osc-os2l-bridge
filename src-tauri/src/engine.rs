@@ -731,6 +731,14 @@ mod tests {
     }
 
     #[test]
+    fn offset_is_clamped() {
+        assert_eq!(
+            (clamp_offset(-1000), clamp_offset(0), clamp_offset(900)),
+            (-200, 0, 500)
+        );
+    }
+
+    #[test]
     fn delayed_section_press_fires_after_fire_due_not_before() {
         let (mut t, log) = lit_tap();
         t.hub.apply(&Settings {

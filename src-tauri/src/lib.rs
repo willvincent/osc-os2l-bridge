@@ -111,6 +111,8 @@ impl App {
     }
 
     fn save_settings(&self, mut s: Settings) -> Result<(), String> {
+        // Lifecycle first (as in start), so a concurrent start cannot seed the engine from older settings.
+        let _l = guard(&self.lifecycle);
         s.normalize();
         s.validate()?;
         s.save(&self.settings_path)?;
