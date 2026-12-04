@@ -805,13 +805,73 @@ fn time_shift_moves_the_reported_position_and_clamps_at_zero() {
             b.last()
         );
         tr.time_shift = 99.0;
-        let trig = "deck 1 get_time elapsed absolute";
-        assert_eq!(
-            tr.snapshot(&[trig.into()]),
-            vec![Message::Subscribed {
-                trigger: trig.into(),
-                value: Value::Num(0.0)
-            }]
-        );
+        for trig in ["deck 1 get_time elapsed absolute", "deck 1 get_beatpos"] {
+            assert_eq!(
+                tr.snapshot(&[trig.into()]),
+                vec![Message::Subscribed {
+                    trigger: trig.into(),
+                    value: Value::Num(0.0)
+                }]
+            );
+        }
+        let o = pos(&mut tr, 1.0, 10.1, 4.5);
+        let o: Vec<_> = o.into_iter().map(|o| (0.0, o)).collect();
+        assert!(changes(&o, "deck 1 get_beatpos")
+            .iter()
+            .all(|v| n(v) >= 0.0));
+    });
+}
+
+#[test]
+fn lead_never_skips_or_repeats_a_beat_across_bpm_changes() {
+    limited(|| {
+        let mut tr = Translator::new(2);
+        tr.lead = 0.1;
+        let (mut g, mut got) = (4.0f64, vec![]);
+        for i in 0..800 {
+            let t = i as f64 * 0.02;
+            // tempo alternates 120 / 180 BPM every 0.37 s, so the lead-in-beats jumps both ways
+            let fast = (t / 0.37) as i64 % 2 == 1;
+            tr.handle(
+                t,
+                "/djay/turntable1/playback/bpm",
+                &f(if fast { 180.0 } else { 120.0 }),
+            );
+            g += 0.02 * if fast { 3.0 } else { 2.0 };
+            got.extend(beat_list(&pos(&mut tr, t, (10.0 + t) as f32, g as f32)));
+        }
+        assert!(got.len() > 20);
+        for w in got.windows(2) {
+            assert_eq!(w[1].0, w[0].0 + 1, "{got:?}");
+        }
+    });
+}
+
+#[test]
+fn paused_deck_emits_no_beats_even_with_lead() {
+    limited(|| {
+        let mut tr = Translator::new(2);
+        tr.lead = 0.1;
+        for i in 0..50 {
+            let t = i as f64 * 0.02;
+            pos(&mut tr, t, (10.0 + t) as f32, (4.0 + 2.0 * t) as f32);
+        }
+        for i in 50..150 {
+            let o = pos(&mut tr, i as f64 * 0.02, 11.0, 6.0);
+            assert!(beat_list(&o).is_empty(), "beat while paused at sample {i}");
+        }
+    });
+}
+
+#[test]
+fn offset_zero_replays_keep_their_known_beat_sequences() {
+    limited(|| {
+        let (_, out) = replay("08-loop.jsonl");
+        let p: Vec<_> = beats(&out).iter().map(|b| b.1).collect();
+        assert_eq!(p, [206, 207, 208, 215, 216, 217, 217, 218, 219]);
+        let (_, out) = replay("05-deck2-tempochange.jsonl");
+        let b = beats(&out);
+        assert_eq!(b.len(), 15);
+        assert_counting(&b);
     });
 }

@@ -57,6 +57,29 @@ fn service_with_os2l_is_rejected_cleanly() {
 }
 
 #[test]
+fn light_offset_is_parsed_and_range_checked() {
+    for bad in ["abc", "", "-201", "501", "1.5"] {
+        let (code, err) = finish(
+            spawn(&["--os2l", "127.0.0.1:1", "--light-offset", bad]),
+            Duration::from_secs(5),
+        );
+        assert_eq!(code, Some(2), "{bad}: {err}");
+        assert!(
+            err.contains("--light-offset must be -200..500"),
+            "{bad}: {err}"
+        );
+    }
+    for ok in ["-200", "0", "500"] {
+        // --help is read after the value, so exit 0 means the value parsed
+        let (code, err) = finish(
+            spawn(&["--light-offset", ok, "--help"]),
+            Duration::from_secs(5),
+        );
+        assert_eq!(code, Some(0), "{ok}: {err}");
+    }
+}
+
+#[test]
 fn ctrl_c_during_replay_wait_is_prompt_and_quiet() {
     // a listener that accepts but never speaks: no `subscribe` ever arrives
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

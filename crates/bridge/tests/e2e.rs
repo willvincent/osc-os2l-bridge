@@ -1151,3 +1151,49 @@ fn negative_light_offset_sends_beats_before_their_true_time() {
         assert!((0.3..0.5).contains(&dt), "first beat after {dt} s"); // true 0.5 s - 0.1 s
     });
 }
+
+/// Deck 1 plays for 0.6 s with +500 ms (its first beat, true at 0.5 s, is queued until 1.0 s); then `deck` is loaded.
+/// Returns whether any beat reached the mock by 1.5 s.
+fn beat_survives_load_of(deck: usize) -> bool {
+    let (mock, mut b) = setup(Fake(None));
+    assert!(b.wait_subscribe(WAIT, &AtomicBool::new(false)));
+    b.offset_ms.store(500, Ordering::SeqCst);
+    let (tx, stop, worker) = spawn_run(b);
+    let t0 = Instant::now();
+    for i in 0..30 {
+        let t = i as f64 * 0.02;
+        std::thread::sleep(
+            (t0 + Duration::from_secs_f64(t)).saturating_duration_since(Instant::now()),
+        );
+        let a = |k: &str| format!("/djay/turntable1/playback/{k}");
+        let g = 4.0 + 2.0 * t;
+        for (k, v) in [
+            ("time", 10.0 + t),
+            ("bar", (g / 4.0).floor() + 1.0),
+            ("barPhase", g % 4.0),
+        ] {
+            tx.send(ev(t, &a(k), translator::Arg::F(v as f32))).unwrap();
+        }
+    }
+    load(deck, "T", 0.6)
+        .into_iter()
+        .for_each(|e| tx.send(e).unwrap());
+    std::thread::sleep(
+        (t0 + Duration::from_millis(1500)).saturating_duration_since(Instant::now()),
+    );
+    let got = mock
+        .received()
+        .iter()
+        .any(|m| matches!(m, Message::Beat { .. }));
+    stop.store(true, Ordering::SeqCst);
+    worker.join().unwrap();
+    got
+}
+
+#[test]
+fn loading_a_deck_drops_only_that_decks_pending_beats() {
+    limited(|| {
+        assert!(!beat_survives_load_of(1));
+        assert!(beat_survives_load_of(2));
+    });
+}

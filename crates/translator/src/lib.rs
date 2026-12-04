@@ -180,7 +180,11 @@ impl Deck {
     fn position(&self, shift: f64) -> (f64, f64) {
         (
             ((self.time - shift).max(0.0) * 1000.0).round(),
-            self.beatpos - shift * self.bpm_value() / 60.0,
+            // a positive shift never reports before the start (a negative beatpos without it is real: pre-first-beat)
+            match shift > 0.0 {
+                true => (self.beatpos - shift * self.bpm_value() / 60.0).max(0.0),
+                false => self.beatpos - shift * self.bpm_value() / 60.0,
+            },
         )
     }
 
@@ -310,10 +314,12 @@ impl Deck {
             } else if q > p.q {
                 // No `moved` test: g can advance while `time` is quantised flat; a real crossing must not be lost.
                 let (pt, pq) = (p.t, p.q + lead_beats);
-                let first = self
-                    .last_pos
-                    .map_or(pq.floor() as i64, |l| l.max(pq.floor() as i64))
-                    + 1;
+                // With lead, continue from the last emitted beat (not from this sample's shifted start) so a rising BPM
+                // cannot skip beats and a falling one cannot repeat them. Lead 0 keeps the plain crossing test.
+                let first = match self.last_pos {
+                    Some(l) if lead > 0.0 => l + 1,
+                    _ => pq.floor() as i64 + 1,
+                };
                 for k in (first..=(q + lead_beats).floor() as i64).take(4) {
                     // predicted true beat time: the shifted position crosses k `lead` before the beat
                     let at = pt + (k as f64 - pq) / (q + lead_beats - pq) * dt + lead;

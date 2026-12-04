@@ -72,18 +72,24 @@ struct Song {
     duration: f64,
 }
 
-/// Messages waiting for their send time, in push order (a later push never overtakes an earlier one).
+/// Beats (with their deck) waiting for their send time, in push order (a later push never overtakes an earlier one).
+/// So lowering the offset mid-run makes new beats wait behind the older, later-due ones. Beats from before a seek or
+/// pause may still go out for up to `offset_ms`.
 #[derive(Default)]
-struct Delayed(VecDeque<(Instant, Message)>);
+struct Delayed(VecDeque<(Instant, usize, Message)>);
 
 impl Delayed {
-    fn push(&mut self, due: Instant, m: Message) {
-        self.0.push_back((due, m));
+    fn push(&mut self, due: Instant, deck: usize, m: Message) {
+        self.0.push_back((due, deck, m));
+    }
+
+    fn clear_deck(&mut self, deck: usize) {
+        self.0.retain(|x| x.1 != deck);
     }
 
     fn pop_due(&mut self, now: Instant) -> Option<Message> {
         if self.0.front()?.0 <= now {
-            return self.0.pop_front().map(|x| x.1);
+            return self.0.pop_front().map(|x| x.2);
         }
         None
     }
@@ -239,9 +245,9 @@ impl Bridge {
         }
     }
 
-    /// Hands the translator the current light offset (a negative one needs one extra 25 ms sample of lookahead so
-    /// the send queue can hit the exact time).
-    fn apply_offset(&mut self) {
+    /// Reads the light offset once and hands it to the translator (a negative one needs one extra 25 ms sample of
+    /// lookahead so the send queue can hit the exact time); returns it in seconds.
+    fn apply_offset(&mut self) -> f64 {
         let ms = self.offset_ms.load(Ordering::Relaxed).clamp(-1000, 1000);
         self.translator.lead = if ms < 0 {
             -ms as f64 / 1000.0 + 0.025
@@ -249,6 +255,7 @@ impl Bridge {
             0.0
         };
         self.translator.time_shift = ms as f64 / 1000.0;
+        ms as f64 / 1000.0
     }
 
     /// SoundSwitch sends `subscribe` once per (re)connect: answer with the current value of every trigger,
@@ -316,12 +323,17 @@ impl Bridge {
                 }
             }
         }
-        self.apply_offset();
+        let offset = self.apply_offset();
+        let deck = e
+            .address
+            .strip_prefix("/djay/turntable")
+            .and_then(|r| r.split('/').next()?.parse().ok())
+            .unwrap_or(0);
         if loaded.is_some() {
-            self.delayed.0.clear(); // no stale beats after an eject or a new load
+            self.delayed.clear_deck(deck); // no stale beats after an eject or a new load
         }
         let outs = self.translator.handle(e.t, &e.address, &e.args);
-        self.emit_at(outs, Some(e.t));
+        self.emit_at(outs, Some((e.t, deck, offset)));
         if let Some((deck, on)) = loaded {
             self.on_loaded(deck, on);
         }
@@ -380,19 +392,19 @@ impl Bridge {
         self.emit_at(outs, None);
     }
 
-    /// `t`: arrival time of the OSC event that produced `outs`, the reference for a beat's send time.
-    fn emit_at(&mut self, outs: Vec<Output>, t: Option<f64>) {
-        let offset = self.offset_ms.load(Ordering::Relaxed).clamp(-1000, 1000) as f64 / 1000.0;
+    /// `ev`: (arrival time, deck, offset in s) of the OSC event that produced `outs`; the offset is the one the
+    /// translator used for this event, so lead and send delay agree.
+    fn emit_at(&mut self, outs: Vec<Output>, ev: Option<(f64, usize, f64)>) {
         for o in outs {
             match o {
-                Output::Beat { at, msg } => match t {
-                    Some(t) if offset != 0.0 || !self.delayed.0.is_empty() => {
+                Output::Beat { at, msg } => match ev {
+                    Some((t, deck, offset)) if offset != 0.0 || !self.delayed.0.is_empty() => {
                         let wait = (at + offset - t).max(0.0);
                         let due = Instant::now() + Duration::from_secs_f64(wait);
                         if wait == 0.0 && self.delayed.0.is_empty() {
                             self.send_beat(msg);
                         } else {
-                            self.delayed.push(due, msg);
+                            self.delayed.push(due, deck, msg);
                         }
                     }
                     _ => self.send_beat(msg),
@@ -527,9 +539,11 @@ mod tests {
         };
         let mut d = Delayed::default();
         assert!(d.pop_due(at(1000)).is_none() && d.next_due().is_none());
-        d.push(at(200), beat(1));
-        d.push(at(150), beat(2)); // due earlier but pushed later: must not overtake
-        d.push(at(300), beat(3));
+        d.push(at(200), 1, beat(1));
+        d.push(at(150), 1, beat(2)); // due earlier but pushed later: must not overtake
+        d.push(at(300), 2, beat(3));
+        d.clear_deck(2);
+        d.push(at(300), 1, beat(3));
         assert_eq!(d.next_due(), Some(at(200)));
         assert!(d.pop_due(at(199)).is_none());
         assert_eq!(d.pop_due(at(250)), Some(beat(1)));
