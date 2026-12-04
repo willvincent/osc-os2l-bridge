@@ -423,7 +423,11 @@ mod tests {
         app.start(&s).unwrap();
         let snap = app.snapshot();
         assert!(snap.running);
-        assert!(snap.save_warning.contains("cannot"), "{}", snap.save_warning);
+        assert!(
+            snap.save_warning.contains("cannot"),
+            "{}",
+            snap.save_warning
+        );
         assert_eq!(
             guard(&app.settings).decks,
             2,

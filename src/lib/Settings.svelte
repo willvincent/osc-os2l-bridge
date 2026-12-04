@@ -119,7 +119,7 @@
   </header>
 
   {#if saveError}<p class="note bad" role="alert">Couldn't save settings. <span class="detail">{saveError}</span></p>{/if}
-  {#if saveWarning}<p class="note" role="status">Settings couldn't be saved, but they still apply until you quit. <span class="detail">{saveWarning}</span></p>{/if}
+  {#if saveWarning}<p class="note soft" role="status">Settings couldn't be saved, but they still apply until you quit. <span class="detail">{saveWarning}</span></p>{/if}
 
   <div class="tabs" role="tablist" aria-label="Settings sections">
     {#each TABS as t, i (t.id)}
@@ -414,5 +414,6 @@
   .danger { color: var(--bad); }
   .danger:hover:not(:disabled) { border-color: var(--bad); }
   .note { margin: 0; padding: var(--s2) var(--s3); border-radius: var(--r); border: 1px solid var(--bad); color: var(--bad); }
+  .note.soft { border-color: var(--line); color: var(--muted); }
   .detail { overflow-wrap: anywhere; font-size: 12px; }
 </style>

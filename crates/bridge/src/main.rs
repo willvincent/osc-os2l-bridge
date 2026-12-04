@@ -232,7 +232,7 @@ mod tests {
 
     #[test]
     fn os2l_text_shows_the_error() {
-        let s = st("10.0.0.2:5000", "connection refused", false);
+        let s = st("10.0.0.2:5000", os2l::REFUSED, false);
         assert_eq!(
             os2l_text(&s, false, || None),
             "disconnected @ 10.0.0.2:5000 (connection refused)"

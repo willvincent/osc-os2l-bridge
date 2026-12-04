@@ -213,6 +213,17 @@ fn provider_none_then_found() {
 }
 
 #[test]
+fn refused_dial_reports_refused() {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap().to_string();
+    drop(l); // nothing listens there now
+    let c = Client::connect(&addr, cfg());
+    assert!(until(
+        || c.status().last_error.as_deref() == Some(os2l::REFUSED)
+    ));
+}
+
+#[test]
 fn malformed_client_bytes_count_mock_decode_errors() {
     use std::io::Write;
     let mock = MockSoundSwitch::start();

@@ -196,7 +196,9 @@ fn dial(addr: &str, timeout: Duration, stop: &AtomicBool) -> Result<TcpStream, S
                 if e.kind() == std::io::ErrorKind::TimedOut
                     && start.elapsed() < timeout
                     && !stop.load(Ordering::SeqCst) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => return Err(REFUSED.to_string()),
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
+                return Err(REFUSED.to_string())
+            }
             Err(e) => return Err(e.to_string()),
         }
     }

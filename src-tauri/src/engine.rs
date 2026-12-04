@@ -170,9 +170,9 @@ impl Tap {
         self.was_connected = connected;
         if connected {
             self.last_error.clear(); // healed: an old error must not keep showing
-        } else if !error.is_empty() && error != os2l::NO_SERVICE
-            && !(self.auto && error == os2l::REFUSED)
-        {
+        } else if self.auto && error == os2l::REFUSED {
+            self.last_error.clear(); // a stale advert: calm, and no older error may linger
+        } else if !error.is_empty() && error != os2l::NO_SERVICE {
             self.last_error = error.to_string();
         }
         if window_over {
@@ -1217,9 +1217,23 @@ mod tests {
                 auto,
                 ..Default::default()
             };
+            t.tick(false, "connection reset", false);
             t.tick(false, os2l::REFUSED, false);
-            assert_eq!(t.last_error, want, "auto = {auto}");
+            let want = if auto { "" } else { want };
+            assert_eq!(
+                t.last_error, want,
+                "auto = {auto}: refused clears (auto) or replaces"
+            );
         }
+        let mut t = Tap {
+            auto: true,
+            ..Default::default()
+        };
+        t.tick(false, "connection reset", false);
+        assert_eq!(
+            t.last_error, "connection reset",
+            "real errors still surface in auto"
+        );
     }
 
     #[test]
