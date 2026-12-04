@@ -341,7 +341,18 @@
 
   <div class="tabpanel" role="tabpanel" id="panel-advanced" aria-labelledby="tab-advanced" hidden={tab !== "advanced"}>
     <div class="body">
-      {#if running}<p class="lock">Stop the bridge to change these. Changes apply the next time it starts.</p>{/if}
+      <h2>Light timing</h2>
+      <div class="card">
+        <div class="row2">
+          <label for="offset">Timing offset</label>
+          <div class="ctl">
+            <span class="unit"><input id="offset" type="number" inputmode="numeric" min="-200" max="500" step="5" bind:value={settings.lightOffsetMs} onchange={commit}
+              aria-invalid={!!errors.lightOffsetMs} aria-describedby="offset-help" class="narrow" /> ms</span>
+            <p id="offset-help" class="help" class:err={errors.lightOffsetMs}>{errors.lightOffsetMs || "Negative sends beats earlier (lights lagging the music); positive delays them (lights ahead, e.g. slow speakers). Section changes can only be delayed: negative values leave them as they are. Applies immediately."}</p>
+          </div>
+        </div>
+      </div>
+      {#if running}<p class="lock">Stop the bridge to change the settings below. Changes apply the next time it starts.</p>{/if}
       <fieldset class="plain" disabled={running}>
         <h2>Discovery and library</h2>
         <div class="card">

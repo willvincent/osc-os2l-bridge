@@ -121,6 +121,14 @@ Mapping: Settings > MIDI > "Export SoundSwitch mapping" writes a ready-made mapp
 
 Warning: this overrides manual changes in SoundSwitch. Changes to the table apply live: the next section change uses them, and if you edit the section that is playing now, it is sent again once. If SoundSwitch doesn't see the port, try restarting it.
 
+## Light timing
+
+Settings > Advanced > Light timing shifts the lights against the music, in milliseconds (-200 to +500, default 0). Negative sends beats earlier (for lights that lag the music); positive delays them (for lights that run ahead, such as with slow speakers). It is one global setting for OS2L beats and MIDI section lighting, and it applies immediately, even while the bridge runs.
+
+Section changes can only be delayed: djay announces them on the boundary, so they cannot be sent early. Negative values leave section MIDI as it is.
+
+Tune by eye and ear: start at 0 and adjust in 20-50 ms steps. SoundSwitch scripted tracks follow the time and beat position the bridge reports, and those shift too; this has not been checked against real scripted shows.
+
 ## Command line
 
 `osc-os2l-bridge-cli` is the same bridge without the window.
