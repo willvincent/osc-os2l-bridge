@@ -93,6 +93,9 @@ pub struct Settings {
     pub skip_scripted_tracks: bool,
     /// Send SoundSwitch a made-up file path for tracks with no local file (applies on next start).
     pub placeholder_paths: bool,
+    /// Light timing in ms (-200..=500): positive delays beats and section MIDI, negative sends beats earlier
+    /// (section MIDI cannot go earlier and is left alone). Applies live.
+    pub light_offset_ms: i16,
     /// Section name -> autoloop bank and Group 1-4 percents; blank sends nothing. Default: every section at
     /// 100% on all four groups, no bank (mirrored in DEFAULTS in src/lib/validate.js).
     pub section_levels: BTreeMap<String, SectionCfg>,
@@ -114,6 +117,7 @@ impl Default for Settings {
             lighting_paused: false,
             skip_scripted_tracks: true,
             placeholder_paths: true,
+            light_offset_ms: 0,
             section_levels: SECTIONS
                 .map(|n| {
                     (
@@ -173,6 +177,9 @@ impl Settings {
         }
         if self.target == Target::Manual && !valid_addr(self.manual_addr.trim()) {
             return Err("Manual target must look like HOST:PORT (IPv6 in brackets; a zone must be the numeric interface index, e.g. [fe80::1%4]:5000)".into());
+        }
+        if !(-200..=500).contains(&self.light_offset_ms) {
+            return Err("Light timing must be -200 to 500 ms".into());
         }
         check_sections(&self.section_levels)?;
         let bad = |v: Option<f64>| v.is_some_and(|v| !(1.0..=999.0).contains(&v));
@@ -398,6 +405,23 @@ mod tests {
     }
 
     #[test]
+    fn light_offset_bounds() {
+        for (v, ok) in [
+            (-200, true),
+            (0, true),
+            (500, true),
+            (-201, false),
+            (501, false),
+        ] {
+            let s = Settings {
+                light_offset_ms: v,
+                ..Default::default()
+            };
+            assert_eq!(s.validate().is_ok(), ok, "{v}");
+        }
+    }
+
+    #[test]
     fn v0_2_0_file_without_midi_fields_loads_with_defaults() {
         let p = tmp("old").join("settings.json");
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -408,6 +432,7 @@ mod tests {
             !s.midi_enabled && !s.lighting_paused && s.skip_scripted_tracks && s.placeholder_paths
         );
         assert_eq!(s.section_levels, Settings::default().section_levels);
+        assert_eq!(s.light_offset_ms, 0);
         assert!(p.exists(), "not moved to .bad");
         std::fs::write(&p, r#"{"placeholderPaths":false}"#).unwrap();
         assert!(

@@ -4,7 +4,7 @@ import { SECTIONS } from "./sections.js";
 // Every section starts at 100% on all four groups with no bank, as in Settings::default().
 // Clone before putting it in state (structuredClone): the nested table must never be shared.
 export const DEFAULTS = {
-  oscPort: 8000, decks: 4, target: "auto", serviceFilter: "", manualAddr: "", dbPath: "", autoStart: false, midiEnabled: false, lightingPaused: false, skipScriptedTracks: true, placeholderPaths: true,
+  oscPort: 8000, decks: 4, target: "auto", serviceFilter: "", manualAddr: "", dbPath: "", autoStart: false, midiEnabled: false, lightingPaused: false, skipScriptedTracks: true, placeholderPaths: true, lightOffsetMs: 0,
   sectionLevels: Object.fromEntries(SECTIONS.map((n) => [n, { bank: null, groups: [100, 100, 100, 100] }])),
   bpmRanges: [],
 };
@@ -60,6 +60,12 @@ export function addrError(raw) {
 export function levelError(v) {
   if (v === null || v === undefined || v === "") return "";
   return Number.isInteger(v) && v >= 0 && v <= 100 ? "" : "Enter a whole number from 0 to 100.";
+}
+
+/** Light timing: a whole number of ms, -200 to 500. */
+export function offsetError(v) {
+  const n = typeof v === "string" ? (v.trim() === "" ? NaN : Number(v)) : v;
+  return Number.isInteger(n) && n >= -200 && n <= 500 ? "" : "Enter a whole number from -200 to 500.";
 }
 
 /** A section bank: blank, or a whole number 1-4. */
@@ -119,6 +125,8 @@ export function validate(s) {
     const a = addrError(s.manualAddr ?? "");
     if (a) e.manualAddr = a;
   }
+  const o = offsetError(s.lightOffsetMs);
+  if (o) e.lightOffsetMs = o;
   const m = sectionsError(s.sectionLevels);
   if (m) e.sectionLevels = m;
   const rm = bpmRangesError(s.bpmRanges);
