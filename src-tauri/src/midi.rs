@@ -95,8 +95,8 @@ pub fn open() -> Result<Sink, String> {
     Ok(Box::new(Port(conn)))
 }
 
-/// (autoloop bank 1-4, CC value per group)
-type Levels = (Option<u8>, [Option<u8>; 4]);
+/// (autoloop bank 1-4, CC value per group, allowed autoloops as a bit mask with 0 = all 32)
+type Levels = (Option<u8>, [Option<u8>; 4], u32);
 
 struct State {
     sink: Option<Sink>,
@@ -205,14 +205,17 @@ impl State {
         self.record(src, [0x80, note, 0], format!("Note {note} off {what}"));
     }
 
-    /// A random autoloop note of `bank` (1-4), never the one this bank pressed last.
-    fn pick(&mut self, bank: u8) -> u8 {
+    /// A random autoloop note of `bank` (1-4) from the loops in `mask` (0 = all 32), never the one this bank
+    /// pressed last unless it is the only one allowed.
+    fn pick(&mut self, bank: u8, mask: u32) -> u8 {
         let i = usize::from(bank - 1);
         let base = (bank - 1) * BANK_SIZE;
-        let mut k = self.rng.next(BANK_SIZE - 1);
-        if self.last_note[i].is_some_and(|n| n - base <= k) {
-            k += 1; // skip over the last note
+        let mask = if mask == 0 { u32::MAX } else { mask };
+        let mut ks: Vec<u8> = (0..BANK_SIZE).filter(|k| mask >> k & 1 == 1).collect();
+        if ks.len() > 1 {
+            ks.retain(|k| self.last_note[i] != Some(base + k));
         }
+        let k = ks[usize::from(self.rng.next(ks.len() as u8))];
         self.last_note[i] = Some(base + k);
         base + k
     }
@@ -258,7 +261,7 @@ impl State {
     /// Sends the section's group levels and, if `press` is set, its bank.
     fn send(&mut self, section: &str, press: bool) {
         let key = section.to_lowercase();
-        let (true, Some(&(bank, levels))) =
+        let (true, Some(&(bank, levels, mask))) =
             (self.sink.is_some() && !self.held(), self.table.get(&key))
         else {
             self.sent = None;
@@ -270,7 +273,7 @@ impl State {
             }
         }
         if let Some(b) = bank.filter(|b| press && (1..=4).contains(b)) {
-            let note = self.pick(b);
+            let note = self.pick(b, mask);
             self.press(section, note);
             self.override_engaged = true;
         }
@@ -349,7 +352,11 @@ impl Hub {
             .map(|(k, v)| {
                 (
                     k.to_lowercase(),
-                    (v.bank, v.groups.map(|p| p.map(percent_to_cc))),
+                    (
+                        v.bank,
+                        v.groups.map(|p| p.map(percent_to_cc)),
+                        v.loop_mask(),
+                    ),
                 )
             })
             .collect();
@@ -358,8 +365,8 @@ impl Hub {
             (st.table.get(c).copied(), table.get(c).copied())
         });
         st.table = table;
-        // Inputs save on every keystroke: only a changed bank (or a fresh port) presses the bank again.
-        let press = opened || resumed || old.map(|o| o.0) != new.map(|n| n.0);
+        // Inputs save on every keystroke: only a changed bank or loop set (or a fresh port) presses the bank again.
+        let press = opened || resumed || old.map(|o| (o.0, o.2)) != new.map(|n| (n.0, n.2));
         if let Some(c) = current.filter(|_| opened || resumed || old != new) {
             st.send(&c, press);
         }
@@ -545,6 +552,7 @@ mod tests {
             SectionCfg {
                 bank: Some(1),
                 groups: [Some(100), Some(0), Some(0), Some(0)],
+                ..Default::default()
             },
         );
         hub.apply(&s);
@@ -620,6 +628,7 @@ mod tests {
             SectionCfg {
                 bank: Some(1),
                 groups: [None; 4],
+                ..Default::default()
             },
         );
         hub.apply(&s);
@@ -632,6 +641,7 @@ mod tests {
             SectionCfg {
                 bank: None,
                 groups: [Some(0), None, None, None],
+                ..Default::default()
             },
         );
         hub.apply(&s);
@@ -678,6 +688,7 @@ mod tests {
             SectionCfg {
                 bank: Some(1),
                 groups: [Some(0), None, None, None],
+                ..Default::default()
             },
         );
         hub.apply(&s);
@@ -718,6 +729,7 @@ mod tests {
             SectionCfg {
                 bank: Some(2),
                 groups: [Some(50), None, None, None],
+                ..Default::default()
             },
         );
         hub.apply(&s);
@@ -761,6 +773,7 @@ mod tests {
             SectionCfg {
                 bank: Some(2),
                 groups: [Some(50), None, None, None],
+                ..Default::default()
             },
         );
         hub.apply(&s);
@@ -816,6 +829,7 @@ mod tests {
                 SectionCfg {
                     bank: Some(b),
                     groups: [None; 4],
+                    ..Default::default()
                 },
             );
         }
@@ -852,6 +866,88 @@ mod tests {
         }
     }
 
+    fn loops_hub(loops: Vec<u8>) -> (Hub, mock::Log) {
+        let (open, log, _) = mock::opener();
+        let hub = Hub::seeded(open, 5);
+        let mut s = on();
+        for name in ["Verse", "Chorus"] {
+            s.section_levels.insert(
+                name.into(),
+                SectionCfg {
+                    bank: Some(2),
+                    loops: loops.clone(),
+                    ..Default::default()
+                },
+            );
+        }
+        hub.apply(&s);
+        (hub, log)
+    }
+
+    #[test]
+    fn loop_subset_stays_inside_its_set_and_never_repeats() {
+        let (hub, log) = loops_hub(vec![3, 4, 30]);
+        let notes = presses(&hub, &log, 600);
+        assert!(notes.iter().all(|n| [34, 35, 61].contains(n)), "{notes:?}");
+        assert!(notes.windows(2).all(|w| w[0] != w[1]));
+        assert_eq!(
+            notes.iter().collect::<std::collections::HashSet<_>>().len(),
+            3
+        );
+        let (hub, log) = loops_hub(vec![1, 32]);
+        let notes = presses(&hub, &log, 50);
+        assert!(
+            notes.windows(2).all(|w| w[0] != w[1]),
+            "two loops alternate"
+        );
+    }
+
+    #[test]
+    fn single_loop_subset_repeats_and_a_stale_last_note_is_ignored() {
+        let (hub, log) = loops_hub(vec![7]);
+        assert!(presses(&hub, &log, 20).iter().all(|&n| n == 38));
+        // last note (an unrestricted pick) lies outside the new set: no panic, still inside the set
+        let (open, log, _) = mock::opener();
+        let hub = Hub::seeded(open, 3);
+        let mut s = on();
+        let cfg = |loops| SectionCfg {
+            bank: Some(1),
+            loops,
+            ..Default::default()
+        };
+        s.section_levels.insert("Verse".into(), cfg(vec![]));
+        hub.apply(&s);
+        hub.section(Some((0, "Verse")));
+        take(&log);
+        s.section_levels.insert("Verse".into(), cfg(vec![31, 32]));
+        hub.apply(&s);
+        assert!([30, 31].contains(&take(&log)[0][1]));
+    }
+
+    #[test]
+    fn changing_only_the_loop_set_presses_again() {
+        let (hub, log) = loops_hub(vec![]);
+        hub.section(Some((0, "Verse")));
+        take(&log);
+        let mut s = on();
+        let mut cfg = |loops| {
+            s.section_levels.insert(
+                "Verse".into(),
+                SectionCfg {
+                    bank: Some(2),
+                    loops,
+                    ..Default::default()
+                },
+            );
+        };
+        cfg(vec![9, 10]);
+        hub.apply(&s);
+        let m = take(&log);
+        assert!(m.len() == 2 && [40, 41].contains(&m[0][1]), "{m:?}");
+        hub.apply(&s);
+        assert!(take(&log).is_empty(), "unchanged settings do not press");
+    }
+
     #[test]
     fn each_bank_remembers_its_own_last_note() {
         let (open, log, _) = mock::opener();
@@ -863,6 +959,7 @@ mod tests {
                 SectionCfg {
                     bank: Some(b),
                     groups: [None; 4],
+                    ..Default::default()
                 },
             );
         }
@@ -915,6 +1012,7 @@ mod tests {
             SectionCfg {
                 bank: Some(1),
                 groups: [Some(100), Some(0), Some(50), None],
+                ..Default::default()
             },
         );
         assert!(hub.apply(&s), "port just opened");
@@ -963,6 +1061,7 @@ mod tests {
                 SectionCfg {
                     bank,
                     groups: [None; 4],
+                    ..Default::default()
                 },
             );
         }

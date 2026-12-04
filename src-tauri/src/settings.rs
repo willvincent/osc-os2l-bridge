@@ -27,13 +27,26 @@ fn canonical_section(name: &str) -> Option<&'static str> {
 }
 
 /// What one section triggers. Blank = nothing.
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
 #[serde(default)]
 pub struct SectionCfg {
     /// Autoloop bank 1-4.
     pub bank: Option<u8>,
     /// Percent (0-100) for Group 1-4.
     pub groups: [Option<u8>; 4],
+    /// Autoloops 1-32 the bank may press (sorted, unique). Empty = all 32.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub loops: Vec<u8>,
+}
+
+impl SectionCfg {
+    /// `loops` as a bit mask (bit k-1 = loop k); 0 = all 32.
+    pub fn loop_mask(&self) -> u32 {
+        self.loops
+            .iter()
+            .filter(|k| (1..=32).contains(*k))
+            .fold(0, |m, &k| m | 1 << (k - 1))
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -91,6 +104,7 @@ impl Default for Settings {
                         SectionCfg {
                             bank: None,
                             groups: [Some(100); 4],
+                            ..Default::default()
                         },
                     )
                 })
@@ -120,15 +134,26 @@ impl Settings {
             if levels.bank.is_some_and(|b| !(1..=4).contains(&b)) {
                 return Err("Bank must be 1 to 4".into());
             }
+            if levels.loops.iter().any(|k| !(1..=32).contains(k)) {
+                return Err("Loops must be 1 to 32".into());
+            }
         }
         Ok(())
     }
 
-    /// Stores section names in their canonical spelling (call before `validate`; unknown names are left for it).
+    /// Stores section names in their canonical spelling and loop lists sorted and unique, with all 32 stored as
+    /// empty (call before `validate`; unknown names and out-of-range loops are left for it).
     pub fn normalize(&mut self) {
         self.section_levels = std::mem::take(&mut self.section_levels)
             .into_iter()
-            .map(|(k, v)| (canonical_section(&k).map_or(k, str::to_string), v))
+            .map(|(k, mut v)| {
+                v.loops.sort_unstable();
+                v.loops.dedup();
+                if v.loops.iter().copied().eq(1..=32) {
+                    v.loops.clear();
+                }
+                (canonical_section(&k).map_or(k, str::to_string), v)
+            })
             .collect();
     }
 
@@ -352,6 +377,7 @@ mod tests {
                 SectionCfg {
                     bank: None,
                     groups: [v, None, None, None],
+                    ..Default::default()
                 },
             )]
             .into(),
@@ -389,6 +415,7 @@ mod tests {
                 SectionCfg {
                     bank: b,
                     groups: [None; 4],
+                    ..Default::default()
                 },
             )]
             .into(),
@@ -410,6 +437,7 @@ mod tests {
             SectionCfg {
                 bank: Some(2),
                 groups: [Some(100), None, Some(0), None],
+                ..Default::default()
             },
         );
         let j = serde_json::to_string(&s).unwrap();
@@ -420,5 +448,41 @@ mod tests {
         assert_eq!(serde_json::from_str::<Settings>(&j).unwrap(), s);
         let p: Settings = serde_json::from_str(r#"{"sectionLevels":{"Drop":{"bank":3}}}"#).unwrap();
         assert_eq!(p.section_levels["Drop"].bank, Some(3));
+        assert!(
+            p.section_levels["Drop"].loops.is_empty(),
+            "old files mean all 32"
+        );
+    }
+
+    #[test]
+    fn loops_round_trip_validate_and_normalise() {
+        let with = |loops: Vec<u8>| {
+            let mut s = Settings::default();
+            s.section_levels.insert(
+                "Chorus".into(),
+                SectionCfg {
+                    bank: Some(2),
+                    loops,
+                    ..Default::default()
+                },
+            );
+            s.normalize();
+            s
+        };
+        let s = with(vec![5, 1, 5, 9]);
+        assert_eq!(s.section_levels["Chorus"].loops, [1, 5, 9]);
+        assert_eq!(s.section_levels["Chorus"].loop_mask(), 0b1_0001_0001);
+        let j = serde_json::to_string(&s).unwrap();
+        assert!(j.contains(r#""loops":[1,5,9]"#), "{j}");
+        assert_eq!(serde_json::from_str::<Settings>(&j).unwrap(), s);
+        assert!(s.validate().is_ok());
+        let all = with((1..=32).rev().collect());
+        assert!(all.section_levels["Chorus"].loops.is_empty());
+        assert_eq!(all.section_levels["Chorus"].loop_mask(), 0);
+        assert!(!serde_json::to_string(&all).unwrap().contains("loops"));
+        assert!(with(vec![]).validate().is_ok());
+        for bad in [0, 33] {
+            assert!(with(vec![bad]).validate().is_err(), "{bad}");
+        }
     }
 }

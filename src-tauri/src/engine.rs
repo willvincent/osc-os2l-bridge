@@ -623,11 +623,15 @@ mod tests {
     }
 
     /// A tap with section lighting: Verse = G1 100%, Chorus = G2 100% / G3 50%, Drop has no cells,
-    /// Bridge = bank 2 only, Break = bank 3 plus G1. Other sections are left out.
+    /// Bridge = bank 2 only, Break = bank 3 plus G1, Trim = bank 3 with only loop 5. Other sections are left out.
     fn lit_tap() -> (Tap, mock::Log) {
         let (open, log, _) = mock::opener();
         let hub = Arc::new(Hub::new(open));
-        let cfg = |bank, groups| SectionCfg { bank, groups };
+        let cfg = |bank, groups| SectionCfg {
+            bank,
+            groups,
+            ..Default::default()
+        };
         hub.apply(&Settings {
             midi_enabled: true,
             section_levels: BTreeMap::from([
@@ -642,6 +646,14 @@ mod tests {
                 ("Drop".into(), cfg(None, [None; 4])),
                 ("Bridge".into(), cfg(Some(2), [None; 4])),
                 ("Break".into(), cfg(Some(3), [Some(100), None, None, None])),
+                (
+                    "Trim".into(),
+                    SectionCfg {
+                        bank: Some(3),
+                        loops: vec![5],
+                        ..Default::default()
+                    },
+                ),
             ]),
             ..Default::default()
         });
@@ -929,6 +941,7 @@ mod tests {
                 SectionCfg {
                     bank: Some(2),
                     groups: [None; 4],
+                    ..Default::default()
                 },
             )]),
             ..Default::default()
@@ -1093,6 +1106,20 @@ mod tests {
         let (a, v) = seg(1, "Verse"); // groups only: no note
         t.observe(&a, &v);
         assert!(take(&log).iter().all(|m| m[0] == 0xB0));
+    }
+
+    #[test]
+    fn a_single_loop_subset_presses_the_same_note_every_time() {
+        let (mut t, log) = lit_tap();
+        play(&mut t, 1, 1.0);
+        for s in ["Trim", "Verse", "Trim", "Verse", "Trim"] {
+            let (a, v) = seg(1, s);
+            t.observe(&a, &v);
+            let sent = take(&log);
+            if s == "Trim" {
+                assert_eq!(sent[0], [0x90, 68, 127], "bank 3 base 64 + loop 5");
+            }
+        }
     }
 
     #[test]
