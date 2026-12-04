@@ -42,9 +42,35 @@
     }
   }
 
-  const cell = (name, g) => settings.sectionLevels?.[name]?.groups?.[g] ?? null;
-  const bank = (name) => settings.sectionLevels?.[name]?.bank ?? null;
-  const loops = (name) => settings.sectionLevels?.[name]?.loops ?? [];
+  // Which table the Sections tab edits: -1 = the default table, else an index into settings.bpmRanges.
+  let sel = $state(-1);
+  const idx = $derived(sel < (settings.bpmRanges?.length ?? 0) ? sel : -1);
+  const table = $derived(idx < 0 ? settings.sectionLevels : settings.bpmRanges[idx].sections);
+  function setTable(sections) {
+    if (idx < 0) settings.sectionLevels = sections;
+    else settings.bpmRanges = settings.bpmRanges.map((r, i) => (i === idx ? { ...r, sections } : r));
+  }
+  const rangeLabel = (r) => (r.min == null ? (r.max == null ? "New range" : `Below ${r.max}`) : r.max == null ? `${r.min} and up` : `${r.min}-${r.max}`);
+  function addRange() {
+    const sections = structuredClone($state.snapshot(settings.sectionLevels));
+    settings.bpmRanges = [...(settings.bpmRanges ?? []), { min: null, max: null, sections }];
+    sel = settings.bpmRanges.length - 1;
+    openLoops = {};
+    commit();
+  }
+  function removeRange() {
+    settings.bpmRanges = settings.bpmRanges.filter((_, i) => i !== idx);
+    sel = -1;
+    openLoops = {};
+    commit();
+  }
+  function setBound(key, v) {
+    settings.bpmRanges = settings.bpmRanges.map((r, i) => (i === idx ? { ...r, [key]: v } : r));
+    commit();
+  }
+  const cell = (name, g) => table?.[name]?.groups?.[g] ?? null;
+  const bank = (name) => table?.[name]?.bank ?? null;
+  const loops = (name) => table?.[name]?.loops ?? [];
   const chosen = (name, k) => !loops(name).length || loops(name).includes(k);
   const LOOPS = Array.from({ length: 32 }, (_, i) => i + 1);
   // Expanded by default when a subset is active, so a hidden subset is not invisible; a click overrides.
@@ -55,7 +81,7 @@
     if (next.length) setCfg(name, undefined, undefined, undefined, next.length === 32 ? [] : next);
   }
   function setCfg(name, bank, g, v, picked) {
-    const cur = settings.sectionLevels?.[name];
+    const cur = table?.[name];
     const cfg = { bank: cur?.bank ?? null, groups: [...(cur?.groups ?? [null, null, null, null])], loops: [...loops(name)] };
     if (picked !== undefined) cfg.loops = picked;
     else if (bank !== undefined) {
@@ -66,9 +92,9 @@
       }
     }
     else cfg.groups[g] = v;
-    const levels = { ...settings.sectionLevels, [name]: cfg };
+    const levels = { ...table, [name]: cfg };
     if (cfg.bank === null && cfg.groups.every((x) => x === null) && !cfg.loops.length) delete levels[name];
-    settings.sectionLevels = levels;
+    setTable(levels);
     commit();
   }
 
@@ -100,7 +126,7 @@
 
   // Clone DEFAULTS, never the state proxy (structuredClone cannot copy a proxy).
   function resetSections() {
-    settings.sectionLevels = structuredClone(DEFAULTS.sectionLevels);
+    setTable(structuredClone(DEFAULTS.sectionLevels));
     openLoops = {};
     commit();
   }
@@ -238,6 +264,29 @@
   <div class="tabpanel" role="tabpanel" id="panel-sections" aria-labelledby="tab-sections" hidden={tab !== "sections"}>
     <div class="body">
       {#if !settings.midiEnabled}<p class="help off">Section lighting is off. Turn it on in the MIDI tab.</p>{/if}
+      <div class="toolbar">
+        <label for="tbl">Table</label>
+        <select id="tbl" value={idx} onchange={(e) => { sel = Number(e.currentTarget.value); openLoops = {}; }}>
+          <option value={-1}>Default (all BPM)</option>
+          {#each settings.bpmRanges ?? [] as r, i}<option value={i}>{rangeLabel(r)}</option>{/each}
+        </select>
+        <button class="small" onclick={addRange}>Add BPM range</button>
+      </div>
+      {#if idx >= 0}
+        {@const r = settings.bpmRanges[idx]}
+        <div class="toolbar">
+          <label for="bpm-from">From</label>
+          <input id="bpm-from" type="number" min="1" max="999" step="0.1" class="narrow" value={r.min} aria-invalid={!!errors.bpmRanges}
+            oninput={(e) => setBound("min", e.currentTarget.value === "" ? null : e.currentTarget.valueAsNumber)} />
+          <label for="bpm-to">To</label>
+          <input id="bpm-to" type="number" min="1" max="999" step="0.1" class="narrow" value={r.max} aria-invalid={!!errors.bpmRanges}
+            oninput={(e) => setBound("max", e.currentTarget.value === "" ? null : e.currentTarget.valueAsNumber)} />
+          <span>BPM</span>
+          <button class="small" onclick={removeRange}>Remove range</button>
+        </div>
+      {/if}
+      <p class="help">Ranges apply by tempo; any other BPM uses the default table.</p>
+      {#if errors.bpmRanges}<p class="help err" role="alert">{errors.bpmRanges}</p>{/if}
       <div class="toolbar">
         <p class="help">Bank N plays a random autoloop from bank N (32 autoloops each): 1 Dynamic, 2 Upbeat, 3 Smooth, 4 Random. Blank sends nothing. Uses the deck that drives the beat clock.</p>
         <button class="small" onclick={resetSections}>Reset to defaults</button>
@@ -380,7 +429,8 @@
   .btns button:hover { border-color: var(--accent); }
 
   .off { padding: var(--s2) var(--s3); border-radius: var(--r); background: var(--card); border: 1px dashed var(--line); }
-  .toolbar { display: flex; align-items: center; gap: var(--s4); }
+  .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s4); }
+  .toolbar input.narrow { width: 6em; }
   .toolbar .help { flex: 1; }
   .small { padding: var(--s1) var(--s3); white-space: nowrap; }
   .small:hover { border-color: var(--accent); }

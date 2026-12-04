@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { pruneDismissed } from "./notices.js";
 import { SECTIONS } from "./sections.js";
-import { addrError, bankError, levelError, loopsError, portError, sectionNameError, validate, DEFAULTS } from "./validate.js";
+import { addrError, bankError, bpmRangesError, levelError, loopsError, portError, sectionNameError, validate, DEFAULTS } from "./validate.js";
 
 describe("validate", () => {
   test("ports", () => {
@@ -63,5 +63,22 @@ describe("validate", () => {
     for (const ok of [undefined, [], [1], [5, 1, 5], Array.from({ length: 32 }, (_, i) => i + 1)]) expect(cfg(ok), JSON.stringify(ok)).toEqual({});
     for (const bad of [[0], [33], [1.5], [-1], "5", [null]]) expect(cfg(bad).sectionLevels, JSON.stringify(bad)).toBeTruthy();
     expect(loopsError([32])).toBe("");
+  });
+  // Same cases as bpm_range_validation in src-tauri/src/settings.rs.
+  test("bpm ranges", () => {
+    const rs = (...p) => p.map(([min, max, sections]) => ({ min, max, sections }));
+    const [N, a, b, c] = [null, 100, 125, 150];
+    for (const ok of [[[N, a]], [[a, N]], [[1, 999]], [[N, a], [a, b], [b, N]], [[b, c], [N, a]], [[N, "100"]]]) expect(bpmRangesError(rs(...ok)), JSON.stringify(ok)).toBe("");
+    expect(validate(DEFAULTS).bpmRanges).toBeUndefined();
+    for (const bad of [[[N, N]], [[0, a]], [[a, 1000]], [[b, a]], [[a, a]], [[N, b], [a, c]], [[N, a], [N, b]], [[a, N], [b, N]], [[N, a], [50, N]], [[a, c], [b, 130]], [["", ""]]]) {
+      expect(bpmRangesError(rs(...bad)), JSON.stringify(bad)).toBeTruthy();
+    }
+    expect(bpmRangesError(rs([N, b], [a, c]))).toMatch(/overlap/);
+    expect(validate({ ...DEFAULTS, bpmRanges: rs([N, b], [a, c]) }).bpmRanges).toBeTruthy();
+    const withSection = (name, cfg) => bpmRangesError(rs([N, a, { [name]: cfg }]));
+    expect(withSection("chorus", { bank: 2, groups: [1, null, null, null], loops: [3, 1] })).toBe("");
+    expect(withSection("Nope", { bank: 2 })).toBeTruthy();
+    expect(withSection("Verse", { bank: 5 })).toBeTruthy();
+    expect(withSection("Verse", { loops: [33] })).toBeTruthy();
   });
 });

@@ -6,6 +6,7 @@ import { SECTIONS } from "./sections.js";
 export const DEFAULTS = {
   oscPort: 8000, decks: 4, target: "auto", serviceFilter: "", manualAddr: "", dbPath: "", autoStart: false, midiEnabled: false, lightingPaused: false, skipScriptedTracks: true, placeholderPaths: true,
   sectionLevels: Object.fromEntries(SECTIONS.map((n) => [n, { bank: null, groups: [100, 100, 100, 100] }])),
+  bpmRanges: [],
 };
 
 export function portError(v) {
@@ -77,6 +78,37 @@ export function sectionNameError(name) {
   return SECTIONS.some((s) => s.toLowerCase() === String(name).toLowerCase()) ? "" : `Unknown section: ${name}`;
 }
 
+/** The first problem in one section table (name -> {bank, groups, loops}), or "". */
+function sectionsError(table) {
+  for (const [name, cfg] of Object.entries(table ?? {})) {
+    const m = sectionNameError(name) || bankError(cfg?.bank) || loopsError(cfg?.loops) || (cfg?.groups ?? []).map(levelError).find(Boolean);
+    if (m) return m;
+  }
+  return "";
+}
+
+const tenth = (v) => Math.round(v * 10) / 10;
+const bound = (v) => (v === null || v === undefined || v === "" ? null : Number(v));
+
+/** One BPM range: bounds 1-999 (a blank end is open, at least one set), From below To, valid section table. */
+export function bpmRangeError(r) {
+  const [lo, hi] = [bound(r?.min), bound(r?.max)];
+  if (lo === null && hi === null) return "A BPM range needs a From or a To.";
+  if ([lo, hi].some((v) => v !== null && !(tenth(v) >= 1 && tenth(v) <= 999))) return "BPM range limits must be 1 to 999.";
+  if (lo !== null && hi !== null && tenth(lo) >= tenth(hi)) return "BPM range: From must be below To.";
+  return sectionsError(r?.sections);
+}
+
+/** Every range valid and no two overlapping (half-open: one ending where another starts is fine). */
+export function bpmRangesError(ranges) {
+  const list = ranges ?? [];
+  const bad = list.map(bpmRangeError).find(Boolean);
+  if (bad) return bad;
+  const span = (r) => [bound(r.min) === null ? -Infinity : tenth(bound(r.min)), bound(r.max) === null ? Infinity : tenth(bound(r.max))];
+  const overlap = list.some((a, i) => list.slice(i + 1).some((b) => span(a)[0] < span(b)[1] && span(b)[0] < span(a)[1]));
+  return overlap ? "BPM ranges overlap." : "";
+}
+
 /** Field-level messages; an empty object means the settings are valid. */
 export function validate(s) {
   const e = {};
@@ -87,9 +119,9 @@ export function validate(s) {
     const a = addrError(s.manualAddr ?? "");
     if (a) e.manualAddr = a;
   }
-  for (const [name, cfg] of Object.entries(s.sectionLevels ?? {})) {
-    const m = sectionNameError(name) || bankError(cfg?.bank) || loopsError(cfg?.loops) || (cfg?.groups ?? []).map(levelError).find(Boolean);
-    if (m) e.sectionLevels = m;
-  }
+  const m = sectionsError(s.sectionLevels);
+  if (m) e.sectionLevels = m;
+  const rm = bpmRangesError(s.bpmRanges);
+  if (rm) e.bpmRanges = rm;
   return e;
 }
