@@ -127,6 +127,9 @@ impl Tap {
             }
             _ => {}
         }
+        if matches!(key, "playback/bpm" | "song/bpm") && self.driver == Some(n - 1) {
+            self.hub.set_tempo(self.decks[n - 1].effective_bpm());
+        }
         if matches!(
             key,
             "playback/segment/type"

@@ -123,6 +123,8 @@ struct State {
     ranges: Vec<(Option<f64>, Option<f64>, Table)>,
     /// The tempo whose table the last section message used (see `levels`).
     last_bpm: f64,
+    /// The driving deck's tempo right now (kept fresh without sending), for resuming from a manual pause.
+    tempo: f64,
     /// (driving deck, its section) last seen, so only changes are sent.
     last: Option<(usize, String)>,
     /// Lowercase section whose levels we last sent, so a driver handover on the same section never re-presses its bank.
@@ -151,6 +153,7 @@ impl Default for State {
             table: HashMap::new(),
             ranges: Vec::new(),
             last_bpm: 0.0,
+            tempo: 0.0,
             last: None,
             sent: None,
             warning: String::new(),
@@ -417,6 +420,7 @@ impl Hub {
         #[cfg(test)]
         self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let mut st = self.lock();
+        st.tempo = bpm;
         let was = st.held();
         st.scripted = scripted;
         let resumed = st.hold_changed(was);
@@ -441,9 +445,14 @@ impl Hub {
         st.paused = paused;
         let resumed = st.hold_changed(was);
         if let Some(sec) = st.last.as_ref().map(|l| l.1.clone()).filter(|_| resumed) {
-            let bpm = st.last_bpm;
+            let bpm = st.tempo;
             st.send(&sec, true, bpm);
         }
+    }
+
+    /// Records the driving deck's current tempo without sending anything.
+    pub fn set_tempo(&self, bpm: f64) {
+        self.lock().tempo = bpm;
     }
 
     pub fn paused(&self) -> bool {
@@ -1252,5 +1261,18 @@ mod tests {
         s.bpm_ranges.remove(0); // the range in force is gone: the default table takes over
         hub.apply(&s);
         assert_eq!(take(&log)[0][2], percent_to_cc(98));
+    }
+
+    #[test]
+    fn resume_from_pause_uses_the_current_tempo() {
+        let (open, log, _) = mock::opener();
+        let hub = Hub::new(open);
+        hub.apply(&ranged());
+        hub.section_at(Some((0, "Verse")), 95.0);
+        hub.set_paused(true);
+        hub.set_tempo(130.0); // tempo moved while paused
+        take(&log);
+        hub.set_paused(false);
+        assert_eq!(take(&log)[0][2], percent_to_cc(40));
     }
 }
