@@ -949,6 +949,21 @@ mod tests {
     }
 
     #[test]
+    fn a_full_loop_list_from_a_file_means_all_and_does_not_re_press() {
+        let (hub, log) = loops_hub(vec![]);
+        hub.section(Some((0, "Verse")));
+        take(&log);
+        let json = format!(
+            r#"{{"midiEnabled":true,"sectionLevels":{{"Verse":{{"bank":2,"loops":{:?}}}}}}}"#,
+            (1..=32).collect::<Vec<u8>>()
+        );
+        let s: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(s.section_levels["Verse"].loop_mask(), 0);
+        hub.apply(&s);
+        assert!(take(&log).is_empty());
+    }
+
+    #[test]
     fn each_bank_remembers_its_own_last_note() {
         let (open, log, _) = mock::opener();
         let hub = Hub::seeded(open, 99);

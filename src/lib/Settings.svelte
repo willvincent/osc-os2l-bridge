@@ -60,7 +60,10 @@
     if (picked !== undefined) cfg.loops = picked;
     else if (bank !== undefined) {
       cfg.bank = bank;
-      if (bank === null) cfg.loops = []; // a subset only means something with a bank
+      if (bank === null) {
+        cfg.loops = []; // a subset only means something with a bank
+        delete openLoops[name];
+      }
     }
     else cfg.groups[g] = v;
     const levels = { ...settings.sectionLevels, [name]: cfg };
@@ -98,6 +101,7 @@
   // Clone DEFAULTS, never the state proxy (structuredClone cannot copy a proxy).
   function resetSections() {
     settings.sectionLevels = structuredClone(DEFAULTS.sectionLevels);
+    openLoops = {};
     commit();
   }
 
@@ -241,7 +245,7 @@
         <table>
           <thead><tr><th scope="col">Section</th><th scope="col">Bank</th>{#each [1, 2, 3, 4] as g}<th scope="col">G{g} <span class="unit">%</span></th>{/each}</tr></thead>
           {#each SECTIONS as name}
-              <tbody>
+            <tbody>
               <tr class:grouped={bank(name) !== null}>
                 <th scope="row"><span class="dot" style:background={sectionColor(name)}></span>{name}</th>
                 <td><select aria-label="{name} autoloop bank" value={bank(name) ?? ""}
@@ -264,7 +268,7 @@
                     {#if loopsOpen(name)}
                       <div class="loopgrid">
                         {#each LOOPS as k}
-                          <label><input type="checkbox" checked={chosen(name, k)} disabled={chosen(name, k) && (loops(name).length || 32) === 1}
+                          <label><input type="checkbox" aria-label="{name} loop {k}" checked={chosen(name, k)} disabled={chosen(name, k) && (loops(name).length || 32) === 1}
                             onchange={() => toggleLoop(name, k)} />{k}</label>
                         {/each}
                       </div>
@@ -272,8 +276,8 @@
                   </td>
                 </tr>
               {/if}
-              </tbody>
-            {/each}
+            </tbody>
+          {/each}
         </table>
       </div>
       {#if errors.sectionLevels}<p class="help err">{errors.sectionLevels}</p>{/if}

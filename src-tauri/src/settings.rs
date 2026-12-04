@@ -42,10 +42,16 @@ pub struct SectionCfg {
 impl SectionCfg {
     /// `loops` as a bit mask (bit k-1 = loop k); 0 = all 32.
     pub fn loop_mask(&self) -> u32 {
-        self.loops
+        let m = self
+            .loops
             .iter()
             .filter(|k| (1..=32).contains(*k))
-            .fold(0, |m, &k| m | 1 << (k - 1))
+            .fold(0u32, |m, &k| m | 1 << (k - 1));
+        if m == u32::MAX {
+            0
+        } else {
+            m
+        } // a hand-edited file may list all 32
     }
 }
 
