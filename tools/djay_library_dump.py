@@ -17,7 +17,7 @@ Reverse-engineered 'TSAF' blob format (only what we need):
     algoriddim:item:N URIs instead -> no path.
 """
 import argparse, os, re, sqlite3, struct
-from urllib.parse import unquote, urlparse
+from urllib.parse import quote, unquote, urlparse
 
 DB = os.path.expanduser("~/Music/djay/djay Media Library.djayMediaLibrary/MediaLibrary.db")
 FIELD = re.compile(rb"\x08([^\x00]*)\x00\x08(title|artist|album|isrc)\x00")
@@ -26,7 +26,7 @@ URL = re.compile(rb"\x08(file://[^\x00]*)\x00")
 
 
 def load(db=DB):
-    c = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    c = sqlite3.connect(f"file:{quote(db)}?mode=ro", uri=True)
     paths = {}
     for k, d in c.execute("select key,data from database2 where collection='localMediaItemLocations'"):
         m = URL.search(d)  # shortcut: first file:// URL only, multi-source items ignored
@@ -75,8 +75,10 @@ if __name__ == "__main__":
     ap.add_argument("--find"); ap.add_argument("--grep", metavar="SUBSTR"); ap.add_argument("--artist"); ap.add_argument("--duration", type=float)
     ap.add_argument("--tolerance", type=float, default=1.0); ap.add_argument("--db", default=DB)
     a = ap.parse_args()
+    if a.grep == "":
+        ap.error("--grep needs a non-empty substring (use no option to list everything)")
     tracks, rows = load(a.db)
-    if a.grep:
+    if a.grep is not None:
         print("\n".join(grep(tracks, a.grep)))
     elif not a.find:
         print("title | artist | duration | path")

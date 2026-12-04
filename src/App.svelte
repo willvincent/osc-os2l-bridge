@@ -121,7 +121,7 @@
   const mixer = $derived(mixerOrder(settings.decks).map((n) => shownDecks.find((d) => d.deck === n)).filter(Boolean));
   const xf = $derived(status.crossfader);
   const two = $derived(settings.decks < 4);
-  const PATH_LABEL = { matching: "Matching...", matched: "File found", missingOnDisk: "File missing" };
+  const PATH_LABEL = { matching: "Matching...", matched: "File found", missingOnDisk: "File missing", streamingOnly: "Streaming track", ambiguous: "Ambiguous match" };
   const pathReason = (ps) => ({
     noMatch: "djay's library has no single local file with this title, artist and length",
     ambiguous: `${ps.n} library entries share these tags`,

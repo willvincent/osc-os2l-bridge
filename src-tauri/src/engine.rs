@@ -218,7 +218,7 @@ fn deck_key(address: &str) -> Option<(usize, &str)> {
 /// Wraps the library lookup to remember which (title, artist) pairs resolved to a file, and whether that file
 /// carries a SoundSwitch script tag. Lookups run on the bridge's worker thread, so the tag read does too.
 struct Tracked {
-    inner: DjayLibrary,
+    inner: Box<dyn PathResolver>,
     results: Mutex<HashMap<(String, String), (bool, bool)>>,
     /// Why each (title, artist) did or did not resolve, for the deck card.
     status: Mutex<HashMap<(String, String), PathStatus>>,
@@ -415,7 +415,7 @@ impl Engine {
         };
         let decks = s.decks as usize;
         let resolver = Arc::new(Tracked {
-            inner: DjayLibrary::new(db),
+            inner: Box::new(DjayLibrary::new(db)),
             results: Default::default(),
             status: Default::default(),
             tags: Default::default(),
@@ -1374,14 +1374,33 @@ mod tests {
 
     #[test]
     fn tracked_records_why_a_lookup_missed() {
-        let t = Tracked {
-            inner: DjayLibrary::new("/nonexistent/db"),
-            results: Default::default(),
-            status: Default::default(),
-            tags: Default::default(),
+        struct Stub(Lookup);
+        impl PathResolver for Stub {
+            fn resolve(&self, _: &str, _: &str, _: f64) -> Option<String> {
+                None
+            }
+            fn resolve_detail(&self, _: &str, _: &str, _: f64) -> Lookup {
+                self.0.clone()
+            }
+            fn exists(&self, p: &str) -> bool {
+                p != "/gone.mp3"
+            }
+        }
+        let status = |l: Lookup| {
+            let t = Tracked {
+                inner: Box::new(Stub(l)),
+                results: Default::default(),
+                status: Default::default(),
+                tags: Default::default(),
+            };
+            t.resolve_detail("T", "A", 1.0);
+            let s = *guard(&t.status).get(&("T".into(), "A".into())).unwrap();
+            s
         };
-        assert_eq!(t.resolve_detail("T", "A", 1.0), Lookup::NoMatch);
-        assert_eq!(guard(&t.status).get(&("T".into(), "A".into())), Some(&PathStatus::NoMatch));
+        assert_eq!(status(Lookup::NoMatch), PathStatus::NoMatch);
+        assert_eq!(status(Lookup::Ambiguous(3)), PathStatus::Ambiguous { n: 3 });
+        assert_eq!(status(Lookup::StreamingOnly), PathStatus::StreamingOnly);
+        assert_eq!(status(Lookup::Matched("/gone.mp3".into())), PathStatus::MissingOnDisk);
         assert_eq!(
             serde_json::to_string(&PathStatus::Ambiguous { n: 2 }).unwrap(),
             r#"{"kind":"ambiguous","n":2}"#

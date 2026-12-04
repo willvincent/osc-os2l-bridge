@@ -74,11 +74,11 @@ impl DjayLibrary {
             let want = tier.key(title, artist);
             let hits: Vec<&Track> = tracks
                 .iter()
-                .filter(|t| tier.matches(t, &want, artist.is_empty()))
                 .filter(|t| {
                     t.duration
                         .is_some_and(|d| (d as f64 - duration).abs() <= tol)
                 })
+                .filter(|t| tier.matches(t, &want, artist.is_empty()))
                 .collect();
             if hits.is_empty() {
                 continue;
@@ -121,7 +121,8 @@ impl Tier {
 
     fn matches(self, t: &Track, want: &Key, no_artist: bool) -> bool {
         let have = self.key(&t.title, &t.artist);
-        if have.0 != want.0 {
+        // an empty loose key (punctuation-only title) would match every such title
+        if have.0 != want.0 || (self == Tier::Loose && have.0.is_empty()) {
             return false;
         }
         if no_artist {
@@ -138,16 +139,8 @@ impl Tier {
     }
 }
 
-const FEAT_PREFIXES: [&str; 8] = [
-    "feat. ",
-    "feat ",
-    "ft. ",
-    "ft ",
-    "featuring ",
-    "with ",
-    "w/ ",
-    "f/ ",
-];
+// no "with": "(With You)" is part of a title, not a credit
+const FEAT_PREFIXES: [&str; 5] = ["feat. ", "feat ", "ft. ", "ft ", "featuring "];
 // Only versions that are the same recording; never Remix/Extended/Dub/Edit/VIP/Acoustic/Live.
 const SAME_VERSIONS: [&str; 5] = [
     "original",
@@ -224,11 +217,19 @@ fn norm(s: &str) -> String {
 }
 
 /// `norm` with diacritics stripped and typographic quotes/dashes/ampersands mapped to ASCII.
+/// Marks are stripped only after Latin letters, so other scripts' vowel signs keep distinct titles distinct.
 fn fold(s: &str) -> String {
+    let mut latin = false;
     let plain: String = s
         .replace("&amp;", "&")
         .nfd()
-        .filter(|c| !is_combining_mark(*c))
+        .filter(|&c| {
+            if is_combining_mark(c) {
+                return !latin;
+            }
+            latin = c.is_alphabetic() && (c <= '\u{24F}' || ('\u{1E00}'..='\u{1EFF}').contains(&c));
+            true
+        })
         .map(|c| match c {
             '\u{2018}' | '\u{2019}' => '\'',
             '\u{201C}' | '\u{201D}' => '"',
@@ -644,6 +645,31 @@ mod tests {
             ),
             // disjoint artists never match
             (("T", "Main One", 200.0), ("T", "Main Two", 200.0), false),
+            // empty loose keys never match
+            (("!!!", "A", 200.0), ("???", "A", 200.0), false),
+            (("T", "!!!", 200.0), ("T", "???", 200.0), false),
+            // "(With ...)" belongs to the title
+            (
+                ("Hold On (With You)", "A", 200.0),
+                ("Hold On", "A", 200.0),
+                false,
+            ),
+            (
+                ("Hold On", "A", 200.0),
+                ("Hold On (With You)", "A", 200.0),
+                false,
+            ),
+            // vowel signs of non-Latin scripts are not accents
+            (
+                ("\u{915}\u{93f}", "A", 200.0),
+                ("\u{915}\u{940}", "A", 200.0),
+                false,
+            ),
+            (
+                ("\u{915}\u{93f}", "A", 200.0),
+                ("\u{915}\u{93f}", "A", 200.0),
+                true,
+            ),
         ];
         for (i, (st, q, ok)) in cases.iter().enumerate() {
             assert_eq!(one(*st, *q) == hit(), *ok, "case {i}: {st:?} vs {q:?}");
