@@ -575,6 +575,7 @@ mod tests {
             vec![(a, None), (b, None)],
             vec![(None, a), (Some(50.0), None)],
             vec![(a, c), (b, Some(130.0))], // one inside the other
+            vec![(a, b), (a, b)],           // identical bounds
         ] {
             assert!(with(&bad).validate().is_err(), "{bad:?}");
         }
@@ -603,5 +604,28 @@ mod tests {
         assert_eq!(serde_json::from_str::<Settings>(&j).unwrap(), s);
         s.bpm_ranges[0].sections.get_mut("Chorus").unwrap().bank = Some(5);
         assert!(s.validate().is_err());
+    }
+
+    #[test]
+    fn bounds_round_to_a_tenth_before_validating() {
+        let mut s = Settings {
+            bpm_ranges: vec![
+                BpmRange {
+                    min: None,
+                    max: Some(99.95),
+                    ..Default::default()
+                },
+                BpmRange {
+                    min: Some(100.000_000_1),
+                    max: None,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        s.normalize();
+        assert_eq!(s.bpm_ranges[0].max, Some(100.0));
+        assert_eq!(s.bpm_ranges[1].min, Some(100.0));
+        assert!(s.validate().is_ok(), "edges touch after rounding");
     }
 }

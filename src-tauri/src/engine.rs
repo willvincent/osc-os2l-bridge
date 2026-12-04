@@ -39,7 +39,6 @@ struct Deck {
 }
 
 impl Deck {
-    /// Playhead as a 0..1 fraction of the track; None while the length is unknown.
     /// The tempo that picks a BPM range table: the playing tempo, else the track's, in 0.1 steps (0 = unknown).
     fn effective_bpm(&self) -> f64 {
         let b = if self.bpm > 0.0 {
@@ -50,6 +49,7 @@ impl Deck {
         (b * 10.0).round() / 10.0
     }
 
+    /// Playhead as a 0..1 fraction of the track; None while the length is unknown.
     fn position(&self) -> Option<f64> {
         (self.duration > 0.0).then(|| (self.time / self.duration).clamp(0.0, 1.0))
     }

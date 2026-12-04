@@ -70,9 +70,11 @@ describe("validate", () => {
     const [N, a, b, c] = [null, 100, 125, 150];
     for (const ok of [[[N, a]], [[a, N]], [[1, 999]], [[N, a], [a, b], [b, N]], [[b, c], [N, a]], [[N, "100"]]]) expect(bpmRangesError(rs(...ok)), JSON.stringify(ok)).toBe("");
     expect(validate(DEFAULTS).bpmRanges).toBeUndefined();
-    for (const bad of [[[N, N]], [[0, a]], [[a, 1000]], [[b, a]], [[a, a]], [[N, b], [a, c]], [[N, a], [N, b]], [[a, N], [b, N]], [[N, a], [50, N]], [[a, c], [b, 130]], [["", ""]]]) {
+    for (const bad of [[[N, N]], [[0, a]], [[a, 1000]], [[b, a]], [[a, a]], [[N, b], [a, c]], [[N, a], [N, b]], [[a, N], [b, N]], [[N, a], [50, N]], [[a, c], [b, 130]], [[a, b], [a, b]], [["", ""]]]) {
       expect(bpmRangesError(rs(...bad)), JSON.stringify(bad)).toBeTruthy();
     }
+    // rounding to a tenth first: 99.95 -> 100, 100.0000001 -> 100, so these touch
+    expect(bpmRangesError(rs([N, 99.95], [100.0000001, N]))).toBe("");
     expect(bpmRangesError(rs([N, b], [a, c]))).toMatch(/overlap/);
     expect(validate({ ...DEFAULTS, bpmRanges: rs([N, b], [a, c]) }).bpmRanges).toBeTruthy();
     const withSection = (name, cfg) => bpmRangesError(rs([N, a, { [name]: cfg }]));

@@ -7,7 +7,7 @@
   import { invoke } from "@tauri-apps/api/core";
   import { onMount, onDestroy } from "svelte";
   import Segmented from "./Segmented.svelte";
-  import { DEFAULTS, validate, levelError } from "./validate.js";
+  import { DEFAULTS, validate, levelError, bpmRangesError } from "./validate.js";
   import { SECTIONS, sectionColor } from "./sections.js";
 
   let { settings = $bindable(), running, saveWarning = "", midiLog = [], onback } = $props();
@@ -18,7 +18,10 @@
   let backBtn = $state();
 
   const errors = $derived(validate(settings));
-  const hasErrors = $derived(Object.keys(errors).length > 0);
+  // An invalid or overlapping range stays in the draft with its inline error but is left out of what is saved,
+  // so it never blocks the other settings.
+  const savedRanges = $derived((settings.bpmRanges ?? []).reduce((kept, r) => (bpmRangesError([...kept, r]) ? kept : [...kept, r]), []));
+  const hasErrors = $derived(Object.keys(validate({ ...settings, bpmRanges: savedRanges })).length > 0);
 
   onMount(() => backBtn?.focus());
   onDestroy(() => clearTimeout(timer));
@@ -30,7 +33,7 @@
     saveError = "";
     if (hasErrors) return (saved = false);
     try {
-      await invoke("save_settings", { settings: { ...settings, oscPort: Number(settings.oscPort), decks: Number(settings.decks) } });
+      await invoke("save_settings", { settings: { ...settings, bpmRanges: $state.snapshot(savedRanges), oscPort: Number(settings.oscPort), decks: Number(settings.decks) } });
       if (mine !== seq) return;
       saved = true;
       clearTimeout(timer);
@@ -64,6 +67,7 @@
     openLoops = {};
     commit();
   }
+  const bound = (el) => (Number.isFinite(el.valueAsNumber) ? el.valueAsNumber : null); // partial input reads as blank
   function setBound(key, v) {
     settings.bpmRanges = settings.bpmRanges.map((r, i) => (i === idx ? { ...r, [key]: v } : r));
     commit();
@@ -126,7 +130,8 @@
 
   // Clone DEFAULTS, never the state proxy (structuredClone cannot copy a proxy).
   function resetSections() {
-    setTable(structuredClone(DEFAULTS.sectionLevels));
+    // The default table goes back to the factory table; a range goes back to a copy of the current default.
+    setTable(structuredClone(idx < 0 ? DEFAULTS.sectionLevels : $state.snapshot(settings.sectionLevels)));
     openLoops = {};
     commit();
   }
@@ -277,16 +282,16 @@
         <div class="toolbar">
           <label for="bpm-from">From</label>
           <input id="bpm-from" type="number" min="1" max="999" step="0.1" class="narrow" value={r.min} aria-invalid={!!errors.bpmRanges}
-            oninput={(e) => setBound("min", e.currentTarget.value === "" ? null : e.currentTarget.valueAsNumber)} />
+            oninput={(e) => setBound("min", bound(e.currentTarget))} />
           <label for="bpm-to">To</label>
           <input id="bpm-to" type="number" min="1" max="999" step="0.1" class="narrow" value={r.max} aria-invalid={!!errors.bpmRanges}
-            oninput={(e) => setBound("max", e.currentTarget.value === "" ? null : e.currentTarget.valueAsNumber)} />
+            oninput={(e) => setBound("max", bound(e.currentTarget))} />
           <span>BPM</span>
           <button class="small" onclick={removeRange}>Remove range</button>
         </div>
       {/if}
       <p class="help">Ranges apply by tempo; any other BPM uses the default table.</p>
-      {#if errors.bpmRanges}<p class="help err" role="alert">{errors.bpmRanges}</p>{/if}
+      {#if errors.bpmRanges}<p class="help err" role="alert">{errors.bpmRanges} This range is not saved until it is valid.</p>{/if}
       <div class="toolbar">
         <p class="help">Bank N plays a random autoloop from bank N (32 autoloops each): 1 Dynamic, 2 Upbeat, 3 Smooth, 4 Random. Blank sends nothing. Uses the deck that drives the beat clock.</p>
         <button class="small" onclick={resetSections}>Reset to defaults</button>

@@ -397,7 +397,9 @@ impl Hub {
         // Inputs save on every keystroke: only a changed bank or loop set (or a fresh port) presses the bank again.
         let press = opened || resumed || old.map(|o| (o.0, o.2)) != new.map(|n| (n.0, n.2));
         if let Some(c) = current.filter(|_| opened || resumed || old != new) {
-            st.send(&c, press, bpm);
+            // A fresh port or a resume lights for the tempo now; a plain edit re-sends in the table in force.
+            let at = if opened || resumed { st.tempo } else { bpm };
+            st.send(&c, press, at);
         }
         opened
     }
@@ -1273,6 +1275,22 @@ mod tests {
         hub.set_tempo(130.0); // tempo moved while paused
         take(&log);
         hub.set_paused(false);
+        assert_eq!(take(&log)[0][2], percent_to_cc(40));
+    }
+
+    #[test]
+    fn apply_resume_lights_for_the_current_tempo() {
+        let (open, log, _) = mock::opener();
+        let hub = Hub::new(open);
+        let mut s = ranged();
+        hub.apply(&s);
+        hub.section_at(Some((0, "Verse")), 95.0);
+        s.skip_scripted_tracks = true;
+        hub.section_scripted(Some((0, "Verse")), true, 95.0); // held: scripted track
+        hub.set_tempo(130.0);
+        take(&log);
+        s.skip_scripted_tracks = false; // un-skip in Settings
+        hub.apply(&s);
         assert_eq!(take(&log)[0][2], percent_to_cc(40));
     }
 }
