@@ -67,6 +67,12 @@ export function bankError(v) {
   return Number.isInteger(v) && v >= 1 && v <= 4 ? "" : "Bank must be 1 to 4.";
 }
 
+/** A section's loop subset: absent or empty (all 32), else whole numbers 1-32 (the backend sorts and dedups). */
+export function loopsError(v) {
+  if (v === null || v === undefined) return "";
+  return Array.isArray(v) && v.every((k) => Number.isInteger(k) && k >= 1 && k <= 32) ? "" : "Loops must be 1 to 32.";
+}
+
 export function sectionNameError(name) {
   return SECTIONS.some((s) => s.toLowerCase() === String(name).toLowerCase()) ? "" : `Unknown section: ${name}`;
 }
@@ -82,7 +88,7 @@ export function validate(s) {
     if (a) e.manualAddr = a;
   }
   for (const [name, cfg] of Object.entries(s.sectionLevels ?? {})) {
-    const m = sectionNameError(name) || bankError(cfg?.bank) || (cfg?.groups ?? []).map(levelError).find(Boolean);
+    const m = sectionNameError(name) || bankError(cfg?.bank) || loopsError(cfg?.loops) || (cfg?.groups ?? []).map(levelError).find(Boolean);
     if (m) e.sectionLevels = m;
   }
   return e;

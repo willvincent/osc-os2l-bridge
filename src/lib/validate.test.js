@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { pruneDismissed } from "./notices.js";
 import { SECTIONS } from "./sections.js";
-import { addrError, bankError, levelError, portError, sectionNameError, validate, DEFAULTS } from "./validate.js";
+import { addrError, bankError, levelError, loopsError, portError, sectionNameError, validate, DEFAULTS } from "./validate.js";
 
 describe("validate", () => {
   test("ports", () => {
@@ -57,5 +57,11 @@ describe("validate", () => {
     for (const b of [0, 5, 255, -1, 1.5]) {
       expect(validate({ ...DEFAULTS, sectionLevels: { Verse: { bank: b, groups: [null, null, null, null] } } }).sectionLevels, `${b}`).toBeTruthy();
     }
+  });
+  test("section loop subsets", () => {
+    const cfg = (loops) => validate({ ...DEFAULTS, sectionLevels: { Verse: { bank: 3, groups: [null, null, null, null], loops } } });
+    for (const ok of [undefined, [], [1], [5, 1, 5], Array.from({ length: 32 }, (_, i) => i + 1)]) expect(cfg(ok), JSON.stringify(ok)).toEqual({});
+    for (const bad of [[0], [33], [1.5], [-1], "5", [null]]) expect(cfg(bad).sectionLevels, JSON.stringify(bad)).toBeTruthy();
+    expect(loopsError([32])).toBe("");
   });
 });

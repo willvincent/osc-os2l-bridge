@@ -44,13 +44,27 @@
 
   const cell = (name, g) => settings.sectionLevels?.[name]?.groups?.[g] ?? null;
   const bank = (name) => settings.sectionLevels?.[name]?.bank ?? null;
-  function setCfg(name, bank, g, v) {
+  const loops = (name) => settings.sectionLevels?.[name]?.loops ?? [];
+  const chosen = (name, k) => !loops(name).length || loops(name).includes(k);
+  const LOOPS = Array.from({ length: 32 }, (_, i) => i + 1);
+  // Expanded by default when a subset is active, so a hidden subset is not invisible; a click overrides.
+  let openLoops = $state({});
+  const loopsOpen = (name) => openLoops[name] ?? loops(name).length > 0;
+  function toggleLoop(name, k) {
+    const next = LOOPS.filter((n) => (n === k ? !chosen(name, n) : chosen(name, n)));
+    if (next.length) setCfg(name, undefined, undefined, undefined, next.length === 32 ? [] : next);
+  }
+  function setCfg(name, bank, g, v, picked) {
     const cur = settings.sectionLevels?.[name];
-    const cfg = { bank: cur?.bank ?? null, groups: [...(cur?.groups ?? [null, null, null, null])] };
-    if (bank !== undefined) cfg.bank = bank;
+    const cfg = { bank: cur?.bank ?? null, groups: [...(cur?.groups ?? [null, null, null, null])], loops: [...loops(name)] };
+    if (picked !== undefined) cfg.loops = picked;
+    else if (bank !== undefined) {
+      cfg.bank = bank;
+      if (bank === null) cfg.loops = []; // a subset only means something with a bank
+    }
     else cfg.groups[g] = v;
     const levels = { ...settings.sectionLevels, [name]: cfg };
-    if (cfg.bank === null && cfg.groups.every((x) => x === null)) delete levels[name];
+    if (cfg.bank === null && cfg.groups.every((x) => x === null) && !cfg.loops.length) delete levels[name];
     settings.sectionLevels = levels;
     commit();
   }
@@ -226,9 +240,9 @@
       <div class="table">
         <table>
           <thead><tr><th scope="col">Section</th><th scope="col">Bank</th>{#each [1, 2, 3, 4] as g}<th scope="col">G{g} <span class="unit">%</span></th>{/each}</tr></thead>
-          <tbody>
-            {#each SECTIONS as name}
-              <tr>
+          {#each SECTIONS as name}
+              <tbody>
+              <tr class:grouped={bank(name) !== null}>
                 <th scope="row"><span class="dot" style:background={sectionColor(name)}></span>{name}</th>
                 <td><select aria-label="{name} autoloop bank" value={bank(name) ?? ""}
                   onchange={(e) => setCfg(name, e.currentTarget.value === "" ? null : Number(e.currentTarget.value))}>
@@ -239,8 +253,27 @@
                     oninput={(e) => setCfg(name, undefined, g, e.currentTarget.value === "" ? null : e.currentTarget.valueAsNumber)} aria-invalid={!!levelError(cell(name, g))} /></td>
                 {/each}
               </tr>
+              {#if bank(name) !== null}
+                <tr class="loops">
+                  <td colspan="6">
+                    <button type="button" class="disclose" aria-expanded={loopsOpen(name)} aria-label="{name} choose loops"
+                      onclick={() => (openLoops[name] = !loopsOpen(name))}>
+                      <span><span class="chev" aria-hidden="true">{loopsOpen(name) ? "▾" : "▸"}</span> Choose loops</span>
+                      <span class="count">({loops(name).length || 32} of 32)</span>
+                    </button>
+                    {#if loopsOpen(name)}
+                      <div class="loopgrid">
+                        {#each LOOPS as k}
+                          <label><input type="checkbox" checked={chosen(name, k)} disabled={chosen(name, k) && (loops(name).length || 32) === 1}
+                            onchange={() => toggleLoop(name, k)} />{k}</label>
+                        {/each}
+                      </div>
+                    {/if}
+                  </td>
+                </tr>
+              {/if}
+              </tbody>
             {/each}
-          </tbody>
         </table>
       </div>
       {#if errors.sectionLevels}<p class="help err">{errors.sectionLevels}</p>{/if}
@@ -352,16 +385,24 @@
   table { border-collapse: separate; border-spacing: 0; width: 100%; table-layout: fixed; }
   th:nth-child(n+2) { width: 14%; }
   th, td { padding: 0 var(--s2); height: 40px; border-bottom: 1px solid var(--line); }
-  tbody tr:last-child > * { border-bottom: 0; }
+  tbody:last-child > tr:last-child > * { border-bottom: 0; }
+  /* A section row and its loops row read as one group: the divider sits under the pair. */
+  tr.grouped > * { border-bottom: 0; }
   thead th { position: sticky; top: 0; z-index: 1; background: var(--card); height: 36px; font-size: 12px; font-weight: 600; color: var(--muted); text-align: center; text-transform: uppercase; letter-spacing: 0.04em; }
   thead th:first-child, tbody th { text-align: left; padding-left: var(--s4); }
   tbody th { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  tbody tr:hover > * { background: var(--bg); }
+  tbody:hover > tr > * { background: var(--bg); }
   .unit { font-weight: 400; text-transform: none; opacity: 0.8; }
   td { text-align: center; }
   td input, td select { width: 100%; max-width: 64px; min-width: 0; height: 30px; font: inherit; border-radius: var(--r); border: 1px solid var(--line); background: var(--bg); color: var(--text); text-align: center; }
   td input { padding: 0 2px; appearance: textfield; -moz-appearance: textfield; }
   td select { padding: 0 var(--s1); }
+  td[colspan] { text-align: left; height: auto; padding: 0 var(--s4) var(--s2); }
+  .disclose { display: flex; justify-content: space-between; align-items: center; width: 100%; height: 28px; padding: 0; border: 0; background: none; color: var(--muted); font: inherit; font-size: 13px; cursor: pointer; }
+  .count { font-variant-numeric: tabular-nums; }
+  .loopgrid { display: grid; grid-template-rows: repeat(8, auto); grid-auto-flow: column; grid-template-columns: repeat(4, 1fr); gap: var(--s1) var(--s3); padding: var(--s1) 0 var(--s2); }
+  .loopgrid label { display: flex; align-items: center; gap: var(--s2); font-size: 13px; }
+  .loopgrid input { appearance: auto; -moz-appearance: auto; width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
   .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: var(--s2); vertical-align: 1px; }
 
   .restore { display: flex; align-items: center; gap: var(--s3); margin-top: var(--s2); }
