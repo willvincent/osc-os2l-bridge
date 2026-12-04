@@ -72,7 +72,7 @@
     closeSettings();
   }
 
-  const stateLabel = (s) => (s.state === "searching" && !s.discovering ? (s.target ? `Connecting to ${s.target}` : "Connecting") : { stopped: "Stopped", searching: "Searching for SoundSwitch", connected: "Connected", reconnecting: "Reconnecting" }[s.state] ?? s.state);
+  const stateLabel = (s) => (s.state === "searching" && !s.discovering ? (s.target ? `Connecting to ${s.target}` : "Connecting") : { stopped: "Stopped", preparing: "Preparing song library index...", searching: "Searching for SoundSwitch", connected: "Connected", reconnecting: "Reconnecting" }[s.state] ?? s.state);
 
   const subline = (s) => {
     if (!s.running) return "Not sending to SoundSwitch";
@@ -92,6 +92,7 @@
     if (/must (look like|be)|Manual target|Decks must/i.test(raw)) return "Some settings need attention.";
     if (/cannot create the MIDI port/i.test(raw)) return "Couldn't create the MIDI port, so MIDI lighting is off. Details below.";
     if (/database not found/i.test(raw)) return "djay's library database wasn't found, so track file paths can't be resolved.";
+    if (/database could not be read/i.test(raw)) return "djay's library database couldn't be read, so track file paths can't be resolved.";
     return kind === "error" ? "The bridge ran into a problem." : "Notice.";
   }
 
@@ -123,7 +124,7 @@
   const two = $derived(settings.decks < 4);
   const PATH_LABEL = { matching: "Matching...", matched: "File found", missingOnDisk: "File missing", streamingOnly: "Streaming track", ambiguous: "Ambiguous match" };
   const pathReason = (ps) => ({
-    noMatch: "djay's library has no single local file with this title, artist and length",
+    noMatch: "djay's library has no single local file with this title, artist and length. If you just added this track, rebuild the library index in Settings > Advanced.",
     ambiguous: `${ps.n} library entries share these tags`,
     streamingOnly: "Streaming track, no local file",
     missingOnDisk: "The library lists a file that is not on disk",
@@ -134,7 +135,7 @@
 
 <main>
   {#if view === "settings"}
-    <Settings bind:settings running={status.running} saveWarning={status.saveWarning} midiLog={status.midiLog} onback={closeSettings} />
+    <Settings bind:settings running={status.running} saveWarning={status.saveWarning} midiLog={status.midiLog} index={status.index} onback={closeSettings} />
   {:else}
     <header class="top">
       <div class="state {status.state}">
@@ -245,7 +246,7 @@
   .sub { color: var(--muted); min-height: 1.4em; }
   .dot { width: 14px; height: 14px; border-radius: 50%; background: var(--muted); flex: none; }
   .connected .dot { background: var(--ok); }
-  .searching .dot, .reconnecting .dot { background: var(--warn); }
+  .preparing .dot, .searching .dot, .reconnecting .dot { background: var(--warn); }
   .big { width: 100%; padding: var(--s3) var(--s4); font-size: 16px; }
   .primary.stop { background: var(--card); color: var(--text); border-color: var(--muted); }
   .lighting { width: 100%; }

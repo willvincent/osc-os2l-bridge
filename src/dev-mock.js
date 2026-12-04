@@ -4,6 +4,7 @@ const q = new URLSearchParams(location.search);
 let settings = { ...structuredClone(DEFAULTS), decks: Number(q.get("decks")) || 4 };
 let running = q.has("running") || q.has("state");
 let t0 = Date.now();
+let indexUntil = 0; // a manual rebuild shows "Indexing..." for a moment (?state=preparing shows the startup build)
 const listeners = new Map(); // callback id -> fn
 const cbs = new Map();
 let nextId = 1;
@@ -11,7 +12,7 @@ let nextId = 1;
 const TRACKS = [["Test Track A", "Fake Artist One", 124.0], ["Test Track B With A Very Long Title That Must Truncate Nicely", "Fake Artist Two Featuring Someone Else", 128.5], ["Test Track C", "", 0], ["Test Track D", "Fake Artist Four", 140.2]];
 
 function snapshot() {
-  if (!running) return { state: "stopped", running: false, discovering: false, target: "", service: "", oscMsgsPerSec: 0, lastOscAgeSecs: null, decks: [], crossfader: null, reconnects: 0, lastError: q.has("error") ? "OSC port 8000 is already in use" : "", warning: "", saveWarning: "", sectionColors: {}, midiLog: [], lightingPaused: settings.lightingPaused, lightingSkipped: false };
+  if (!running) return { state: "stopped", running: false, discovering: false, target: "", service: "", oscMsgsPerSec: 0, lastOscAgeSecs: null, decks: [], crossfader: null, reconnects: 0, lastError: q.has("error") ? "OSC port 8000 is already in use" : "", warning: "", saveWarning: "", sectionColors: {}, midiLog: [], lightingPaused: settings.lightingPaused, lightingSkipped: false, index: { building: false, entries: 0, millis: 0 } };
   const t = (Date.now() - t0) / 1000;
   const cycle = ["searching", "connected", "connected", "connected", "reconnecting"];
   const state = q.get("state") || cycle[Math.floor(t / 4) % cycle.length];
@@ -26,6 +27,7 @@ function snapshot() {
     lastOscAgeSecs: q.get("state") === "idle" ? null : 0.3, decks, crossfader: 0.5 + 0.5 * Math.sin(t / 2), reconnects: Math.floor(t / 20),
     sectionColors: { Chorus: "#eb143a" },
     midiLog: settings.midiEnabled ? ["#1 12:00:00.100Z B0 66 7F  CC 102 = 127 (Group 1)  [Verse]", "#2 12:00:00.100Z B0 67 00  CC 103 = 0 (Group 2)  [Verse]", "#3 12:00:00.101Z 90 05 7F  Note 5 on (Bank 1, autoloop 6)  [Verse]", "#4 12:00:00.101Z 80 05 00  Note 5 off (Bank 1, autoloop 6)  [Verse]"] : [],
+    index: { building: q.get("state") === "preparing" || Date.now() < indexUntil, entries: 48213, millis: 410 },
     lightingPaused: settings.lightingPaused, lightingSkipped: !settings.lightingPaused && settings.skipScriptedTracks !== false && decks[0].scripted, lastError: "", saveWarning: "", warning: q.has("warn") ? "djay library database not found at /fake/path" : "",
   };
 }
@@ -43,6 +45,7 @@ const commands = {
   start_bridge: ({ settings: s }) => { settings = s; running = true; t0 = Date.now(); emit(); },
   stop_bridge: () => { running = false; emit(); },
   export_soundswitch_mapping: () => "/fake/Desktop/OSC-to-OS2L-Bridge-SoundSwitch-mapping/7ce5eb8b689a957b8032d703a1ace534.dat",
+  rebuild_library_index: () => { indexUntil = Date.now() + 1500; emit(); },
   get_status: () => snapshot(),
 };
 

@@ -10,7 +10,7 @@
   import { DEFAULTS, validate, levelError, bpmRangesError } from "./validate.js";
   import { SECTIONS, sectionColor } from "./sections.js";
 
-  let { settings = $bindable(), running, saveWarning = "", midiLog = [], onback } = $props();
+  let { settings = $bindable(), running, saveWarning = "", midiLog = [], index = { building: false, entries: 0, millis: 0 }, onback } = $props();
 
   let saved = $state(false);
   let saveError = $state("");
@@ -351,6 +351,16 @@
             <p id="offset-help" class="help" class:err={errors.lightOffsetMs}>{errors.lightOffsetMs || "Negative sends beats earlier (lights lagging the music); positive delays them (lights ahead, e.g. slow speakers). Section changes can only be delayed: negative values leave them as they are. Applies immediately."}</p>
           </div>
         </div>
+      </div>
+      <h2>Library</h2>
+      <div class="card">
+        <div class="row2">
+          <button onclick={() => invoke("rebuild_library_index")} disabled={!running || index.building}>Rebuild library index</button>
+          <div class="ctl">
+            <p class="help" role="status">{index.building ? "Indexing..." : running && index.entries ? `Indexed ${index.entries.toLocaleString()} tracks in ${(index.millis / 1000).toFixed(1)} s` : ""}</p>
+          </div>
+        </div>
+        <p class="help">Use this after adding tracks to djay while the bridge is running. Streaming tracks don't need it.</p>
       </div>
       {#if running}<p class="lock">Stop the bridge to change the settings below. Changes apply the next time it starts.</p>{/if}
       <fieldset class="plain" disabled={running}>
