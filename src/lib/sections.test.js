@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { sectionColor, textColor } from "./sections.js";
+import { sectionColor, pillColors } from "./sections.js";
 
 const NAMES = ["Intro", "Outro", "Verse", "Pre-Chorus", "Chorus", "Post-Chorus", "Bridge", "Break", "Instrumental", "Groove", "Breakdown", "Buildup", "Drop", "Trim"];
 
@@ -35,9 +35,16 @@ describe("overrides", () => {
   });
 });
 
-describe("textColor", () => {
-  it("uses dark text on light colors and white on dark ones", () => {
-    for (const c of ["#fddd06", "#f2b50a", "#0de486", "#0bddf3", "#f17906", "#d2466e", "#017efd", "#039771"]) expect(textColor(c)).toBe("#111");
-    for (const c of ["#694dfd"]) expect(textColor(c)).toBe("#fff");
+describe("pillColors", () => {
+  const L = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((a, v, i) => a + v * [0.2126, 0.7152, 0.0722][i], 0);
+  const ratio = ({ bg, fg }) => { const a = L(bg), b = L(fg === "#fff" ? "#ffffff" : "#111111"); return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05); };
+  it("keeps light fills with dark text and darkens mid-tones under white text", () => {
+    expect(pillColors("#fddd06")).toEqual({ bg: "#fddd06", fg: "#111" });
+    expect(pillColors("#d2466e").fg).toBe("#fff");
+    expect(pillColors("#d2466e").bg).not.toBe("#d2466e");
+    expect(pillColors("#694dfd")).toEqual({ bg: "#694dfd", fg: "#fff" });
+  });
+  it("always reaches 4.5:1", () => {
+    for (const c of ["#b455ad", "#d2466e", "#0c7af9", "#039771", "#c26401", "#9369bc", "#708195", "#eb143a", "#e27d0b", "#16a0c0", "#7f7f86"]) expect(ratio(pillColors(c))).toBeGreaterThanOrEqual(4.5);
   });
 });

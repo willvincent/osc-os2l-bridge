@@ -12,13 +12,19 @@ export function sectionColor(name, overrides) {
   return COLORS[key];
 }
 
-// Pill text: white unless it would have under 4.5:1 contrast (the text is 12px, so the normal-text ratio), then near-black.
-export function textColor(bg) {
-  const [r, g, b] = [1, 3, 5]
-    .map((i) => parseInt(bg.slice(i, i + 2), 16) / 255)
-    .map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
-  const l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-  return 1.05 / (l + 0.05) >= 4.5 ? "#fff" : "#111";
+// Pill colours for 12px text (needs 4.5:1). Light colors keep their fill with dark text; mid-tones, where neither
+// black nor white reads well, get white text on a darkened fill.
+const lum = (hex) => {
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+const hex2 = (n) => Math.round(n).toString(16).padStart(2, "0");
+
+export function pillColors(bg) {
+  if ((lum(bg) + 0.05) / 0.0722 >= 6) return { bg, fg: "#111" }; // 0.0722 = lum(#111) + 0.05 (rounded)
+  let c = bg;
+  for (let f = 1; lum(c) > 0.183 && f > 0; f -= 0.05) c = "#" + [1, 3, 5].map((i) => hex2(parseInt(bg.slice(i, i + 2), 16) * f)).join(""); // 0.183 = white at 4.5:1
+  return { bg: c, fg: "#fff" };
 }
 
 // Canonical names, same list as SECTIONS in src-tauri/src/settings.rs.

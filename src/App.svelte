@@ -5,7 +5,7 @@
   import Settings from "./lib/Settings.svelte";
   import { DEFAULTS, validate } from "./lib/validate.js";
   import { pruneDismissed } from "./lib/notices.js";
-  import { sectionColor, textColor } from "./lib/sections.js";
+  import { sectionColor, pillColors } from "./lib/sections.js";
   import { mixerOrder, pct } from "./lib/mixer.js";
 
   let settings = $state(structuredClone(DEFAULTS));
@@ -191,7 +191,7 @@
           <article class="deck edge" class:playing={d.playing} style={c ? `--edge: ${c}` : undefined} aria-label="Deck {d.deck}">
             <div class="row">
               <span class="num">Deck {d.deck}</span>
-              {#if d.section}<span class="section" style={c ? `background: ${c}; color: ${textColor(c)}` : undefined} title="TrackSense section">{d.section}</span>{/if}
+              {#if d.section}<span class="section" style={c ? (({ bg, fg }) => `background: ${bg}; color: ${fg}`)(pillColors(c)) : undefined} title="TrackSense section">{d.section}</span>{/if}
               {#if d.scripted}<span class="section" title="SoundSwitch script detected (SOUNDSWITCH_ID tag)">Scripted</span>{/if}
               {#if d.driving}{@const held = settings.midiEnabled && (status.lightingPaused || status.lightingSkipped)}<span class="section driving" class:held title="This deck drives the beat clock and MIDI section lighting.">{held ? "Driving lights (MIDI paused)" : "Driving lights"}</span>{/if}
               <span class="play">{d.playing ? "Playing" : "Paused"}</span>
