@@ -2453,6 +2453,7 @@ name = "osc-os2l-bridge"
 version = "0.5.0"
 dependencies = [
  "bridge",
+ "libloading 0.8.9",
  "midir",
  "os2l",
  "plist",

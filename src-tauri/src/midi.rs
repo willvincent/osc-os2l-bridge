@@ -97,14 +97,22 @@ pub fn open() -> Result<Sink, String> {
     Ok(Box::new(Port(conn)))
 }
 
-/// Windows has no API for a program to create a MIDI port (midir has no `create_virtual` there), so connect to
-/// a port the user made with a virtual-MIDI driver such as loopMIDI, named `PORT_NAME`. SoundSwitch then
-/// reads the other end of it.
+/// Windows: an app cannot create a MIDI port without a driver. If the teVirtualMIDI driver (installed with
+/// loopMIDI) is present we create the port ourselves through its DLL, loaded at run time so the app starts
+/// without it; otherwise we connect to a port named `PORT_NAME` made by hand in loopMIDI.
 #[cfg(windows)]
 pub fn open() -> Result<Sink, String> {
     if cfg!(test) {
         panic!("tests must not open a real MIDI port");
     }
+    match TePort::create() {
+        Ok(p) => Ok(Box::new(p)),
+        Err(te) => open_existing().map_err(|e| format!("{e} (driver: {te})")),
+    }
+}
+
+#[cfg(windows)]
+fn open_existing() -> Result<Sink, String> {
     let out = midir::MidiOutput::new(PORT_NAME).map_err(|e| e.to_string())?;
     let port = out
         .ports()
@@ -112,11 +120,87 @@ pub fn open() -> Result<Sink, String> {
         .find(|p| out.port_name(p).is_ok_and(|n| n.starts_with(PORT_NAME)))
         .ok_or_else(|| {
             format!(
-                "No MIDI port named \"{PORT_NAME}\". Windows cannot create one: install loopMIDI, add a port with that exact name, then save the MIDI settings again"
+                "No MIDI port for SoundSwitch. Install loopMIDI (it includes the needed driver) and restart the app, or add a loopMIDI port named \"{PORT_NAME}\""
             )
         })?;
     let conn = out.connect(&port, PORT_NAME).map_err(|e| e.to_string())?;
     Ok(Box::new(Port(conn)))
+}
+
+/// A port created through teVirtualMIDI64.dll (`virtualMIDICreatePortEx2` / `SendData` / `ClosePort`).
+#[cfg(windows)]
+struct TePort {
+    port: *mut std::ffi::c_void,
+    send: unsafe extern "system" fn(*mut std::ffi::c_void, *const u8, u32) -> i32,
+    close: unsafe extern "system" fn(*mut std::ffi::c_void),
+    _lib: libloading::Library, // keeps the function pointers valid
+}
+
+// SAFETY: the driver handle is only used from the one thread that owns the sink at a time.
+#[cfg(windows)]
+unsafe impl Send for TePort {}
+
+#[cfg(windows)]
+impl TePort {
+    fn create() -> Result<Self, String> {
+        type Create = unsafe extern "system" fn(
+            *const u16,
+            *const std::ffi::c_void,
+            usize,
+            u32,
+            u32,
+        ) -> *mut std::ffi::c_void;
+        // SAFETY: loads the vendor DLL and resolves its documented exports with their documented signatures.
+        unsafe {
+            let lib = libloading::Library::new("teVirtualMIDI64.dll")
+                .map_err(|_| "teVirtualMIDI driver not installed".to_string())?;
+            let create: Create = *lib
+                .get::<Create>(b"virtualMIDICreatePortEx2")
+                .map_err(|e| e.to_string())?;
+            let send = *lib
+                .get::<unsafe extern "system" fn(*mut std::ffi::c_void, *const u8, u32) -> i32>(
+                    b"virtualMIDISendData",
+                )
+                .map_err(|e| e.to_string())?;
+            let close = *lib
+                .get::<unsafe extern "system" fn(*mut std::ffi::c_void)>(b"virtualMIDIClosePort")
+                .map_err(|e| e.to_string())?;
+            let name: Vec<u16> = PORT_NAME.encode_utf16().chain([0]).collect();
+            // No callback: we only send. Flags 0 = raw bytes, no parsing. 65535 = max sysex size.
+            let port = create(name.as_ptr(), std::ptr::null(), 0, 65535, 0);
+            if port.is_null() {
+                return Err("the driver refused to create the port".into());
+            }
+            Ok(TePort { port, send, close, _lib: lib })
+        }
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        // SAFETY: `port` is live until Drop; the slice outlives the call.
+        unsafe { (self.send)(self.port, bytes.as_ptr(), bytes.len() as u32) };
+    }
+}
+
+#[cfg(windows)]
+impl Drop for TePort {
+    fn drop(&mut self) {
+        // SAFETY: closes the port exactly once, before `_lib` unloads.
+        unsafe { (self.close)(self.port) };
+    }
+}
+
+#[cfg(windows)]
+impl MidiSink for TePort {
+    fn cc(&mut self, cc: u8, value: u8) {
+        self.write(&[0xB0, cc, value]);
+    }
+    fn note(&mut self, ch: u8, note: u8, on: bool) {
+        self.write(&[
+            (if on { 0x90 } else { 0x80 }) | ch,
+            note,
+            if on { 127 } else { 0 },
+        ]);
+    }
 }
 
 /// (autoloop bank 1-4, CC value per group, allowed autoloops as a bit mask with 0 = all 32)

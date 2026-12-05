@@ -25,6 +25,9 @@ os2l = { path = "../crates/os2l" }
 translator = { path = "../crates/translator" }
 midir = "0.11.2"
 
+[target.'cfg(windows)'.dependencies]
+libloading = "0.8"
+
 [dev-dependencies]
 rosc = "0.11"
 rusqlite = { version = "0.37", features = ["bundled"] }
