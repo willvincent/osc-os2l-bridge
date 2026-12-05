@@ -31,7 +31,7 @@ Leave the "djay library database" setting empty. The bridge then reads `%USERPRO
 
 Only needed for Settings > MIDI > "Send MIDI on section change". Windows programs cannot create a MIDI port without a driver, so the bridge uses the **teVirtualMIDI driver**, which comes with loopMIDI.
 
-1. Download and install **loopMIDI** from https://www.tobias-erichsen.de/software/loopmidi.html (free for personal use; see its licence for other uses). Restart the PC if the installer asks.
+1. Download and install **loopMIDI** from https://www.tobias-erichsen.de/software/loopmidi.html (check its page for licence terms). Restart the PC if the installer asks.
 2. You do **not** need to create a port or leave loopMIDI running. Just start the bridge app with the MIDI setting on: it creates a port named `OSC to OS2L Bridge` itself.
 3. In SoundSwitch > Settings > MIDI, enable the input named `OSC to OS2L Bridge`.
 4. Use Settings > MIDI > **Export SoundSwitch mapping** in the bridge, and follow the on-screen steps (on Windows the SoundSwitch project folder is usually under Documents > SoundSwitch).

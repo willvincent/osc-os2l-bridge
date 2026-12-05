@@ -127,6 +127,9 @@ fn open_existing() -> Result<Sink, String> {
     Ok(Box::new(Port(conn)))
 }
 
+/// shortcut: the export names, signatures and flags are from memory, not the SDK header (its terms forbid
+/// redistributing software linked to the SDK, so we only load the DLL the user's own driver install provides);
+/// verify on real Windows, and get Tobias Erichsen's clearance before bundling the driver.
 /// A port created through teVirtualMIDI64.dll (`virtualMIDICreatePortEx2` / `SendData` / `ClosePort`).
 #[cfg(windows)]
 struct TePort {
