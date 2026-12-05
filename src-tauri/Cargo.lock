@@ -2450,7 +2450,7 @@ dependencies = [
 
 [[package]]
 name = "osc-os2l-bridge"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "bridge",
  "libloading 0.8.9",
