@@ -146,6 +146,9 @@
           <p class="sub">{subline(status)}</p>
         </div>
       </div>
+      <button class="primary startstop" class:stop={status.running} onclick={toggle} disabled={busy || !loaded || (!status.running && invalid)}>
+        {status.running ? "Stop" : "Start"}
+      </button>
       <button class="icon ghost" bind:this={gear} onclick={() => (view = "settings")} aria-label="Settings">
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" /></svg>
       </button>
@@ -157,9 +160,6 @@
       </button>
     {/if}
 
-    <button class="primary big" class:stop={status.running} onclick={toggle} disabled={busy || !loaded || (!status.running && invalid)}>
-      {status.running ? "Stop" : "Start"}
-    </button>
     {#if invalid && !status.running}
       <p class="hint">Some settings need attention. <button class="link" onclick={() => (view = "settings")}>Open settings</button></p>
     {/if}
@@ -187,10 +187,11 @@
     {#if status.running && gotOsc && shownDecks.length}
       <section class="decks" aria-label="Decks">
         {#each shownDecks as d (d.deck)}
-          <article class="deck" class:playing={d.playing} aria-label="Deck {d.deck}">
+          {@const c = sectionColor(d.section, status.sectionColors)}
+          <article class="deck edge" class:playing={d.playing} style={c ? `--edge: ${c}` : undefined} aria-label="Deck {d.deck}">
             <div class="row">
               <span class="num">Deck {d.deck}</span>
-              {#if d.section}{@const c = sectionColor(d.section, status.sectionColors)}<span class="section" style={c ? `background: ${c}; color: ${textColor(c)}` : undefined} title="TrackSense section">{d.section}</span>{/if}
+              {#if d.section}<span class="section" style={c ? `background: ${c}; color: ${textColor(c)}` : undefined} title="TrackSense section">{d.section}</span>{/if}
               {#if d.scripted}<span class="section" title="SoundSwitch script detected (SOUNDSWITCH_ID tag)">Scripted</span>{/if}
               {#if d.driving}{@const held = settings.midiEnabled && (status.lightingPaused || status.lightingSkipped)}<span class="section driving" class:held title="This deck drives the beat clock and MIDI section lighting.">{held ? "Driving lights (MIDI paused)" : "Driving lights"}</span>{/if}
               <span class="play">{d.playing ? "Playing" : "Paused"}</span>
@@ -240,7 +241,7 @@
 <style>
   main { display: grid; gap: var(--s3); max-width: 520px; margin: 0 auto; }
   h1, p { margin: 0; }
-  .top { display: flex; align-items: flex-start; gap: var(--s3); }
+  .top { display: flex; align-items: center; gap: var(--s3); }
   .state { flex: 1; min-width: 0; display: flex; gap: var(--s3); align-items: center; padding: var(--s2) 0; }
   .txt { min-width: 0; overflow-wrap: anywhere; }
   h1 { font-size: 24px; line-height: 1.2; }
@@ -248,31 +249,32 @@
   .dot { width: 14px; height: 14px; border-radius: 50%; background: var(--muted); flex: none; }
   .connected .dot { background: var(--ok); }
   .preparing .dot, .searching .dot, .reconnecting .dot { background: var(--warn); }
-  .big { width: 100%; padding: var(--s3) var(--s4); font-size: 16px; }
+  .startstop { min-width: 96px; }
   .primary.stop { background: var(--card); color: var(--text); border-color: var(--muted); }
   .lighting { width: 100%; }
   .lighting.paused { border-color: var(--warn); color: var(--warn); font-weight: 600; }
   .hint { color: var(--muted); font-size: 13px; }
-  .notice { display: flex; gap: var(--s2); align-items: flex-start; padding: var(--s2) var(--s3); border-radius: var(--r); border: 1px solid var(--line); border-left-width: 4px; background: var(--card); }
+  .notice { display: flex; gap: var(--s2); align-items: flex-start; padding: var(--s2) var(--s3); border-radius: var(--r); border: 0; border-left: 4px solid var(--line); background: var(--card); }
   .notice.error { border-left-color: var(--bad); }
   .notice.warn { border-left-color: var(--warn); }
-  .notice.info { border-left-color: var(--accent); }
+  .notice.info { border-left-color: var(--muted); }
   .body { flex: 1; min-width: 0; }
   .notice details { margin-top: var(--s1); font-size: 12px; color: var(--muted); }
   .notice summary { cursor: pointer; }
   .raw { overflow-wrap: anywhere; font-family: ui-monospace, monospace; margin-top: var(--s1); }
-  .x { padding: 0 var(--s2); font-size: 20px; line-height: 1.2; }
+  .x { min-width: 28px; min-height: 28px; padding: 0 var(--s2); font-size: 20px; line-height: 1.2; }
   .strip { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s4); font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
   .decks { display: grid; gap: var(--s2); }
   .deck { background: var(--card); border: 1px solid var(--line); border-radius: var(--r2); padding: var(--s2) var(--s3); display: grid; gap: 2px; min-width: 0; }
-  .deck.playing { border-color: var(--ok); }
+  .deck.edge { border-left: 4px solid color-mix(in srgb, var(--edge, var(--line)) 45%, transparent); }
+  .deck.edge.playing { border-left-color: var(--edge, var(--line)); }
   .row { display: flex; justify-content: flex-start; align-items: center; gap: var(--s2); }
   .row .play { margin-left: auto; }
   .small { justify-content: space-between; }
   .num { font-size: 12px; font-weight: 600; color: var(--muted); }
-  .section { font-size: 11px; line-height: 1.2; padding: 0 var(--s2); border-radius: 999px; background: var(--line); color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-  .section.driving { background: var(--accent); color: #fff; }
-  .section.driving.held { background: var(--line); color: var(--muted); }
+  .section { font-size: 12px; line-height: 1.2; padding: 0 var(--s2); border-radius: 999px; background: var(--line); color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .section.driving { background: var(--line); color: var(--text); font-weight: 600; }
+  .section.driving.held { background: transparent; color: var(--muted); border: 1px dashed var(--muted); }
   .play { font-size: 12px; color: var(--muted); }
   .playing .play { color: var(--ok); font-weight: 600; }
   .title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -280,7 +282,7 @@
   .small { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
   .small .ok { color: var(--ok); }
   .small .warn { color: var(--warn); }
-  .small .approx { color: var(--accent); }
+  .small .approx { color: var(--warn); }
   .pos { height: 4px; background: var(--line); border-radius: 2px; overflow: hidden; margin-top: var(--s1); }
   .pos span { display: block; height: 100%; background: var(--accent); }
   .mixer { gap: var(--s2); }
@@ -294,5 +296,5 @@
   .line::before { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 2px; margin-top: -1px; background: var(--muted); border-radius: 1px; }
   .line.dim::before { background: var(--line); }
   .tick { position: absolute; top: 0; bottom: 0; width: 3px; margin-left: -1.5px; border-radius: 2px; background: var(--accent); }
-  .empty { padding: var(--s5) var(--s4); text-align: center; color: var(--muted); border: 1px dashed var(--line); border-radius: var(--r2); }
+  .empty { padding: var(--s5) var(--s4); text-align: center; color: var(--muted); }
 </style>

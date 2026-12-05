@@ -12,13 +12,13 @@ export function sectionColor(name, overrides) {
   return COLORS[key];
 }
 
-// Pill text: white unless it would have under 3:1 contrast (WCAG large-text minimum), then near-black.
+// Pill text: white unless it would have under 4.5:1 contrast (the text is 12px, so the normal-text ratio), then near-black.
 export function textColor(bg) {
   const [r, g, b] = [1, 3, 5]
     .map((i) => parseInt(bg.slice(i, i + 2), 16) / 255)
     .map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
   const l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-  return 1.05 / (l + 0.05) >= 3 ? "#fff" : "#111";
+  return 1.05 / (l + 0.05) >= 4.5 ? "#fff" : "#111";
 }
 
 // Canonical names, same list as SECTIONS in src-tauri/src/settings.rs.

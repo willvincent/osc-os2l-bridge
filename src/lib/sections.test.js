@@ -37,7 +37,7 @@ describe("overrides", () => {
 
 describe("textColor", () => {
   it("uses dark text on light colors and white on dark ones", () => {
-    for (const c of ["#fddd06", "#f2b50a", "#0de486", "#0bddf3", "#f17906"]) expect(textColor(c)).toBe("#111");
-    for (const c of ["#694dfd", "#d2466e", "#017efd", "#039771"]) expect(textColor(c)).toBe("#fff");
+    for (const c of ["#fddd06", "#f2b50a", "#0de486", "#0bddf3", "#f17906", "#d2466e", "#017efd", "#039771"]) expect(textColor(c)).toBe("#111");
+    for (const c of ["#694dfd"]) expect(textColor(c)).toBe("#fff");
   });
 });

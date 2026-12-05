@@ -6,6 +6,7 @@
 <script>
   import { invoke } from "@tauri-apps/api/core";
   import { onMount, onDestroy } from "svelte";
+  import { getCurrentWindow } from "@tauri-apps/api/window";
   import Segmented from "./Segmented.svelte";
   import { DEFAULTS, validate, levelError, bpmRangesError } from "./validate.js";
   import { SECTIONS, sectionColor } from "./sections.js";
@@ -120,6 +121,10 @@
     tab = lastTab = id;
     if (focus) tabBtns[TABS.findIndex((t) => t.id === id)]?.focus();
   }
+  // Native title tracks the pane; the browser dev-mock has no window, so failures are ignored.
+  const setTitle = (t) => { try { getCurrentWindow().setTitle(t)?.catch?.(() => {}); } catch {} };
+  $effect(() => setTitle(`Settings – ${TABS.find((t) => t.id === tab).label}`));
+  onDestroy(() => setTitle("OSC to OS2L Bridge"));
   function tabKey(e) {
     const i = TABS.findIndex((t) => t.id === tab);
     const to = { ArrowRight: (i + 1) % TABS.length, ArrowLeft: (i + TABS.length - 1) % TABS.length, Home: 0, End: TABS.length - 1 }[e.key];
@@ -221,27 +226,32 @@
             <input type="checkbox" bind:checked={settings.lightingPaused} onchange={commit} />
             <span>Pause MIDI lighting</span>
           </label>
-          <p class="help">Pause by hand, e.g. for a scripted track the bridge can't detect; MIDI lighting overrides SoundSwitch scripts, even with its "override scripted tracks" setting off. Also available on the main screen. The port stays open for MIDI learn.</p>
+          <p class="help">Pause by hand, e.g. for a scripted track the bridge can't detect.</p>
+          <details class="more"><summary>More</summary><p class="help">MIDI lighting overrides SoundSwitch scripts, even with its "override scripted tracks" setting off. Also available on the main screen. The port stays open for MIDI learn.</p></details>
           <label class="check">
             <input type="checkbox" bind:checked={settings.skipScriptedTracks} onchange={commit} />
             <span>Leave scripted tracks to their script</span>
           </label>
-          <p class="help">When on, the bridge sends no MIDI lighting while the deck driving the lights is playing a SoundSwitch-scripted track (detected by SoundSwitch's SOUNDSWITCH_ID tag in the file). When off, MIDI lighting also runs over scripted tracks.</p>
+          <p class="help">When on, the bridge sends no MIDI lighting while the driving deck plays a SoundSwitch-scripted track.</p>
+          <details class="more"><summary>More</summary><p class="help">The track is detected by SoundSwitch's SOUNDSWITCH_ID tag in the file. When off, MIDI lighting also runs over scripted tracks.</p></details>
         {/if}
         {#if settings.midiEnabled}
           <p class="port">Port: <strong>OSC to OS2L Bridge</strong></p>
         {:else}
-          <p class="help">When the driving deck's TrackSense section changes, the bridge can pick an autoloop bank and set group intensity levels in SoundSwitch. Turn this on to create the MIDI port.</p>
+          <p class="help">Turn this on to create the MIDI port.</p>
+          <details class="more"><summary>More</summary><p class="help">When the driving deck's TrackSense section changes, the bridge can pick an autoloop bank and set group intensity levels in SoundSwitch.</p></details>
         {/if}
       </div>
 
       <h2>SoundSwitch mapping</h2>
       <div class="card">
-        <p class="help">Writes a ready-made SoundSwitch MIDI mapping for autoloops 1-128 (notes 0-127) and Group Intensity 1-4 (CC 102-105) and Override Scripted Tracks (note 0 on channel 2). Experimental: based on SoundSwitch's undocumented file format.</p>
+        <p class="help">Writes a ready-made SoundSwitch MIDI mapping. Experimental: based on SoundSwitch's undocumented file format.</p>
+        <details class="more"><summary>More</summary><p class="help">The mapping covers autoloops 1-128 (notes 0-127), Group Intensity 1-4 (CC 102-105) and Override Scripted Tracks (note 0 on channel 2).</p></details>
         <div class="btns"><button onclick={exportMapping}>Export SoundSwitch mapping</button></div>
         {#if exportErr}<p class="help err" role="alert">{exportErr}</p>{/if}
         {#if exportPath}
           <p class="help">Written to {exportPath}</p>
+          <details class="more"><summary>How to install the mapping</summary>
           <ol class="steps">
             <li>Quit SoundSwitch.</li>
             <li>Open your SoundSwitch project's folder (Music > SoundSwitch on macOS, Documents > SoundSwitch on Windows). On macOS right click the .ssproj package > Show Package Contents. Then open recordable.</li>
@@ -249,8 +259,9 @@
             <li>Copy the exported file there, replacing it.</li>
             <li>Start SoundSwitch. Notes 0-127 and Group CCs 102-105 should show as mapped. If it doesn't load, re-run the export with SoundSwitch closed.</li>
           </ol>
+          </details>
         {/if}
-        <p class="help err">Warning: the file replaces SoundSwitch's whole MIDI mapping store for that project. Mappings for other MIDI controllers in it are lost unless you back them up (the bridge does not merge). If SoundSwitch doesn't pick it up, restore your backup.</p>
+        <p class="help err">Replaces SoundSwitch's whole MIDI mapping for that project. Back up the existing file first.</p>
       </div>
 
       {#if settings.midiEnabled}
@@ -276,6 +287,7 @@
           {#each settings.bpmRanges ?? [] as r, i}<option value={i}>{rangeLabel(r)}</option>{/each}
         </select>
         <button class="small" onclick={addRange}>Add BPM range</button>
+        <button class="small" onclick={resetSections}>Reset to defaults</button>
       </div>
       {#if idx >= 0}
         {@const r = settings.bpmRanges[idx]}
@@ -292,13 +304,10 @@
       {/if}
       <p class="help">Ranges apply by tempo; any other BPM uses the default table.</p>
       {#if errors.bpmRanges}<p class="help err" role="alert">{errors.bpmRanges} This range is not saved until it is valid.</p>{/if}
-      <div class="toolbar">
-        <p class="help">Bank N plays a random autoloop from bank N (32 autoloops each): 1 Dynamic, 2 Upbeat, 3 Smooth, 4 Random. Blank sends nothing. Uses the deck that drives the beat clock.</p>
-        <button class="small" onclick={resetSections}>Reset to defaults</button>
-      </div>
+      <p class="help">Bank N plays a random autoloop from bank N (32 autoloops each): 1 Dynamic, 2 Upbeat, 3 Smooth, 4 Random. Blank sends nothing. Uses the deck that drives the beat clock. G1–G4 are group intensity levels in percent.</p>
       <div class="table">
         <table>
-          <thead><tr><th scope="col">Section</th><th scope="col">Bank</th>{#each [1, 2, 3, 4] as g}<th scope="col">G{g} <span class="unit">%</span></th>{/each}</tr></thead>
+          <thead><tr><th scope="col">Section</th><th scope="col">Bank</th>{#each [1, 2, 3, 4] as g}<th scope="col" title="Group {g} intensity (%)" aria-label="Group {g} intensity (%)">G{g}</th>{/each}</tr></thead>
           {#each SECTIONS as name}
             <tbody>
               <tr class:grouped={bank(name) !== null}>
@@ -348,7 +357,8 @@
           <div class="ctl">
             <span class="unit"><input id="offset" type="number" inputmode="numeric" min="-200" max="500" step="5" bind:value={settings.lightOffsetMs} onchange={commit}
               aria-invalid={!!errors.lightOffsetMs} aria-describedby="offset-help" class="narrow" /> ms</span>
-            <p id="offset-help" class="help" class:err={errors.lightOffsetMs}>{errors.lightOffsetMs || "Negative sends beats earlier (lights lagging the music); positive delays them (lights ahead, e.g. slow speakers). Section changes can only be delayed: negative values leave them as they are. Applies immediately."}</p>
+            <p id="offset-help" class="help" class:err={errors.lightOffsetMs}>{errors.lightOffsetMs || "Negative sends beats earlier, positive delays them."}</p>
+            {#if !errors.lightOffsetMs}<details class="more"><summary>More</summary><p class="help">Negative suits lights lagging the music; positive suits lights ahead (e.g. slow speakers). Section changes can only be delayed: negative values leave them as they are. Applies immediately.</p></details>{/if}
           </div>
         </div>
       </div>
@@ -387,7 +397,8 @@
             <input type="checkbox" bind:checked={settings.placeholderPaths} onchange={commit} />
             <span>Send a placeholder file path for tracks without a local file</span>
           </label>
-          <p class="help">SoundSwitch may treat a deck with no file path as empty and not play autoloops for it. The bridge sends a made-up path for streaming tracks (and any track it can't find on disk) so SoundSwitch plays lights normally. SoundSwitch will log that the file isn't found. Turn off if it causes problems. Applies the next time the bridge starts.</p>
+          <p class="help">SoundSwitch may treat a deck with no file path as empty and skip autoloops for it.</p>
+          <details class="more"><summary>More</summary><p class="help">The bridge sends a made-up path for streaming tracks (and any track it can't find on disk) so SoundSwitch plays lights normally. SoundSwitch will log that the file isn't found. Turn off if it causes problems. Applies the next time the bridge starts.</p></details>
         </div>
         <h2>Library matching</h2>
         <div class="card">
@@ -395,7 +406,8 @@
             <input type="checkbox" bind:checked={settings.titleLengthMatch} onchange={commit} />
             <span>Match by title and length when the artist differs</span>
           </label>
-          <p class="help">Last resort when no track matches title and artist: use the one file with the same title and a length within half a second. The deck card shows "Approximate match". Never used when several files fit. Applies the next time the bridge starts.</p>
+          <p class="help">Last resort when no track matches title and artist: use the one file with the same title and a similar length.</p>
+          <details class="more"><summary>More</summary><p class="help">The length must be within half a second. The deck card shows "Approximate match". Never used when several files fit. Applies the next time the bridge starts.</p></details>
         </div>
         <h2>Startup</h2>
         <div class="card">
@@ -418,10 +430,10 @@
   .bar h1 { flex: 1; font-size: 18px; margin: 0; }
   .saved { color: var(--ok); font-size: 13px; min-width: 48px; text-align: right; }
 
-  .tabs { display: flex; gap: var(--s1); border-bottom: 1px solid var(--line); }
-  .tabs button { border: 0; border-bottom: 2px solid transparent; border-radius: var(--r) var(--r) 0 0; background: none; color: var(--muted); padding: var(--s2) var(--s3); margin-bottom: -1px; }
-  .tabs button:hover { color: var(--text); background: var(--card); }
-  .tabs button[aria-selected="true"] { color: var(--text); font-weight: 600; border-bottom-color: var(--accent); }
+  .tabs { display: inline-flex; align-self: center; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: var(--r); background: var(--bg); }
+  .tabs button { border: 0; border-radius: calc(var(--r) - 2px); background: none; color: var(--muted); padding: 6px 14px; }
+  .tabs button:hover { color: var(--text); }
+  .tabs button[aria-selected="true"] { background: var(--card); color: var(--text); font-weight: 600; box-shadow: 0 0 0 1px var(--line); }
 
   /* The tab body is the only scroller; header and tab bar stay put. */
   .tabpanel { flex: 1; min-height: 0; overflow-y: auto; padding: var(--s2) 2px var(--s4); }
@@ -456,17 +468,21 @@
   .port strong { color: var(--text); font-weight: 600; }
   .lock { margin: 0; padding: var(--s2) var(--s3); border-radius: var(--r); background: var(--card); border: 1px dashed var(--line); color: var(--muted); }
 
+  .more { font-size: 12px; color: var(--muted); }
+  .more summary { cursor: pointer; }
+  .more .help, .more .steps { margin-top: var(--s1); }
+  .card > .more { margin-top: calc(-1 * var(--s3)); }
+  .check + .help + .more { padding-left: calc(16px + var(--s2)); }
   .steps { margin: 0; padding-left: 1.4em; display: grid; gap: var(--s1); color: var(--muted); }
   .log { margin: 0; padding: 0; list-style: none; font: 11px/1.5 ui-monospace, monospace; color: var(--muted); overflow-wrap: anywhere; }
   .btns { display: flex; flex-wrap: wrap; gap: var(--s2); }
-  .btns button { min-width: 3.25em; padding: var(--s1) var(--s3); background: var(--bg); }
+  .btns button { min-height: 28px; min-width: 3.25em; padding: var(--s1) var(--s3); background: var(--bg); }
   .btns button:hover { border-color: var(--accent); }
 
   .off { padding: var(--s2) var(--s3); border-radius: var(--r); background: var(--card); border: 1px dashed var(--line); }
   .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s4); }
   .toolbar input.narrow { width: 6em; }
-  .toolbar .help { flex: 1; }
-  .small { padding: var(--s1) var(--s3); white-space: nowrap; }
+  .small { min-height: 28px; padding: var(--s1) var(--s3); white-space: nowrap; }
   .small:hover { border-color: var(--accent); }
 
   /* No scroll of its own: the tab body scrolls, so the sticky header sticks to it. clip keeps the corners round. */
