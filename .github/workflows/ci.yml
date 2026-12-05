@@ -49,12 +49,11 @@ jobs:
         with:
           workspaces: src-tauri -> target
       - run: npm ci
-      - run: npx tauri build
+      - run: npx tauri build --bundles nsis
       - name: Zip installers with the Windows instructions
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force release | Out-Null
-          Copy-Item src-tauri/target/release/bundle/msi/*.msi release/
           Copy-Item src-tauri/target/release/bundle/nsis/*-setup.exe release/
           Copy-Item windows/INSTALL-WINDOWS.md release/
           Compress-Archive -Path release/* -DestinationPath OSC-to-OS2L-Bridge-windows-x64.zip

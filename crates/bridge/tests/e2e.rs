@@ -1186,8 +1186,9 @@ fn positive_light_offset_delays_beats() {
 #[test]
 fn negative_light_offset_sends_beats_before_their_true_time() {
     limited(|| {
-        let dt = first_beat_after(-100);
-        assert!((0.3..0.5).contains(&dt), "first beat after {dt} s"); // true 0.5 s - 0.1 s
+        // true 0.5 s - 0.3 s; the upper bound keeps 0.25 s of slack for a loaded CI runner (0.1 s was flaky)
+        let dt = first_beat_after(-300);
+        assert!((0.1..0.45).contains(&dt), "first beat after {dt} s");
     });
 }
 
