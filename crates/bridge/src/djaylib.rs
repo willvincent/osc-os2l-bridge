@@ -62,10 +62,16 @@ pub trait PathResolver: Send + Sync {
 pub const DURATION_TOLERANCE: f64 = 1.0;
 
 pub fn default_db() -> PathBuf {
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_default();
-    home.join("Music/djay/djay Media Library.djayMediaLibrary/MediaLibrary.db")
+    // USERPROFILE is the Windows home; HOME may be unset there (or point at a git-bash home).
+    #[cfg(windows)]
+    let (var, rel) = ("USERPROFILE", "Music/djay/djay Media Library/MediaLibrary.db");
+    #[cfg(not(windows))]
+    let (var, rel) = (
+        "HOME",
+        "Music/djay/djay Media Library.djayMediaLibrary/MediaLibrary.db",
+    );
+    let home = std::env::var_os(var).map(PathBuf::from).unwrap_or_default();
+    home.join(rel)
 }
 
 fn guard<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -957,9 +963,20 @@ fn string_field(d: &[u8], name: &str) -> String {
     found
 }
 
-/// Little-endian float32 seconds in the 4 bytes before `\x08duration\0`.
+/// Little-endian seconds before `\x08duration\0`: float32 (macOS: `\x13` + 4 bytes), or float64 (Windows:
+/// `\x14`, zero padding, 8 bytes). Layout of the Windows form is inferred from a real library.
 fn duration(d: &[u8]) -> Option<f32> {
     let p = find(d, b"\x08duration\0").filter(|&p| p >= 4)?;
+    if p >= 16 {
+        let pre = &d[p - 16..p - 8];
+        if pre
+            .iter()
+            .rposition(|&b| b == 0x14)
+            .is_some_and(|i| pre[i + 1..].iter().all(|&b| b == 0))
+        {
+            return Some(f64::from_le_bytes(d[p - 8..p].try_into().ok()?) as f32);
+        }
+    }
     Some(f32::from_le_bytes(d[p - 4..p].try_into().ok()?))
 }
 
@@ -972,9 +989,14 @@ fn file_url(d: &[u8]) -> Option<PathBuf> {
         .map_or(d.len(), |e| s + e);
     let rest = &d[s..end];
     let rest = &rest[rest.iter().position(|&b| b == b'/')?..];
-    Some(PathBuf::from(
-        String::from_utf8_lossy(&unpercent(rest).0).into_owned(),
-    ))
+    let mut path = String::from_utf8_lossy(&unpercent(rest).0).into_owned();
+    // Windows URLs carry a drive as `/F:/...`; drop the root slash so it is a usable path.
+    // (A real Unix path never has a letter and colon as its first component.)
+    let b = path.as_bytes();
+    if b.len() >= 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b':' {
+        path.remove(0);
+    }
+    Some(PathBuf::from(path))
 }
 
 /// Decodes every valid %XX (a bad or short one stays literal, a decoded '%' is not decoded again);
@@ -1222,6 +1244,19 @@ mod tests {
     }
 
     #[test]
+    fn duration_float32_and_float64() {
+        let mut f32b = b"\x13".to_vec();
+        f32b.extend(156.5f32.to_le_bytes());
+        f32b.extend(b"\x08duration\0");
+        assert_eq!(duration(&f32b), Some(156.5));
+        // Windows: tag 0x14, zero padding, little-endian float64
+        let mut f64b = b"junk\x14\0\0\0\0\0\0\0".to_vec();
+        f64b.extend(156.688f64.to_le_bytes());
+        f64b.extend(b"\x08duration\0");
+        assert!((duration(&f64b).unwrap() - 156.688).abs() < 1e-3);
+    }
+
+    #[test]
     fn file_url_decoding() {
         assert_eq!(url("file:///a/It's.mp3").as_deref(), Some("/a/It's.mp3"));
         assert_eq!(url("file:///a/It%27s.mp3").as_deref(), Some("/a/It's.mp3"));
@@ -1240,6 +1275,11 @@ mod tests {
             Some("/Volumes/Some Name's SSD/Main Music/Artist - Title.mp4")
         );
         assert_eq!(url("file://localhost/a/b.mp3").as_deref(), Some("/a/b.mp3"));
+        // Windows drive URL loses the root slash
+        assert_eq!(
+            url("file:///F:/My%20Music/a.mp3").as_deref(),
+            Some("F:/My Music/a.mp3")
+        );
         // NFD accent stays decomposed: the path is never normalized
         assert_eq!(
             url("file:///a/e%CC%81.mp3").as_deref(),

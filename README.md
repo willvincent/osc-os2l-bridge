@@ -1,8 +1,7 @@
 # OSC to OS2L Bridge
 
-A small macOS app that lets djay Pro 6 drive SoundSwitch. djay Pro 6 sends its playback state as OSC over UDP. SoundSwitch only listens to a few DJ programs over OS2L, a JSON-over-TCP protocol. The bridge translates between the two, so SoundSwitch treats djay as if it were VirtualDJ.
+A small macOS and Windows app that lets djay Pro 6 drive SoundSwitch. djay Pro 6 sends its playback state as OSC over UDP. SoundSwitch only listens to a few DJ programs over OS2L, a JSON-over-TCP protocol. The bridge translates between the two, so SoundSwitch treats djay as if it were VirtualDJ.
 
-NOTE: No Windows release is available at this time, but there is nothing that should prevent the code from compiling and running on a windows system.
 
 ```
 djay Pro 6 --OSC/UDP--> OSC to OS2L Bridge --OS2L/TCP--> SoundSwitch
@@ -20,7 +19,7 @@ djay Pro 6 --OSC/UDP--> OSC to OS2L Bridge --OS2L/TCP--> SoundSwitch
 
 ## Requirements
 
-- macOS, Intel or Apple silicon (releases are a universal build; there is no Windows or Linux app).
+- macOS, Intel or Apple silicon (releases are a universal build), or Windows 10/11 x64 (installers are built by CI, unsigned: SmartScreen shows "Windows protected your PC"; choose More info > Run anyway). There is no Linux app.
 - djay Pro 6 with the pro features that unlock OSC.
 - SoundSwitch.
 
@@ -83,7 +82,7 @@ SoundSwitch matches scripts by file path. The bridge matches the title, artist a
 | Decks | 4 | 2 or 4. |
 | SoundSwitch connection | Auto-discover | **Auto-discover** finds SoundSwitch via Bonjour (`_os2l._tcp`). **Manual** takes `HOST:PORT`, for example `192.168.1.20:5000`. IPv6 goes in brackets, and a zone must be the numeric interface index, for example `[fe80::1%4]:5000`. |
 | SoundSwitch service name filter | empty | Auto-discover only. Use only a service whose name contains this text (case-insensitive). If several services are found and no filter is set, one whose name starts with "SoundSwitch" is preferred. |
-| djay library database | Automatic | Path to djay's `MediaLibrary.db`. Empty uses `~/Music/djay/djay Media Library.djayMediaLibrary/MediaLibrary.db`. |
+| djay library database | Automatic | Path to djay's `MediaLibrary.db`. Empty uses `~/Music/djay/djay Media Library.djayMediaLibrary/MediaLibrary.db` on macOS and `%USERPROFILE%\Music\djay\djay Media Library\MediaLibrary.db` on Windows. |
 | Start the bridge when the app opens | off | Auto-start. |
 
 Settings has four tabs: Connection, MIDI, Sections and Advanced. Connection and Advanced are locked while the bridge is running; their changes apply the next time you press Start. MIDI and Sections stay editable and apply immediately. They are stored in `settings.json` in the app's config folder, which macOS derives from the bundle identifier `com.willvincent.osc-os2l-bridge`.
@@ -96,7 +95,9 @@ Under each section that has a bank, "Choose loops" opens a grid of that bank's 3
 
 BPM ranges: "Add BPM range" on the Sections tab adds a copy of the default table that applies while the driving deck's tempo is in a range (From inclusive, To exclusive, either may be blank; ranges may not overlap). The tempo is the deck's current BPM, or the track's BPM when that is not reported. The table is chosen when a section message is sent (a section change, a deck handover, resuming from pause or a scripted track, or editing the current section), never by tempo changes inside a section. Any BPM outside every range uses the default table. Ranges are full copies, not merged with the default, so a section left blank in a range sends nothing while that range is in force. "Reset to defaults" on a range copies the current default table.
 
-The virtual port exists whenever the setting is on, whether or not the bridge is running: it is created when you turn the setting on (or when the app opens with it on) and removed when you turn it off or quit. If the port can't be created, a warning is shown and the next save or Start tries again. When the port opens and when the bridge starts, it briefly nudges each Group fader (one step off, then back) so SoundSwitch registers the controls immediately.
+**Windows:** Windows programs cannot create MIDI ports, so install [loopMIDI](https://www.tobias-erichsen.de/software/loopmidi.html), add a port named exactly `OSC to OS2L Bridge`, and leave loopMIDI running. The bridge connects to it (a warning appears if it's missing; save again once it exists). SoundSwitch then sees the same port as an input. Windows Firewall may ask to allow the app on first start: allow it on private networks so djay's OSC and SoundSwitch discovery get through.
+
+On macOS the virtual port exists whenever the setting is on, whether or not the bridge is running: it is created when you turn the setting on (or when the app opens with it on) and removed when you turn it off or quit. If the port can't be created, a warning is shown and the next save or Start tries again. When the port opens and when the bridge starts, it briefly nudges each Group fader (one step off, then back) so SoundSwitch registers the controls immediately.
 
 MIDI lighting would override SoundSwitch scripted tracks, even with SoundSwitch's "override scripted tracks" setting off. So by default ("Leave scripted tracks to their script" in Settings > MIDI, on) the bridge sends no MIDI while the deck driving the lights is playing a scripted track, and relights the current section when that changes. A track counts as scripted if its file has the `SOUNDSWITCH_ID` tag SoundSwitch writes; only tracks the bridge can resolve to a local file are checked (streaming tracks count as unscripted). This is a heuristic based on SoundSwitch's tag, not a documented API. Turn the option off to light over scripted tracks. You can also pause by hand with the "MIDI lighting" button on the main window (or Settings > MIDI): nothing automatic is sent while paused (the port stays open, so MIDI learn still works), and resuming re-sends the current section's levels and bank.
 
@@ -193,7 +194,7 @@ The deck card says "No library match" (hover for the reason: no match, several f
 - SoundSwitch ignores a deck level or the crossfader until it has seen it change, and djay only sends them when they move. So on each connect the bridge nudges every deck level and the crossfader slightly and then sends the current value (all decks at 100% and the crossfader centred until djay reports real values).
 - Known limits:
   - djay's section and TrackSense events are not forwarded, because SoundSwitch does not subscribe to them. The window shows each deck's current section.
-  - The section pill colors follow the section colors you set in djay. The bridge reads them (read-only) from djay's preferences file and falls back to djay's default colors. macOS may ask whether the bridge may access data from another app.
+  - The section pill colors follow the section colors you set in djay. The bridge reads them (read-only) from djay's preferences file and falls back to djay's default colors. macOS may ask whether the bridge may access data from another app. On Windows the colors are not read and djay's defaults are used.
   - Scripted-track detection relies on SoundSwitch's `SOUNDSWITCH_ID` file tag (not a documented API) and only covers tracks that resolve to a local file.
   - djay's library database format is undocumented and could change with a djay update.
   - Track lookup tries stricter comparisons first and moves on only if nothing matched: exact (case, whitespace), then accent/quote/dash-insensitive, then percent-encoded (`%C3%A9`) or HTML-escaped (`&amp;`) text, then ignoring "feat." credits, Original Mix / Radio Edit style suffixes and punctuation (and a track credited to only one of several artists), then plain-letter spelling (o-slash = o, sharp s = ss, ligatures and fullwidth letters; other scripts are compared as written). Remix, Extended, Dub and Edit versions are never treated as the original, and a result must be exactly one local file.

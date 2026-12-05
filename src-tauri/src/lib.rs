@@ -223,7 +223,10 @@ fn stop_bridge(app: AppHandle, state: State<App>) {
 
 #[tauri::command]
 fn export_soundswitch_mapping() -> Result<String, String> {
-    let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not set")?);
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE")) // Windows has no HOME
+        .map(PathBuf::from)
+        .ok_or("HOME is not set")?;
     let desktop = home.join("Desktop");
     let base = if desktop.is_dir() { desktop } else { home };
     let path = ss_mapping::write_export(&base.join("OSC-to-OS2L-Bridge-SoundSwitch-mapping"))
@@ -233,6 +236,10 @@ fn export_soundswitch_mapping() -> Result<String, String> {
         .arg("-R")
         .arg(&path)
         .spawn(); // reveal in Finder; non-fatal
+    #[cfg(windows)]
+    let _ = std::process::Command::new("explorer")
+        .arg(format!("/select,{}", path.display()))
+        .spawn(); // reveal in Explorer; non-fatal
     Ok(path.display().to_string())
 }
 

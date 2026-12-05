@@ -91,6 +91,7 @@ fn no_title_length_match_flag_is_accepted() {
     assert_eq!(code, Some(2));
 }
 
+#[cfg(unix)] // sends SIGINT with kill(1)
 #[test]
 fn ctrl_c_during_replay_wait_is_prompt_and_quiet() {
     // a listener that accepts but never speaks: no `subscribe` ever arrives

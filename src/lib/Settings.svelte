@@ -244,7 +244,7 @@
           <p class="help">Written to {exportPath}</p>
           <ol class="steps">
             <li>Quit SoundSwitch.</li>
-            <li>In Finder open Music > SoundSwitch > your project's .ssproj package (right click > Show Package Contents) > recordable.</li>
+            <li>Open your SoundSwitch project's folder (Music > SoundSwitch on macOS, Documents > SoundSwitch on Windows). On macOS right click the .ssproj package > Show Package Contents. Then open recordable.</li>
             <li>Back up the existing 7ce5eb8b689a957b8032d703a1ace534.dat if there is one (copy it somewhere safe).</li>
             <li>Copy the exported file there, replacing it.</li>
             <li>Start SoundSwitch. Notes 0-127 and Group CCs 102-105 should show as mapped. If it doesn't load, re-run the export with SoundSwitch closed.</li>

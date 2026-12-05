@@ -85,6 +85,7 @@ impl MidiSink for Port {
 }
 
 /// Creates the virtual port; it disappears when the returned sink is dropped (or the process exits).
+#[cfg(not(windows))]
 pub fn open() -> Result<Sink, String> {
     // A real port would show up in the user's SoundSwitch: tests inject a mock opener instead.
     if cfg!(test) {
@@ -93,6 +94,28 @@ pub fn open() -> Result<Sink, String> {
     use midir::os::unix::VirtualOutput;
     let out = midir::MidiOutput::new(PORT_NAME).map_err(|e| e.to_string())?;
     let conn = out.create_virtual(PORT_NAME).map_err(|e| e.to_string())?;
+    Ok(Box::new(Port(conn)))
+}
+
+/// Windows has no API for a program to create a MIDI port (midir has no `create_virtual` there), so connect to
+/// a port the user made with a virtual-MIDI driver such as loopMIDI, named `PORT_NAME`. SoundSwitch then
+/// reads the other end of it.
+#[cfg(windows)]
+pub fn open() -> Result<Sink, String> {
+    if cfg!(test) {
+        panic!("tests must not open a real MIDI port");
+    }
+    let out = midir::MidiOutput::new(PORT_NAME).map_err(|e| e.to_string())?;
+    let port = out
+        .ports()
+        .into_iter()
+        .find(|p| out.port_name(p).is_ok_and(|n| n.starts_with(PORT_NAME)))
+        .ok_or_else(|| {
+            format!(
+                "No MIDI port named \"{PORT_NAME}\". Windows cannot create one: install loopMIDI, add a port with that exact name, then save the MIDI settings again"
+            )
+        })?;
+    let conn = out.connect(&port, PORT_NAME).map_err(|e| e.to_string())?;
     Ok(Box::new(Port(conn)))
 }
 
