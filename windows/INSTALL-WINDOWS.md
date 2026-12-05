@@ -26,21 +26,21 @@ Choose **VirtualDJ** as the DJ software. In **Auto-discover** mode the bridge fi
 
 Leave the "djay library database" setting empty. The bridge then reads `%USERPROFILE%\Music\djay\djay Media Library\MediaLibrary.db`. If your library lives elsewhere, set the full path to `MediaLibrary.db` in Settings > Connection. The bridge only reads this file.
 
-## 5. MIDI lighting (optional)
+## 5. MIDI lighting (optional, experimental on Windows)
 
-Only needed for Settings > MIDI > "Send MIDI on section change". Windows programs cannot create a MIDI port without a driver, so the bridge uses the **teVirtualMIDI driver**, which comes with loopMIDI.
+Only needed for Settings > MIDI > "Send MIDI on section change". Windows programs cannot create a MIDI port themselves, so you create one with loopMIDI and the bridge sends to it.
 
 1. Download and install **loopMIDI** from https://www.tobias-erichsen.de/software/loopmidi.html (check its page for licence terms). Restart the PC if the installer asks.
-2. You do **not** need to create a port or leave loopMIDI running. Just start the bridge app with the MIDI setting on: it creates a port named `OSC to OS2L Bridge` itself.
-3. In SoundSwitch > Settings > MIDI, enable the input named `OSC to OS2L Bridge`.
-4. Use Settings > MIDI > **Export SoundSwitch mapping** in the bridge, and follow the on-screen steps (on Windows the SoundSwitch project folder is usually under Documents > SoundSwitch).
-
-If the driver can't be loaded, the bridge falls back to an existing port: open loopMIDI, click **+** to add a port named exactly `OSC to OS2L Bridge`, keep loopMIDI running, then save the MIDI settings in the bridge again.
+2. Open loopMIDI, type `OSC to OS2L Bridge` in the new-port name box (exactly, with those capitals and spaces) and click **+**.
+3. **Keep loopMIDI running** (it can sit in the tray) whenever you use the bridge's MIDI feature. Closing it removes the port.
+4. In the bridge, turn on Settings > MIDI > "Send MIDI on section change". If the port was missing when you did, create it, then save the MIDI settings again.
+5. In SoundSwitch > Settings > MIDI, enable the input named `OSC to OS2L Bridge`.
+6. Use Settings > MIDI > **Export SoundSwitch mapping** in the bridge and follow the on-screen steps (on Windows the SoundSwitch project folder is usually under Documents > SoundSwitch).
 
 ## Troubleshooting
 
 - **Discovery finds nothing:** check the firewall rule (step 1.4), that both programs are on the same network, and that SoundSwitch is set to VirtualDJ. Otherwise use Manual.
 - **"Library lookup" shows no match / no file path:** check the library path (step 4). Tracks streamed from a service have no local file and cannot be matched.
-- **MIDI warning in the app:** see step 5; the warning text says which part is missing.
+- **MIDI warning in the app:** the port named `OSC to OS2L Bridge` doesn't exist or loopMIDI isn't running; see step 5.
 - **Settings are stored in** `%APPDATA%\com.willvincent.osc-os2l-bridge\settings.json`. Delete it to reset.
 - **Uninstall:** Settings > Apps > OSC to OS2L Bridge. Settings survive an update or reinstall.

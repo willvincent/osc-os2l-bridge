@@ -97,18 +97,19 @@ pub fn open() -> Result<Sink, String> {
     Ok(Box::new(Port(conn)))
 }
 
-/// Windows: an app cannot create a MIDI port without a driver. If the teVirtualMIDI driver (installed with
-/// loopMIDI) is present we create the port ourselves through its DLL, loaded at run time so the app starts
-/// without it; otherwise we connect to a port named `PORT_NAME` made by hand in loopMIDI.
+/// Windows: an app cannot create a MIDI port without a driver, so connect to a port named `PORT_NAME` that the
+/// user made in loopMIDI. With the off-by-default `tevirtualmidi` feature it first tries to create the port itself
+/// through the teVirtualMIDI driver (see `TePort`).
 #[cfg(windows)]
 pub fn open() -> Result<Sink, String> {
     if cfg!(test) {
         panic!("tests must not open a real MIDI port");
     }
-    match TePort::create() {
-        Ok(p) => Ok(Box::new(p)),
-        Err(te) => open_existing().map_err(|e| format!("{e} (driver: {te})")),
+    #[cfg(feature = "tevirtualmidi")]
+    if let Ok(p) = TePort::create() {
+        return Ok(Box::new(p));
     }
+    open_existing()
 }
 
 #[cfg(windows)]
@@ -120,18 +121,18 @@ fn open_existing() -> Result<Sink, String> {
         .find(|p| out.port_name(p).is_ok_and(|n| n.starts_with(PORT_NAME)))
         .ok_or_else(|| {
             format!(
-                "No MIDI port for SoundSwitch. Install loopMIDI (it includes the needed driver) and restart the app, or add a loopMIDI port named \"{PORT_NAME}\""
+                "No MIDI port named \"{PORT_NAME}\". Windows cannot create one: install loopMIDI, add a port with that exact name, keep loopMIDI running, then save the MIDI settings again"
             )
         })?;
     let conn = out.connect(&port, PORT_NAME).map_err(|e| e.to_string())?;
     Ok(Box::new(Port(conn)))
 }
 
-/// shortcut: the export names, signatures and flags are from memory, not the SDK header (its terms forbid
-/// redistributing software linked to the SDK, so we only load the DLL the user's own driver install provides);
-/// verify on real Windows, and get Tobias Erichsen's clearance before bundling the driver.
+/// shortcut: off by default (feature `tevirtualmidi`). The export names, signatures and flags are from memory,
+/// not the SDK header, and the SDK terms forbid distributing software linked to it without the author's
+/// clearance. Verify on real Windows and get that clearance before enabling it in a release.
 /// A port created through teVirtualMIDI64.dll (`virtualMIDICreatePortEx2` / `SendData` / `ClosePort`).
-#[cfg(windows)]
+#[cfg(all(windows, feature = "tevirtualmidi"))]
 struct TePort {
     port: *mut std::ffi::c_void,
     send: unsafe extern "system" fn(*mut std::ffi::c_void, *const u8, u32) -> i32,
@@ -140,10 +141,10 @@ struct TePort {
 }
 
 // SAFETY: the driver handle is only used from the one thread that owns the sink at a time.
-#[cfg(windows)]
+#[cfg(all(windows, feature = "tevirtualmidi"))]
 unsafe impl Send for TePort {}
 
-#[cfg(windows)]
+#[cfg(all(windows, feature = "tevirtualmidi"))]
 impl TePort {
     fn create() -> Result<Self, String> {
         type Create = unsafe extern "system" fn(
@@ -184,7 +185,7 @@ impl TePort {
     }
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, feature = "tevirtualmidi"))]
 impl Drop for TePort {
     fn drop(&mut self) {
         // SAFETY: closes the port exactly once, before `_lib` unloads.
@@ -192,7 +193,7 @@ impl Drop for TePort {
     }
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, feature = "tevirtualmidi"))]
 impl MidiSink for TePort {
     fn cc(&mut self, cc: u8, value: u8) {
         self.write(&[0xB0, cc, value]);

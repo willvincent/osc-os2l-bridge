@@ -26,7 +26,11 @@ translator = { path = "../crates/translator" }
 midir = "0.11.2"
 
 [target.'cfg(windows)'.dependencies]
-libloading = "0.8"
+libloading = { version = "0.8", optional = true }
+
+[features]
+# Windows only, unverified: create the MIDI port through the teVirtualMIDI driver instead of a loopMIDI port.
+tevirtualmidi = ["dep:libloading"]
 
 [dev-dependencies]
 rosc = "0.11"
