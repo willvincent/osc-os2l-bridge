@@ -17,6 +17,16 @@ djay Pro 6 --OSC/UDP--> OSC to OS2L Bridge --OS2L/TCP--> SoundSwitch
 - Automatic reconnect if SoundSwitch is restarted.
 - Automatic discovery of SoundSwitch on the network, so there is no port to type.
 
+## Screenshots
+
+The status screen shows each deck's track, BPM, playback and library match, the deck driving the lights, and the mixer.
+
+<img src="docs/screenshots/status.png" alt="Status screen: connected to SoundSwitch with four decks and the mixer" width="420">
+
+Section lighting is set up in Settings: the MIDI tab turns it on and shows the MIDI the bridge sends, and the Sections tab sets an autoloop bank and group intensities per TrackSense section, per BPM range.
+
+<img src="docs/screenshots/settings-midi.png" alt="Settings, MIDI tab" width="320"> <img src="docs/screenshots/settings-sections.png" alt="Settings, Sections tab" width="320">
+
 ## Requirements
 
 - macOS, Intel or Apple silicon (releases are a universal build), or Windows 10/11 x64 (installers are built by CI, unsigned: SmartScreen shows "Windows protected your PC"; choose More info > Run anyway). There is no Linux app.
@@ -190,7 +200,7 @@ The deck card says "No library match" (hover for the reason: no match, several f
 ## How it works
 
 - OS2L is JSON messages over TCP. SoundSwitch is the server; the bridge connects to it as a client. SoundSwitch subscribes to the values it wants, and the bridge answers those subscriptions and sends beat messages derived from djay's bar, beat and phase OSC.
-- The bridge reads SoundSwitch's `SOUNDSWITCH_ID` tag from the playing file (the CLI too) and answers SoundSwitch's `%SOUNDSWITCH_ID` request with it, so scripts match even when the file path doesn't. A loaded track without the tag gets the all-zero id, as in VirtualDJ.
+- The bridge reads SoundSwitch's `SOUNDSWITCH_ID` tag from the playing file (the CLI too) and answers SoundSwitch's `%SOUNDSWITCH_ID` request with it. SoundSwitch also needs to be able to open the file at the path the bridge reports: an id with a path that does not exist on SoundSwitch's computer does not play the script (tested with an MP3). A loaded track without the tag gets the all-zero id, as in VirtualDJ.
 - SoundSwitch ignores a deck level or the crossfader until it has seen it change, and djay only sends them when they move. So on each connect the bridge nudges every deck level and the crossfader slightly and then sends the current value (all decks at 100% and the crossfader centred until djay reports real values).
 - Known limits:
   - djay's section and TrackSense events are not forwarded, because SoundSwitch does not subscribe to them. The window shows each deck's current section.
