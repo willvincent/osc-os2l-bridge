@@ -1,6 +1,6 @@
 //! MIDI input: a controller note toggles the lighting pause, and Learn captures the next note from the same port.
 //!
-//! The note is matched on ANY channel (controllers differ in their default channel, and the user maps one pad).
+//! Learn stores the note and its channel; a mapping with no channel (older settings) matches any channel.
 
 use crate::midi::PORT_NAME;
 use midir::{Ignore, MidiInput, MidiInputConnection};
@@ -10,19 +10,24 @@ use std::time::Duration;
 
 const LEARN_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// The note of a note-on with velocity > 0 (any channel); note-off, velocity-0 note-on and other messages give None.
-pub fn note_on(msg: &[u8]) -> Option<u8> {
+/// (note, channel 0-15) of a note-on with velocity > 0; note-off, velocity-0 note-on and other messages give None.
+pub fn note_on(msg: &[u8]) -> Option<(u8, u8)> {
     match msg {
-        [s, n, v, ..] if s & 0xF0 == 0x90 && *v > 0 => Some(*n),
+        [s, n, v, ..] if s & 0xF0 == 0x90 && *v > 0 => Some((*n, s & 0x0F)),
         _ => None,
     }
+}
+
+/// Whether a note-on matches the mapping; `channel` None = any channel.
+pub fn matches((n, ch): (u8, u8), note: Option<u8>, channel: Option<u8>) -> bool {
+    note == Some(n) && channel.is_none_or(|c| c == ch)
 }
 
 #[derive(Default)]
 pub struct Input {
     conn: Mutex<Option<MidiInputConnection<()>>>,
     /// Set while a Learn waits; the listener hands it the next note instead of toggling.
-    learn: Arc<Mutex<Option<Sender<u8>>>>,
+    learn: Arc<Mutex<Option<Sender<(u8, u8)>>>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -42,7 +47,7 @@ pub fn ports() -> Result<Vec<String>, String> {
 impl Input {
     /// Replaces the connection with one to `port` (empty = none); `on_note` runs for each note-on.
     /// A port that is missing or busy is an error. A port unplugged later just goes quiet until the next save.
-    pub fn apply(&self, port: &str, on_note: impl Fn(u8) + Send + 'static) -> Result<(), String> {
+    pub fn apply(&self, port: &str, on_note: impl Fn((u8, u8)) + Send + 'static) -> Result<(), String> {
         let mut conn = lock(&self.conn);
         *conn = None; // close first: Windows allows one open per input port
         if port.is_empty() {
@@ -78,8 +83,8 @@ impl Input {
         Ok(())
     }
 
-    /// Waits for the next note-on on the connected port: its note, or an error on timeout, cancel or no port.
-    pub fn learn(&self) -> Result<u8, String> {
+    /// Waits for the next note-on on the connected port: its (note, channel), or an error on timeout, cancel or no port.
+    pub fn learn(&self) -> Result<(u8, u8), String> {
         if lock(&self.conn).is_none() {
             return Err("Pick a MIDI input port first".into());
         }
@@ -104,12 +109,21 @@ mod tests {
 
     #[test]
     fn only_note_on_with_velocity_counts() {
-        assert_eq!(note_on(&[0x90, 36, 100]), Some(36));
-        assert_eq!(note_on(&[0x9F, 36, 1]), Some(36), "any channel");
+        assert_eq!(note_on(&[0x90, 36, 100]), Some((36, 0)));
+        assert_eq!(note_on(&[0x9F, 36, 1]), Some((36, 15)));
         assert_eq!(note_on(&[0x90, 36, 0]), None, "velocity 0 is a note-off");
         assert_eq!(note_on(&[0x80, 36, 100]), None);
         assert_eq!(note_on(&[0xB0, 36, 100]), None);
         assert_eq!(note_on(&[0x90, 36]), None);
         assert_eq!(note_on(&[]), None);
+    }
+
+    #[test]
+    fn channel_matching() {
+        assert!(matches((36, 2), Some(36), Some(2)));
+        assert!(!matches((36, 3), Some(36), Some(2)), "other channel");
+        assert!(!matches((37, 2), Some(36), Some(2)), "other note");
+        assert!(matches((36, 9), Some(36), None), "legacy: any channel");
+        assert!(!matches((36, 0), None, None), "unmapped");
     }
 }

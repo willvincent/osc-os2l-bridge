@@ -134,12 +134,12 @@
   let stop = null;
   onDestroy(() => stop?.());
 
-  // Pause MIDI note: a controller note-on on the chosen input port toggles the pause (any channel).
+  // Pause MIDI note: a controller note-on on the chosen input port toggles the pause (on the channel it was learned from).
   let inputs = $state([]);
   let learning = $state(false);
   let learnError = $state("");
   const NOTES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
-  const noteLabel = (n) => `Note ${n} / ${NOTES[n % 12]}${Math.floor(n / 12) - 1}`;
+  const noteLabel = (n, ch) => `Note ${n} / ${NOTES[n % 12]}${Math.floor(n / 12) - 1}${ch == null ? "" : `, ch ${ch + 1}`}`;
   async function refreshInputs() {
     try {
       inputs = await invoke("list_midi_inputs");
@@ -150,15 +150,18 @@
   }
   function setPort(v) {
     settings.pauseMidiPort = v;
-    if (!v) settings.pauseMidiNote = null;
+    if (!v) clearNote();
     commit();
+  }
+  function clearNote() {
+    settings.pauseMidiNote = settings.pauseMidiChannel = null;
   }
   async function learn() {
     if (learning) return invoke("cancel_learn_midi_note");
     learning = true;
     learnError = "";
     try {
-      settings.pauseMidiNote = await invoke("learn_midi_note");
+      [settings.pauseMidiNote, settings.pauseMidiChannel] = await invoke("learn_midi_note");
       commit();
     } catch (e) {
       if (e !== "Cancelled") learnError = String(e);
@@ -316,11 +319,11 @@
                 <button onclick={refreshInputs}>Refresh</button>
               </div>
               <div class="btns">
-                <code>{learning ? "Press a note..." : settings.pauseMidiNote == null ? "No note" : noteLabel(settings.pauseMidiNote)}</code>
+                <code>{learning ? "Press a note..." : settings.pauseMidiNote == null ? "No note" : noteLabel(settings.pauseMidiNote, settings.pauseMidiChannel)}</code>
                 <button onclick={learn} aria-pressed={learning} disabled={!settings.pauseMidiPort}>{learning ? "Cancel" : "Learn"}</button>
-                <button onclick={() => { settings.pauseMidiNote = null; commit(); }} disabled={settings.pauseMidiNote == null}>Clear</button>
+                <button onclick={() => { clearNote(); commit(); }} disabled={settings.pauseMidiNote == null}>Clear</button>
               </div>
-              <p class="help" class:err={learnError}>{learnError || "A note-on from this controller (any channel) toggles the pause. Learn waits 15 s."}</p>
+              <p class="help" class:err={learnError}>{learnError || "That note, on the channel it was learned from, toggles the pause. Learn waits 15 s."}</p>
             </div>
           </div>
           <label class="check">

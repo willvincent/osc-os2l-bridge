@@ -219,9 +219,12 @@ fn apply_hotkey(app: &AppHandle, key: &str) -> Result<(), String> {
 /// Reconnects the pause-note listener to the saved port; the mapped note is read at press time.
 fn apply_midi_in(app: &AppHandle, port: &str) -> Result<(), String> {
     let h = app.clone();
-    app.state::<midi_in::Input>().apply(port, move |n| {
+    app.state::<midi_in::Input>().apply(port, move |msg| {
         let app = h.state::<App>();
-        let mapped = guard(&app.settings).pause_midi_note == Some(n);
+        let mapped = {
+            let s = guard(&app.settings);
+            midi_in::matches(msg, s.pause_midi_note, s.pause_midi_channel)
+        };
         if mapped {
             let _ = app.toggle_lighting_paused();
         }
@@ -234,7 +237,7 @@ fn list_midi_inputs() -> Result<Vec<String>, String> {
 }
 
 #[tauri::command(async)]
-fn learn_midi_note(input: State<midi_in::Input>) -> Result<u8, String> {
+fn learn_midi_note(input: State<midi_in::Input>) -> Result<(u8, u8), String> {
     input.learn()
 }
 

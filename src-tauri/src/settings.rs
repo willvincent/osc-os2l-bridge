@@ -93,8 +93,10 @@ pub struct Settings {
     pub pause_hotkey: String,
     /// MIDI input port whose note toggles `lighting_paused`; empty = off.
     pub pause_midi_port: String,
-    /// The note (0-127, any channel) that toggles the pause; None = unmapped.
+    /// The note (0-127) that toggles the pause; None = unmapped.
     pub pause_midi_note: Option<u8>,
+    /// Channel (0-15) the note must arrive on; None = any channel (also what older settings files get).
+    pub pause_midi_channel: Option<u8>,
     /// Send no automatic MIDI while the driving deck plays a SoundSwitch-scripted track (SOUNDSWITCH_ID tag).
     pub skip_scripted_tracks: bool,
     /// Send SoundSwitch a made-up file path for tracks with no local file (applies on next start).
@@ -126,6 +128,7 @@ impl Default for Settings {
             pause_hotkey: String::new(),
             pause_midi_port: String::new(),
             pause_midi_note: None,
+            pause_midi_channel: None,
             skip_scripted_tracks: true,
             placeholder_paths: true,
             title_length_match: true,
@@ -200,6 +203,9 @@ impl Settings {
         }
         if self.pause_midi_note.is_some_and(|n| n > 127) {
             return Err("Pause MIDI note must be 0 to 127".into());
+        }
+        if self.pause_midi_channel.is_some_and(|c| c > 15) {
+            return Err("Pause MIDI channel must be 0 to 15".into());
         }
         check_sections(&self.section_levels)?;
         let bad = |v: Option<f64>| v.is_some_and(|v| !(1.0..=999.0).contains(&v));
@@ -345,8 +351,15 @@ mod tests {
         };
         assert!(with(127).validate().is_ok());
         assert!(with(128).validate().is_err());
+        let ch = |c| Settings {
+            pause_midi_channel: Some(c),
+            ..Settings::default()
+        };
+        assert!(ch(15).validate().is_ok());
+        assert!(ch(16).validate().is_err());
+        assert_eq!(s.pause_midi_channel, None);
         let old: Settings = serde_json::from_str(r#"{"oscPort":9000}"#).unwrap();
-        assert_eq!(old.pause_midi_note, None);
+        assert_eq!((old.pause_midi_note, old.pause_midi_channel), (None, None));
     }
 
     #[test]
