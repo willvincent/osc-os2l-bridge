@@ -105,6 +105,16 @@
 
   // Pause hotkey capture: the next modifier+key press becomes a Tauri accelerator.
   let recording = $state(false);
+  const isMac = /Mac/.test(navigator.platform);
+  const MAC = { Ctrl: "⌃", Alt: "⌥", Shift: "⇧", Super: "⌘", Cmd: "⌘", CmdOrCtrl: "⌘", Command: "⌘", Control: "⌃", Option: "⌥" };
+  const MAC_ORDER = ["⌃", "⌥", "⇧", "⌘"];
+  // Display only; the stored accelerator string is unchanged.
+  function showHotkey(v) {
+    if (!isMac) return v;
+    const parts = v.split("+").map((p) => MAC[p] ?? p);
+    const mods = parts.filter((p) => MAC_ORDER.includes(p)).sort((a, b) => MAC_ORDER.indexOf(a) - MAC_ORDER.indexOf(b));
+    return mods.join("") + parts.filter((p) => !MAC_ORDER.includes(p)).join("");
+  }
   function setHotkey(v) {
     settings.pauseHotkey = v;
     commit();
@@ -300,7 +310,7 @@
             <span class="lbl">Pause hotkey</span>
             <div class="ctl">
               <div class="btns">
-                <code>{recording ? "Press a combination..." : settings.pauseHotkey || "None"}</code>
+                <code>{recording ? "Press a combination..." : showHotkey(settings.pauseHotkey) || "None"}</code>
                 <button onclick={record} aria-pressed={recording}>{recording ? "Cancel" : "Record"}</button>
                 <button onclick={() => setHotkey("")} disabled={!settings.pauseHotkey}>Clear</button>
               </div>
@@ -576,6 +586,8 @@
   .btns { display: flex; flex-wrap: wrap; gap: var(--s2); }
   .btns button { min-height: 28px; min-width: 3.25em; padding: var(--s1) var(--s3); background: var(--bg); }
   .btns button:hover { border-color: var(--accent); }
+  .btns select { appearance: none; min-height: 28px; max-width: 16em; padding: var(--s1) 28px var(--s1) var(--s3); font: inherit; color: var(--text); background: var(--bg) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%238b93a3' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 10px center; border: 1px solid var(--line); border-radius: var(--r); text-overflow: ellipsis; cursor: pointer; }
+  .btns select:hover { border-color: var(--accent); }
   .btns code { align-self: center; min-width: 10em; }
 
   .off { padding: var(--s2) var(--s3); border-radius: var(--r); background: var(--card); border: 1px dashed var(--line); }
