@@ -1,5 +1,6 @@
 mod engine;
 mod midi;
+mod midi_in;
 mod section_colors;
 mod settings;
 mod ss_mapping;
@@ -215,6 +216,33 @@ fn apply_hotkey(app: &AppHandle, key: &str) -> Result<(), String> {
     .map_err(|e| format!("Couldn't register the pause hotkey (another app may be using it): {e}"))
 }
 
+/// Reconnects the pause-note listener to the saved port; the mapped note is read at press time.
+fn apply_midi_in(app: &AppHandle, port: &str) -> Result<(), String> {
+    let h = app.clone();
+    app.state::<midi_in::Input>().apply(port, move |n| {
+        let app = h.state::<App>();
+        let mapped = guard(&app.settings).pause_midi_note == Some(n);
+        if mapped {
+            let _ = app.toggle_lighting_paused();
+        }
+    })
+}
+
+#[tauri::command]
+fn list_midi_inputs() -> Result<Vec<String>, String> {
+    midi_in::ports()
+}
+
+#[tauri::command(async)]
+fn learn_midi_note(input: State<midi_in::Input>) -> Result<u8, String> {
+    input.learn()
+}
+
+#[tauri::command]
+fn cancel_learn_midi_note(input: State<midi_in::Input>) {
+    input.cancel_learn();
+}
+
 #[tauri::command]
 fn get_settings(state: State<App>) -> Settings {
     guard(&state.settings).clone()
@@ -223,7 +251,8 @@ fn get_settings(state: State<App>) -> Settings {
 #[tauri::command]
 fn save_settings(app: AppHandle, state: State<App>, settings: Settings) -> Result<(), String> {
     state.save_settings(settings.clone())?;
-    apply_hotkey(&app, settings.pause_hotkey.trim())
+    let hotkey = apply_hotkey(&app, settings.pause_hotkey.trim());
+    hotkey.and(apply_midi_in(&app, &settings.pause_midi_port))
 }
 
 #[tauri::command]
@@ -284,7 +313,9 @@ pub fn run() {
             let settings_path = app.path().app_config_dir()?.join("settings.json");
             app.manage(App::init(settings_path));
             let key = guard(&app.state::<App>().settings).pause_hotkey.clone();
-            if let Err(e) = apply_hotkey(app.handle(), &key) {
+            let port = guard(&app.state::<App>().settings).pause_midi_port.clone();
+            app.manage(midi_in::Input::default());
+            if let Err(e) = apply_hotkey(app.handle(), &key).and(apply_midi_in(app.handle(), &port)) {
                 *guard(&app.state::<App>().warning) = e; // shown as a warning until the next settings save
             }
             #[cfg(target_os = "macos")]
@@ -345,6 +376,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_settings,
             save_settings,
+            list_midi_inputs,
+            learn_midi_note,
+            cancel_learn_midi_note,
             set_lighting_paused,
             start_bridge,
             stop_bridge,

@@ -134,6 +134,40 @@
   let stop = null;
   onDestroy(() => stop?.());
 
+  // Pause MIDI note: a controller note-on on the chosen input port toggles the pause (any channel).
+  let inputs = $state([]);
+  let learning = $state(false);
+  let learnError = $state("");
+  const NOTES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+  const noteLabel = (n) => `Note ${n} / ${NOTES[n % 12]}${Math.floor(n / 12) - 1}`;
+  async function refreshInputs() {
+    try {
+      inputs = await invoke("list_midi_inputs");
+      learnError = "";
+    } catch (e) {
+      learnError = String(e);
+    }
+  }
+  function setPort(v) {
+    settings.pauseMidiPort = v;
+    if (!v) settings.pauseMidiNote = null;
+    commit();
+  }
+  async function learn() {
+    if (learning) return invoke("cancel_learn_midi_note");
+    learning = true;
+    learnError = "";
+    try {
+      settings.pauseMidiNote = await invoke("learn_midi_note");
+      commit();
+    } catch (e) {
+      if (e !== "Cancelled") learnError = String(e);
+    }
+    learning = false;
+  }
+  onMount(refreshInputs);
+  onDestroy(() => invoke("cancel_learn_midi_note"));
+
   let exportPath = $state("");
   let exportErr = $state("");
   async function exportMapping() {
@@ -268,6 +302,25 @@
                 <button onclick={() => setHotkey("")} disabled={!settings.pauseHotkey}>Clear</button>
               </div>
               <p class="help">Toggles the pause from any app. Needs Ctrl, Alt or Cmd; Esc cancels.</p>
+            </div>
+          </div>
+          <div class="row2">
+            <label for="pause-in">Pause MIDI input</label>
+            <div class="ctl">
+              <div class="btns">
+                <select id="pause-in" value={settings.pauseMidiPort} onchange={(e) => setPort(e.currentTarget.value)}>
+                  <option value="">None</option>
+                  {#each inputs as n}<option value={n}>{n}</option>{/each}
+                  {#if settings.pauseMidiPort && !inputs.includes(settings.pauseMidiPort)}<option value={settings.pauseMidiPort}>{settings.pauseMidiPort} (not found)</option>{/if}
+                </select>
+                <button onclick={refreshInputs}>Refresh</button>
+              </div>
+              <div class="btns">
+                <code>{learning ? "Press a note..." : settings.pauseMidiNote == null ? "No note" : noteLabel(settings.pauseMidiNote)}</code>
+                <button onclick={learn} aria-pressed={learning} disabled={!settings.pauseMidiPort}>{learning ? "Cancel" : "Learn"}</button>
+                <button onclick={() => { settings.pauseMidiNote = null; commit(); }} disabled={settings.pauseMidiNote == null}>Clear</button>
+              </div>
+              <p class="help" class:err={learnError}>{learnError || "A note-on from this controller (any channel) toggles the pause. Learn waits 15 s."}</p>
             </div>
           </div>
           <label class="check">

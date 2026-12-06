@@ -91,6 +91,10 @@ pub struct Settings {
     pub lighting_paused: bool,
     /// System-wide shortcut (Tauri accelerator, e.g. "CmdOrCtrl+Shift+P") that toggles `lighting_paused`; empty = off.
     pub pause_hotkey: String,
+    /// MIDI input port whose note toggles `lighting_paused`; empty = off.
+    pub pause_midi_port: String,
+    /// The note (0-127, any channel) that toggles the pause; None = unmapped.
+    pub pause_midi_note: Option<u8>,
     /// Send no automatic MIDI while the driving deck plays a SoundSwitch-scripted track (SOUNDSWITCH_ID tag).
     pub skip_scripted_tracks: bool,
     /// Send SoundSwitch a made-up file path for tracks with no local file (applies on next start).
@@ -120,6 +124,8 @@ impl Default for Settings {
             midi_enabled: false,
             lighting_paused: false,
             pause_hotkey: String::new(),
+            pause_midi_port: String::new(),
+            pause_midi_note: None,
             skip_scripted_tracks: true,
             placeholder_paths: true,
             title_length_match: true,
@@ -192,6 +198,9 @@ impl Settings {
             hk.parse::<tauri_plugin_global_shortcut::Shortcut>()
                 .map_err(|e| format!("Pause hotkey: {e}"))?;
         }
+        if self.pause_midi_note.is_some_and(|n| n > 127) {
+            return Err("Pause MIDI note must be 0 to 127".into());
+        }
         check_sections(&self.section_levels)?;
         let bad = |v: Option<f64>| v.is_some_and(|v| !(1.0..=999.0).contains(&v));
         for r in &self.bpm_ranges {
@@ -222,6 +231,7 @@ impl Settings {
     /// empty (call before `validate`; unknown names and out-of-range loops are left for it).
     pub fn normalize(&mut self) {
         self.pause_hotkey = self.pause_hotkey.trim().to_string();
+        self.pause_midi_port = self.pause_midi_port.trim().to_string();
         self.section_levels = normalize_sections(std::mem::take(&mut self.section_levels));
         let tenth = |v: f64| (v * 10.0).round() / 10.0;
         for r in &mut self.bpm_ranges {
@@ -323,6 +333,20 @@ mod tests {
         // a settings file from before this field falls back to off
         let old: Settings = serde_json::from_str(r#"{"oscPort":9000}"#).unwrap();
         assert_eq!(old.pause_hotkey, "");
+    }
+
+    #[test]
+    fn pause_midi_note_defaults_and_validation() {
+        let s = Settings::default();
+        assert_eq!((s.pause_midi_port.as_str(), s.pause_midi_note), ("", None));
+        let with = |n| Settings {
+            pause_midi_note: Some(n),
+            ..Settings::default()
+        };
+        assert!(with(127).validate().is_ok());
+        assert!(with(128).validate().is_err());
+        let old: Settings = serde_json::from_str(r#"{"oscPort":9000}"#).unwrap();
+        assert_eq!(old.pause_midi_note, None);
     }
 
     #[test]
