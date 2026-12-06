@@ -89,6 +89,8 @@ pub struct Settings {
     pub midi_enabled: bool,
     /// Pause all automatic MIDI output (section lighting and the connect nudge); the port stays open.
     pub lighting_paused: bool,
+    /// System-wide shortcut (Tauri accelerator, e.g. "CmdOrCtrl+Shift+P") that toggles `lighting_paused`; empty = off.
+    pub pause_hotkey: String,
     /// Send no automatic MIDI while the driving deck plays a SoundSwitch-scripted track (SOUNDSWITCH_ID tag).
     pub skip_scripted_tracks: bool,
     /// Send SoundSwitch a made-up file path for tracks with no local file (applies on next start).
@@ -117,6 +119,7 @@ impl Default for Settings {
             auto_start: false,
             midi_enabled: false,
             lighting_paused: false,
+            pause_hotkey: String::new(),
             skip_scripted_tracks: true,
             placeholder_paths: true,
             title_length_match: true,
@@ -184,6 +187,11 @@ impl Settings {
         if !(-200..=500).contains(&self.light_offset_ms) {
             return Err("Light timing must be -200 to 500 ms".into());
         }
+        let hk = self.pause_hotkey.trim();
+        if !hk.is_empty() {
+            hk.parse::<tauri_plugin_global_shortcut::Shortcut>()
+                .map_err(|e| format!("Pause hotkey: {e}"))?;
+        }
         check_sections(&self.section_levels)?;
         let bad = |v: Option<f64>| v.is_some_and(|v| !(1.0..=999.0).contains(&v));
         for r in &self.bpm_ranges {
@@ -213,6 +221,7 @@ impl Settings {
     /// Stores section names in their canonical spelling and loop lists sorted and unique, with all 32 stored as
     /// empty (call before `validate`; unknown names and out-of-range loops are left for it).
     pub fn normalize(&mut self) {
+        self.pause_hotkey = self.pause_hotkey.trim().to_string();
         self.section_levels = normalize_sections(std::mem::take(&mut self.section_levels));
         let tenth = |v: f64| (v * 10.0).round() / 10.0;
         for r in &mut self.bpm_ranges {
@@ -291,11 +300,29 @@ mod tests {
             (8000, 4, Target::Auto, false)
         );
         assert!(s.validate().is_ok());
+        assert_eq!(s.pause_hotkey, "", "hotkey is off by default");
         assert_eq!(s.section_levels.len(), 14);
         assert!(s
             .section_levels
             .values()
             .all(|c| c.bank.is_none() && c.groups == [Some(100); 4]));
+    }
+
+    #[test]
+    fn pause_hotkey_validation() {
+        let with = |k: &str| Settings {
+            pause_hotkey: k.into(),
+            ..Settings::default()
+        };
+        assert!(with("CmdOrCtrl+Shift+P").validate().is_ok());
+        assert!(with("").validate().is_ok());
+        assert!(with("Ctrl+Nonsense").validate().is_err());
+        let mut s = with("  Alt+K ");
+        s.normalize();
+        assert_eq!(s.pause_hotkey, "Alt+K");
+        // a settings file from before this field falls back to off
+        let old: Settings = serde_json::from_str(r#"{"oscPort":9000}"#).unwrap();
+        assert_eq!(old.pause_hotkey, "");
     }
 
     #[test]

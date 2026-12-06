@@ -24,6 +24,7 @@ bridge = { path = "../crates/bridge" }
 os2l = { path = "../crates/os2l" }
 translator = { path = "../crates/translator" }
 midir = "0.11.2"
+tauri-plugin-global-shortcut = "2"
 
 [target.'cfg(windows)'.dependencies]
 libloading = { version = "0.8", optional = true }

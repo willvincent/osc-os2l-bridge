@@ -17,6 +17,11 @@
   let gear = $state();
   let dismissed = $state(new Set());
 
+  // The pause can also flip from the global hotkey: follow the status so a later save does not undo it.
+  $effect(() => {
+    if (loaded) settings.lightingPaused = status.lightingPaused;
+  });
+
   const invalid = $derived(Object.keys(validate(settings)).length > 0);
 
   onMount(() => {

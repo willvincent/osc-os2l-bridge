@@ -103,6 +103,37 @@
     commit();
   }
 
+  // Pause hotkey capture: the next modifier+key press becomes a Tauri accelerator.
+  let recording = $state(false);
+  function setHotkey(v) {
+    settings.pauseHotkey = v;
+    commit();
+  }
+  function keyName(code) {
+    return code.match(/^Key([A-Z])$|^Digit(\d)$|^(F\d+)$/)?.slice(1).find(Boolean) ?? code.match(/^Arrow(\w+)$/)?.[1] ?? (["Space", "Enter", "Tab", "Home", "End", "PageUp", "PageDown"].includes(code) ? code : "");
+  }
+  function record() {
+    if (recording) return stop?.();
+    recording = true;
+    const on = (e) => {
+      e.preventDefault();
+      e.stopPropagation(); // Esc must not also close the panel
+      if (e.code === "Escape") return stop();
+      const key = keyName(e.code);
+      if (!key || !(e.ctrlKey || e.altKey || e.metaKey)) return; // keep waiting for a usable combination
+      setHotkey([e.ctrlKey && "Ctrl", e.altKey && "Alt", e.shiftKey && "Shift", e.metaKey && "Super", key].filter(Boolean).join("+"));
+      stop();
+    };
+    stop = () => {
+      window.removeEventListener("keydown", on, true);
+      recording = false;
+      stop = null;
+    };
+    window.addEventListener("keydown", on, true);
+  }
+  let stop = null;
+  onDestroy(() => stop?.());
+
   let exportPath = $state("");
   let exportErr = $state("");
   async function exportMapping() {
@@ -228,6 +259,17 @@
           </label>
           <p class="help">Pause by hand, e.g. for a scripted track the bridge can't detect.</p>
           <details class="more"><summary>More</summary><p class="help">MIDI lighting overrides SoundSwitch scripts, even with its "override scripted tracks" setting off. Also available on the main screen. The port stays open for MIDI learn.</p></details>
+          <div class="row2">
+            <span class="lbl">Pause hotkey</span>
+            <div class="ctl">
+              <div class="btns">
+                <code>{recording ? "Press a combination..." : settings.pauseHotkey || "None"}</code>
+                <button onclick={record} aria-pressed={recording}>{recording ? "Cancel" : "Record"}</button>
+                <button onclick={() => setHotkey("")} disabled={!settings.pauseHotkey}>Clear</button>
+              </div>
+              <p class="help">Toggles the pause from any app. Needs Ctrl, Alt or Cmd; Esc cancels.</p>
+            </div>
+          </div>
           <label class="check">
             <input type="checkbox" bind:checked={settings.skipScriptedTracks} onchange={commit} />
             <span>Leave scripted tracks to their script</span>
@@ -478,6 +520,7 @@
   .btns { display: flex; flex-wrap: wrap; gap: var(--s2); }
   .btns button { min-height: 28px; min-width: 3.25em; padding: var(--s1) var(--s3); background: var(--bg); }
   .btns button:hover { border-color: var(--accent); }
+  .btns code { align-self: center; min-width: 10em; }
 
   .off { padding: var(--s2) var(--s3); border-radius: var(--r); background: var(--card); border: 1px dashed var(--line); }
   .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s4); }

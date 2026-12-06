@@ -136,6 +136,11 @@ impl App {
         s.save(&self.settings_path)
     }
 
+    /// Flips the pause (the global hotkey's action); same path as the buttons, so status and settings follow.
+    fn toggle_lighting_paused(&self) -> Result<(), String> {
+        self.set_lighting_paused(!self.midi.paused())
+    }
+
     /// Starts and then saves `s`. Already running is refused first, before anything is validated or saved.
     fn start(&self, s: &Settings) -> Result<(), String> {
         let mut s = s.clone();
@@ -193,14 +198,32 @@ fn emit(app: &AppHandle) {
     let _ = app.emit(EVENT, app.state::<App>().snapshot());
 }
 
+/// Replaces the global pause shortcut with `key` (empty = none). An error means the OS refused it (usually taken
+/// by another app); the old one is already gone.
+fn apply_hotkey(app: &AppHandle, key: &str) -> Result<(), String> {
+    use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+    let gs = app.global_shortcut();
+    let _ = gs.unregister_all();
+    if key.is_empty() {
+        return Ok(());
+    }
+    gs.on_shortcut(key, |app, _, ev| {
+        if ev.state() == ShortcutState::Pressed {
+            let _ = app.state::<App>().toggle_lighting_paused();
+        }
+    })
+    .map_err(|e| format!("Couldn't register the pause hotkey (another app may be using it): {e}"))
+}
+
 #[tauri::command]
 fn get_settings(state: State<App>) -> Settings {
     guard(&state.settings).clone()
 }
 
 #[tauri::command]
-fn save_settings(state: State<App>, settings: Settings) -> Result<(), String> {
-    state.save_settings(settings)
+fn save_settings(app: AppHandle, state: State<App>, settings: Settings) -> Result<(), String> {
+    state.save_settings(settings.clone())?;
+    apply_hotkey(&app, settings.pause_hotkey.trim())
 }
 
 #[tauri::command]
@@ -256,9 +279,14 @@ fn get_status(state: State<App>) -> Snapshot {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
             let settings_path = app.path().app_config_dir()?.join("settings.json");
             app.manage(App::init(settings_path));
+            let key = guard(&app.state::<App>().settings).pause_hotkey.clone();
+            if let Err(e) = apply_hotkey(app.handle(), &key) {
+                *guard(&app.state::<App>().warning) = e; // shown as a warning until the next settings save
+            }
             #[cfg(target_os = "macos")]
             {
                 use tauri::menu::{Menu, PredefinedMenuItem, Submenu};
@@ -588,6 +616,17 @@ mod tests {
         })
         .unwrap();
         assert!(!app.snapshot().lighting_paused, "Settings save applies it");
+    }
+
+    #[test]
+    fn toggle_flips_the_pause_both_ways() {
+        let (open, _, _) = midi::mock::opener();
+        let app = App::init_with(cfg("toggle"), open);
+        app.toggle_lighting_paused().unwrap();
+        assert!(app.snapshot().lighting_paused);
+        assert!(guard(&app.settings).lighting_paused);
+        app.toggle_lighting_paused().unwrap();
+        assert!(!app.snapshot().lighting_paused);
     }
 
     #[test]
