@@ -374,10 +374,10 @@
             </div>
           </div>
           <label class="check">
-            <input type="checkbox" bind:checked={settings.skipScriptedTracks} onchange={commit} />
+            <input type="checkbox" bind:checked={settings.skipScriptedTracks} onchange={commit} disabled={settings.midiOnly} />
             <span>Leave scripted tracks to their script</span>
           </label>
-          <p class="help">When on, the bridge sends no MIDI lighting while the driving deck plays a SoundSwitch-scripted track.</p>
+          <p class="help">{settings.midiOnly ? "Not used in MIDI only mode: MIDI lighting always runs." : "When on, the bridge sends no MIDI lighting while the driving deck plays a SoundSwitch-scripted track."}</p>
           <details class="more"><summary>More</summary><p class="help">The track is detected by SoundSwitch's SOUNDSWITCH_ID tag in the file. When off, MIDI lighting also runs over scripted tracks.</p></details>
           <div class="row2">
             <label for="ease">Group fader easing (ms)</label>

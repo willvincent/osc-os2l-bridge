@@ -721,7 +721,7 @@ impl Hub {
         let was = st.held();
         st.lighting = s.midi_enabled;
         st.paused = s.lighting_paused;
-        st.skip_scripted = s.skip_scripted_tracks;
+        st.skip_scripted = s.skip_scripted_tracks && !s.midi_only; // MIDI only: no SoundSwitch scripts to defer to
         let resumed = st.hold_changed(was);
         let current = st.last.as_ref().map(|(_, sec)| sec.to_lowercase());
         // Compare at the tempo of the last send: the table in force then, old against new.
@@ -1918,6 +1918,19 @@ mod tests {
         s.skip_scripted_tracks = false; // un-skip in Settings
         hub.apply(&s);
         assert_eq!(take(&log)[0][2], percent_to_cc(40));
+    }
+
+    #[test]
+    fn midi_only_never_holds_for_scripted_tracks() {
+        let (open, log, _) = mock::opener();
+        let hub = Hub::new(open);
+        let mut s = ranged();
+        s.skip_scripted_tracks = true;
+        s.midi_only = true;
+        hub.apply(&s);
+        take(&log);
+        hub.section_scripted(Some((0, "Verse")), true, 95.0, Instant::now());
+        assert!(!take(&log).is_empty(), "lights run over a scripted track");
     }
 
     #[test]
