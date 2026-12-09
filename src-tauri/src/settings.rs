@@ -26,6 +26,14 @@ fn canonical_section(name: &str) -> Option<&'static str> {
     SECTIONS.into_iter().find(|s| s.eq_ignore_ascii_case(name))
 }
 
+/// A chosen MIDI output port. `id` is the backend's stable id when it has one (survives renames and duplicate names).
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct OutputChoice {
+    pub name: String,
+    pub id: Option<String>,
+}
+
 /// What one section triggers. Blank = nothing.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
 #[serde(default)]
@@ -87,6 +95,11 @@ pub struct Settings {
     pub auto_start: bool,
     /// Send MIDI on section change (a virtual MIDI port exists while this is on).
     pub midi_enabled: bool,
+    /// Output port to use instead of the default (macOS/Linux: our virtual port; Windows: the loopMIDI port).
+    /// Matched by `id` first, then by exact `name`. None = the default.
+    pub midi_output: Option<OutputChoice>,
+    /// Also send MIDI Clock (24 per beat, from the driving deck's beats) on the output port.
+    pub midi_clock: bool,
     /// Pause all automatic MIDI output (section lighting and the connect nudge); the port stays open.
     pub lighting_paused: bool,
     /// System-wide shortcut (Tauri accelerator, e.g. "CmdOrCtrl+Shift+P") that toggles `lighting_paused`; empty = off.
@@ -124,6 +137,8 @@ impl Default for Settings {
             db_path: String::new(),
             auto_start: false,
             midi_enabled: false,
+            midi_output: None,
+            midi_clock: false,
             lighting_paused: false,
             pause_hotkey: String::new(),
             pause_midi_port: String::new(),
@@ -238,6 +253,10 @@ impl Settings {
     pub fn normalize(&mut self) {
         self.pause_hotkey = self.pause_hotkey.trim().to_string();
         self.pause_midi_port = self.pause_midi_port.trim().to_string();
+        self.midi_output = self
+            .midi_output
+            .take()
+            .filter(|o| !o.name.trim().is_empty());
         self.section_levels = normalize_sections(std::mem::take(&mut self.section_levels));
         let tenth = |v: f64| (v * 10.0).round() / 10.0;
         for r in &mut self.bpm_ranges {
@@ -489,6 +508,35 @@ mod tests {
     }
 
     #[test]
+    fn midi_output_round_trips_and_blank_means_default() {
+        let p = tmp("outsel").join("settings.json");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(
+            &p,
+            r#"{"midiOutput":{"name":"IAC Driver Bus 1"},"midiClock":true}"#,
+        )
+        .unwrap();
+        let s = Settings::load(&p);
+        let want = OutputChoice {
+            name: "IAC Driver Bus 1".into(),
+            id: None,
+        };
+        assert_eq!(s.midi_output, Some(want));
+        assert!(s.midi_clock);
+        let blank = OutputChoice {
+            name: " ".into(),
+            id: None,
+        };
+        let mut s = Settings {
+            midi_output: Some(blank),
+            ..Default::default()
+        };
+        s.normalize();
+        assert_eq!(s.midi_output, None);
+        let _ = std::fs::remove_dir_all(tmp("outsel"));
+    }
+
+    #[test]
     fn v0_2_0_file_without_midi_fields_loads_with_defaults() {
         let p = tmp("old").join("settings.json");
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -504,6 +552,11 @@ mod tests {
         );
         assert_eq!(s.section_levels, Settings::default().section_levels);
         assert_eq!(s.light_offset_ms, 0);
+        assert_eq!(
+            (s.midi_output, s.midi_clock),
+            (None, false),
+            "old behaviour"
+        );
         assert!(p.exists(), "not moved to .bad");
         std::fs::write(&p, r#"{"placeholderPaths":false}"#).unwrap();
         assert!(

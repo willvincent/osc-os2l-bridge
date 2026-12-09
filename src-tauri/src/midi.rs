@@ -3,7 +3,7 @@
 //! The port belongs to the app-wide `Hub`, not to the bridge: it exists whenever the feature is on, so the section table
 //! applies live whether or not the bridge runs.
 
-use crate::settings::{SectionCfg, Settings};
+use crate::settings::{OutputChoice, SectionCfg, Settings};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -62,7 +62,8 @@ pub trait MidiSink {
 
 /// The open port; dropping it removes the port.
 pub type Sink = Box<dyn MidiSink + Send>;
-pub type Opener = Box<dyn Fn() -> Result<Sink, String> + Send + Sync>;
+/// Opens the chosen output port (None = the default: our virtual port, or loopMIDI on Windows).
+pub type Opener = Box<dyn Fn(&Option<OutputChoice>) -> Result<Sink, String> + Send + Sync>;
 
 /// 0-100 percent -> 0-127, rounded.
 pub fn percent_to_cc(pct: u8) -> u8 {
@@ -84,13 +85,71 @@ impl MidiSink for Port {
     }
 }
 
-/// Creates the virtual port; it disappears when the returned sink is dropped (or the process exits).
-#[cfg(not(windows))]
-pub fn open() -> Result<Sink, String> {
+/// Opens the chosen port, or the default when `choice` is None (exactly what older versions did).
+pub fn open(choice: &Option<OutputChoice>) -> Result<Sink, String> {
     // A real port would show up in the user's SoundSwitch: tests inject a mock opener instead.
     if cfg!(test) {
-        panic!("tests must not create a real MIDI port");
+        panic!("tests must not open a real MIDI port");
     }
+    match choice {
+        Some(c) => open_choice(c),
+        None => open_default(),
+    }
+}
+
+/// An output port as the picker shows it.
+#[derive(serde::Serialize)]
+pub struct OutputInfo {
+    pub name: String,
+    pub id: String,
+}
+
+/// Every output port midir sees except our own (the default entry stands for that one).
+pub fn outputs() -> Result<Vec<OutputInfo>, String> {
+    let out = midir::MidiOutput::new("OSC to OS2L Bridge list").map_err(|e| e.to_string())?;
+    Ok(out
+        .ports()
+        .iter()
+        .filter_map(|p| {
+            Some(OutputInfo {
+                name: out.port_name(p).ok()?,
+                id: p.id(),
+            })
+        })
+        .filter(|o| !o.name.starts_with(PORT_NAME))
+        .collect())
+}
+
+/// Index of the port the choice names: its id if it has one and a port still carries it, else the exact name.
+/// `ports` is (id, name) per port. A missing port is None: another port is never substituted.
+fn pick_port(ports: &[(String, String)], c: &OutputChoice) -> Option<usize> {
+    c.id.as_ref()
+        .and_then(|id| ports.iter().position(|p| &p.0 == id))
+        .or_else(|| ports.iter().position(|p| p.1 == c.name))
+}
+
+fn open_choice(c: &OutputChoice) -> Result<Sink, String> {
+    let out = midir::MidiOutput::new(PORT_NAME).map_err(|e| e.to_string())?;
+    let ports = out.ports();
+    let named: Vec<_> = ports
+        .iter()
+        .map(|p| (p.id(), out.port_name(p).unwrap_or_default()))
+        .collect();
+    let port = pick_port(&named, c).map(|i| &ports[i]).ok_or_else(|| {
+        format!(
+            "MIDI output \"{}\" not found; plug it in and save the MIDI settings again",
+            c.name
+        )
+    })?;
+    let conn = out
+        .connect(port, PORT_NAME)
+        .map_err(|e| format!("Couldn't open MIDI output \"{}\": {e}", c.name))?;
+    Ok(Box::new(Port(conn)))
+}
+
+/// Creates the virtual port; it disappears when the returned sink is dropped (or the process exits).
+#[cfg(not(windows))]
+fn open_default() -> Result<Sink, String> {
     use midir::os::unix::VirtualOutput;
     let out = midir::MidiOutput::new(PORT_NAME).map_err(|e| e.to_string())?;
     let conn = out.create_virtual(PORT_NAME).map_err(|e| e.to_string())?;
@@ -101,10 +160,7 @@ pub fn open() -> Result<Sink, String> {
 /// user made in loopMIDI. With the off-by-default `tevirtualmidi` feature it first tries to create the port itself
 /// through the teVirtualMIDI driver (see `TePort`).
 #[cfg(windows)]
-pub fn open() -> Result<Sink, String> {
-    if cfg!(test) {
-        panic!("tests must not open a real MIDI port");
-    }
+fn open_default() -> Result<Sink, String> {
     #[cfg(feature = "tevirtualmidi")]
     if let Ok(p) = TePort::create() {
         return Ok(Box::new(p));
@@ -175,7 +231,12 @@ impl TePort {
             if port.is_null() {
                 return Err("the driver refused to create the port".into());
             }
-            Ok(TePort { port, send, close, _lib: lib })
+            Ok(TePort {
+                port,
+                send,
+                close,
+                _lib: lib,
+            })
         }
     }
 
@@ -242,6 +303,8 @@ struct State {
     /// Lowercase section whose levels we last sent, so a driver handover on the same section never re-presses its bank.
     sent: Option<String>,
     warning: String,
+    /// The output choice the open port was opened with, to reopen when settings change it.
+    out: Option<OutputChoice>,
     /// No automatic output while set; `send` and `nudge` do nothing and `sent` stays cleared, so resuming re-presses.
     paused: bool,
     /// Setting: hold back automatic output while the driving deck's track is scripted.
@@ -275,6 +338,7 @@ impl Default for State {
             last: None,
             sent: None,
             warning: String::new(),
+            out: None,
             paused: false,
             skip_scripted: true,
             scripted: false,
@@ -451,7 +515,7 @@ pub struct Hub {
 impl Default for Hub {
     /// A hub that cannot open a port (for engines and taps built without the app).
     fn default() -> Hub {
-        Hub::new(Box::new(|| Err("no MIDI".into())))
+        Hub::new(Box::new(|_| Err("no MIDI".into())))
     }
 }
 
@@ -490,15 +554,24 @@ impl Hub {
             st.override_engaged = false;
             st.warning.clear();
             st.log.clear();
-        } else if st.sink.is_none() {
-            match (self.open)() {
-                Ok(sink) => {
-                    st.sink = Some(sink);
-                    st.warning.clear();
-                    opened = true;
-                }
-                Err(e) => {
-                    st.warning = format!("section lighting: cannot create the MIDI port ({e})")
+        } else {
+            if st.sink.is_some() && st.out != s.midi_output {
+                // Another port was chosen: close the old one first (Windows allows one open per port).
+                st.sink = None;
+                st.pending = None;
+                st.override_engaged = false;
+            }
+            if st.sink.is_none() {
+                match (self.open)(&s.midi_output) {
+                    Ok(sink) => {
+                        st.sink = Some(sink);
+                        st.out = s.midi_output.clone();
+                        st.warning.clear();
+                        opened = true;
+                    }
+                    Err(e) => {
+                        st.warning = format!("section lighting: cannot create the MIDI port ({e})")
+                    }
                 }
             }
         }
@@ -687,12 +760,12 @@ pub mod mock {
     pub fn opener() -> (Opener, Log, Arc<AtomicUsize>) {
         let (log, closed) = (Log::default(), Arc::new(AtomicUsize::new(0)));
         let (l, c) = (log.clone(), closed.clone());
-        let open: Opener = Box::new(move || Ok(Box::new(Rec(l.clone(), c.clone())) as Sink));
+        let open: Opener = Box::new(move |_| Ok(Box::new(Rec(l.clone(), c.clone())) as Sink));
         (open, log, closed)
     }
 
     pub fn failing() -> Opener {
-        Box::new(|| Err("no CoreMIDI".into()))
+        Box::new(|_| Err("no CoreMIDI".into()))
     }
 
     /// True if `m` is one momentary press (note on then off) of a single autoloop note in bank `bank` (1-4).
@@ -1595,5 +1668,59 @@ mod tests {
         s.skip_scripted_tracks = false; // un-skip in Settings
         hub.apply(&s);
         assert_eq!(take(&log)[0][2], percent_to_cc(40));
+    }
+
+    #[test]
+    fn output_choice_picks_by_id_then_name_and_never_substitutes() {
+        let ports = [("1".into(), "A".to_string()), ("2".into(), "B".to_string())];
+        let c = |name: &str, id: Option<&str>| OutputChoice {
+            name: name.into(),
+            id: id.map(Into::into),
+        };
+        assert_eq!(
+            pick_port(&ports, &c("B", Some("1"))),
+            Some(0),
+            "id wins over a stale name"
+        );
+        assert_eq!(
+            pick_port(&ports, &c("B", Some("9"))),
+            Some(1),
+            "unknown id falls back to the name"
+        );
+        assert_eq!(pick_port(&ports, &c("B", None)), Some(1));
+        assert_eq!(
+            pick_port(&ports, &c("C", Some("9"))),
+            None,
+            "missing: no other port"
+        );
+    }
+
+    #[test]
+    fn changing_the_output_reopens_the_port_and_default_stays_default() {
+        let seen: std::sync::Arc<Mutex<Vec<Option<OutputChoice>>>> = Default::default();
+        let (s2, (open, _, closed)) = (seen.clone(), mock::opener());
+        let hub = Hub::new(Box::new(move |c| {
+            s2.lock().unwrap().push(c.clone());
+            open(c)
+        }));
+        hub.apply(&on());
+        hub.apply(&on());
+        assert_eq!(seen.lock().unwrap().len(), 1, "same choice: no reopen");
+        let iac = Some(OutputChoice {
+            name: "IAC".into(),
+            id: Some("7".into()),
+        });
+        hub.apply(&Settings {
+            midi_output: iac.clone(),
+            ..on()
+        });
+        assert_eq!(*seen.lock().unwrap(), [None, iac]);
+        assert_eq!(closed.load(Ordering::SeqCst), 1, "old port closed");
+        hub.apply(&on());
+        assert_eq!(
+            seen.lock().unwrap().last(),
+            Some(&None),
+            "back to the default"
+        );
     }
 }

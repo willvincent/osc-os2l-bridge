@@ -236,6 +236,11 @@ fn list_midi_inputs() -> Result<Vec<String>, String> {
     midi_in::ports()
 }
 
+#[tauri::command]
+fn list_midi_outputs() -> Result<Vec<midi::OutputInfo>, String> {
+    midi::outputs()
+}
+
 #[tauri::command(async)]
 fn learn_midi_note(input: State<midi_in::Input>) -> Result<(u8, u8), String> {
     input.learn()
@@ -318,7 +323,8 @@ pub fn run() {
             let key = guard(&app.state::<App>().settings).pause_hotkey.clone();
             let port = guard(&app.state::<App>().settings).pause_midi_port.clone();
             app.manage(midi_in::Input::default());
-            if let Err(e) = apply_hotkey(app.handle(), &key).and(apply_midi_in(app.handle(), &port)) {
+            if let Err(e) = apply_hotkey(app.handle(), &key).and(apply_midi_in(app.handle(), &port))
+            {
                 *guard(&app.state::<App>().warning) = e; // shown as a warning until the next settings save
             }
             #[cfg(target_os = "macos")]
@@ -380,6 +386,7 @@ pub fn run() {
             get_settings,
             save_settings,
             list_midi_inputs,
+            list_midi_outputs,
             learn_midi_note,
             cancel_learn_midi_note,
             set_lighting_paused,
