@@ -2307,7 +2307,7 @@ mod ease_tests {
     }
 
     #[test]
-    fn port_close_port_change_clear_last_and_section_end_cancel_ramps() {
+    fn port_close_and_port_change_cancel_ramps() {
         let (hub, log, t0) = gliding();
         hub.apply(&Settings::default());
         quiet(&hub, &log, t0);
@@ -2322,7 +2322,6 @@ mod ease_tests {
             ..Default::default()
         });
         quiet(&hub, &log, t0);
-
     }
 
     #[test]
