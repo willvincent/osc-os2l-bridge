@@ -60,6 +60,17 @@ jobs:
           Copy-Item windows/INSTALL-WINDOWS.md release/
           Copy-Item -LiteralPath 'docs/manual/User Manual.pdf' -Destination release/
           Compress-Archive -Path release/* -DestinationPath OSC-to-OS2L-Bridge-windows-x64.zip
+      - name: Check the zip contents
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path 'OSC-to-OS2L-Bridge-windows-x64.zip').Path)
+          $names = $zip.Entries | ForEach-Object { $_.FullName }
+          $zip.Dispose()
+          $names
+          foreach ($want in 'User Manual.pdf', 'INSTALL-WINDOWS.md', '*-setup.exe') {
+            if (-not ($names | Where-Object { $_ -like "*$want" })) { throw "zip is missing $want" }
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: windows-release

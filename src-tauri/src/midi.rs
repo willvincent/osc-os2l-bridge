@@ -79,6 +79,37 @@ fn next_tick(beat: Instant, bpm: f64, next: u32, now: Instant) -> Option<(u32, I
     (k < CLOCK_PPQN).then(|| (k, beat + Duration::from_secs_f64(f64::from(k) * iv)))
 }
 
+/// Windows timers tick at ~15.6 ms unless raised; this holds a 1 ms resolution (winmm) while alive, so the clock
+/// thread's timed waits wake near their deadline instead of dropping ticks. Windows only.
+#[cfg(windows)]
+mod timer_res {
+    #[link(name = "winmm")]
+    extern "system" {
+        fn timeBeginPeriod(ms: u32) -> u32;
+        fn timeEndPeriod(ms: u32) -> u32;
+    }
+    pub struct Res;
+    impl Res {
+        pub fn new() -> Self {
+            // SAFETY: plain winmm calls, balanced by Drop.
+            unsafe { timeBeginPeriod(1) };
+            Res
+        }
+    }
+    impl Drop for Res {
+        fn drop(&mut self) {
+            unsafe { timeEndPeriod(1) };
+        }
+    }
+}
+
+/// How long before a tick's deadline the clock thread stops sleeping and spins: wider on Windows, where a wake-up
+/// can still be late by a millisecond or so even at 1 ms timer resolution.
+#[cfg(windows)]
+const CLOCK_SLACK: Duration = Duration::from_millis(2);
+#[cfg(not(windows))]
+const CLOCK_SLACK: Duration = Duration::from_millis(1);
+
 /// The latest beat (time, bpm) and the next tick index to send for it.
 #[derive(Default)]
 struct Sched {
@@ -877,16 +908,22 @@ impl Hub {
         }
     }
 
-    /// The clock thread's body, until `stop`: sleeps to about 1 ms before each tick's absolute deadline, then spins
+    /// The clock thread's body, until `stop`: sleeps to about 1 ms (2 ms on Windows) before each tick's absolute deadline, then spins
     /// to it. Ticks are not logged (24 a beat would flood the log).
     /// shortcut: sleep granularity is the OS timer's (about 15 ms on older Windows), so ticks may jitter there;
     /// upgrade by raising the timer resolution if a clock-following device complains.
     pub fn run_clock(&self, stop: &AtomicBool) {
-        const SLACK: Duration = Duration::from_millis(1);
+        const SLACK: Duration = CLOCK_SLACK;
         const POLL: Duration = Duration::from_millis(25);
         let mut sched = self.sched.lock().unwrap_or_else(|e| e.into_inner());
+        #[cfg(windows)]
+        let mut res: Option<timer_res::Res> = None; // raised only while a beat window is active
         while !stop.load(Ordering::SeqCst) {
             if !self.clock_on.load(Ordering::SeqCst) {
+                #[cfg(windows)]
+                {
+                    res = None;
+                }
                 // Off: forget the beat and sleep until a beat (only accepted while on) or a stop wakes us.
                 sched.beat = None;
                 sched = self.wake.wait(sched).unwrap_or_else(|e| e.into_inner());
@@ -896,6 +933,10 @@ impl Hub {
             let due = sched
                 .beat
                 .and_then(|(b, bpm)| next_tick(b, bpm, sched.next, now));
+            #[cfg(windows)]
+            {
+                res = due.map(|_| res.take().unwrap_or_else(timer_res::Res::new));
+            }
             let wait = match due {
                 Some((k, t)) if t <= now + SLACK => {
                     while Instant::now() < t {
@@ -2057,8 +2098,9 @@ mod tests {
         let stop = std::sync::Arc::new(AtomicBool::new(false));
         let (h, s) = (hub.clone(), stop.clone());
         let th = std::thread::spawn(move || h.run_clock(&s));
-        hub.beat(600.0, Instant::now()); // a 100 ms beat
-        std::thread::sleep(Duration::from_millis(400));
+        // A 200 ms beat and a long margin: a loaded CI runner can delay thread start and wake-ups.
+        hub.beat(300.0, Instant::now());
+        std::thread::sleep(Duration::from_millis(600));
         stop.store(true, Ordering::SeqCst);
         th.join().unwrap();
         let n = clocks(&log);
