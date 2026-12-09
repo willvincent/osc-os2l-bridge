@@ -370,6 +370,14 @@
           </label>
           <p class="help">When on, the bridge sends no MIDI lighting while the driving deck plays a SoundSwitch-scripted track.</p>
           <details class="more"><summary>More</summary><p class="help">The track is detected by SoundSwitch's SOUNDSWITCH_ID tag in the file. When off, MIDI lighting also runs over scripted tracks.</p></details>
+          <div class="row2">
+            <label for="ease">Group fader easing (ms)</label>
+            <div class="ctl">
+              <span class="unit"><input id="ease" type="number" inputmode="numeric" min="0" max="10000" step="50" bind:value={settings.groupEaseMs} onchange={commit}
+                aria-invalid={!!errors.groupEaseMs} aria-describedby="ease-help" class="narrow" /> ms</span>
+              <p id="ease-help" class="help" class:err={errors.groupEaseMs}>{errors.groupEaseMs || "0 snaps the group faders; more glides them to each section's level."}</p>
+            </div>
+          </div>
         {/if}
         {#if settings.midiEnabled}
           <p class="port">Port: <strong>OSC to OS2L Bridge</strong></p>
