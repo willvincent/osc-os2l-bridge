@@ -194,6 +194,11 @@ SHOTS = {
 }
 
 
+# The README's pictures (docs/screenshots/*.png): same shots, lossless but optimised.
+README_SHOTS = {"main": "status", "settings-connection": "settings-connection", "settings-midi": "settings-midi",
+                "settings-test": "settings-test", "settings-sections": "settings-sections"}
+
+
 def take(c: Chrome, name: str, tmp: pathlib.Path, pins_out: dict) -> None:
     query, steps, root, pins, *extra = SHOTS[name]
     crop = extra[0] if extra else {}
@@ -227,6 +232,9 @@ def take(c: Chrome, name: str, tmp: pathlib.Path, pins_out: dict) -> None:
             marks.append(None)
     pins_out[name] = marks
     IMAGES.mkdir(exist_ok=True)
+    if name in README_SHOTS:
+        out = ROOT / "docs" / "screenshots" / (README_SHOTS[name] + ".png")
+        subprocess.run(["magick", str(png), "-strip", "-colors", "128", "-define", "png:compression-level=9", str(out)], check=True)
     subprocess.run(["magick", str(png), "-background", "white", "-alpha", "remove", "-quality", "86", str(IMAGES / (name + ".jpg"))], check=True)
 
 
