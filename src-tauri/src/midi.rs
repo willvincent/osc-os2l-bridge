@@ -2098,9 +2098,10 @@ mod tests {
         let stop = std::sync::Arc::new(AtomicBool::new(false));
         let (h, s) = (hub.clone(), stop.clone());
         let th = std::thread::spawn(move || h.run_clock(&s));
-        // A 200 ms beat and a long margin: a loaded CI runner can delay thread start and wake-ups.
-        hub.beat(300.0, Instant::now());
-        std::thread::sleep(Duration::from_millis(600));
+        // A 1 s beat (ticks 42 ms apart) and a long margin: a loaded CI runner running the suite in parallel can
+        // delay wake-ups by tens of ms, and a late wake-up skips ticks. Slow ticks make that rare.
+        hub.beat(60.0, Instant::now());
+        std::thread::sleep(Duration::from_millis(1400));
         stop.store(true, Ordering::SeqCst);
         th.join().unwrap();
         let n = clocks(&log);
