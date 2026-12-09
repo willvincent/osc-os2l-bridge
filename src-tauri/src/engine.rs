@@ -1822,6 +1822,7 @@ mod tests {
             db_path: std::env::current_exe().unwrap().display().to_string(),
             midi_enabled: true,
             midi_only,
+            midi_clock: midi_only,
             ..Default::default()
         };
         hub.apply(&s);
@@ -2001,7 +2002,29 @@ mod tests {
             m.extend(take(&log));
         }
         assert!(m.contains(&[0xB0, 102, 127]), "section MIDI still sent: {m:?}");
-        std::thread::sleep(Duration::from_millis(500));
+        // live-paced 120 BPM bar/phase: beats reach the hub's MIDI clock with no OS2L client
+        let t0 = Instant::now();
+        for i in 0..100 {
+            let t = i as f64 * 0.02;
+            std::thread::sleep(
+                (t0 + Duration::from_secs_f64(t)).saturating_duration_since(Instant::now()),
+            );
+            let g = 4.0 + 2.0 * t;
+            for (k, v) in [
+                ("time", 10.0 + t),
+                ("bar", (g / 4.0).floor() + 1.0),
+                ("barPhase", g % 4.0),
+            ] {
+                osc_send(
+                    port,
+                    &format!("/djay/turntable1/playback/{k}"),
+                    OscType::Float(v as f32),
+                );
+            }
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        let ticks = take(&log).iter().filter(|m| m[0] == 0xF8).count();
+        assert!(ticks > 0, "MIDI clock ticks without OS2L");
         let snap = e.snapshot();
         assert_eq!((snap.state, snap.discovering), ("midionly", false));
         assert_eq!(mock.connection_count(), 0, "never dialed");
