@@ -58,6 +58,7 @@ jobs:
           New-Item -ItemType Directory -Force release | Out-Null
           Copy-Item src-tauri/target/release/bundle/nsis/*-setup.exe release/
           Copy-Item windows/INSTALL-WINDOWS.md release/
+          Copy-Item -LiteralPath 'docs/manual/User Manual.pdf' -Destination release/
           Compress-Archive -Path release/* -DestinationPath OSC-to-OS2L-Bridge-windows-x64.zip
       - uses: actions/upload-artifact@v4
         with:

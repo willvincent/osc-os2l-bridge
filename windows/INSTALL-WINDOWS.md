@@ -6,6 +6,7 @@ Lets djay Pro 6 drive SoundSwitch. Tested target: Windows 10 and 11, 64-bit.
 
 - `OSC to OS2L Bridge_<version>_x64-setup.exe`: the installer.
 - `INSTALL-WINDOWS.md`: this file.
+- `User Manual.pdf`: the full user manual.
 
 ## 1. Install the app
 
