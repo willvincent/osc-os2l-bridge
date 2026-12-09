@@ -1,7 +1,8 @@
-# OSC to OS2L Bridge
+<p align="center"><img src="assets/app-icon.png" alt="" width="128"></p>
 
-A small macOS and Windows app that lets djay Pro 6 drive SoundSwitch. djay Pro 6 sends its playback state as OSC over UDP. SoundSwitch only listens to a few DJ programs over OS2L, a JSON-over-TCP protocol. The bridge translates between the two, so SoundSwitch treats djay as if it were VirtualDJ.
+<h1 align="center">OSC to OS2L Bridge</h1>
 
+A small macOS and Windows app that lets djay Pro 6 drive SoundSwitch. djay Pro 6 sends its playback state as OSC over UDP; the bridge turns it into OS2L beats and scripted-song file paths, so SoundSwitch treats djay as if it were VirtualDJ. It can also send MIDI: autoloop banks and group intensities per TrackSense section, plus an optional MIDI Clock, on its own virtual port or any MIDI output you choose. A "MIDI only" setting turns OS2L off entirely if you only want the MIDI.
 
 ```
 djay Pro 6 --OSC/UDP--> OSC to OS2L Bridge --OS2L/TCP--> SoundSwitch
@@ -23,9 +24,19 @@ The status screen shows each deck's track, BPM, playback and library match, the 
 
 <img src="docs/screenshots/status.png" alt="Status screen: connected to SoundSwitch with four decks and the mixer" width="420">
 
-Section lighting is set up in Settings: the MIDI tab turns it on and shows the MIDI the bridge sends, and the Sections tab sets an autoloop bank and group intensities per TrackSense section, per BPM range.
+Settings > Connection chooses how the bridge reaches SoundSwitch (Auto-discover, Manual or MIDI only), the OSC port djay sends to and the number of decks.
+
+<img src="docs/screenshots/settings-connection.png" alt="Settings, Connection tab" width="420">
+
+Section lighting is set up in Settings: the MIDI tab turns it on and holds the pause controls, the group fader easing, the MIDI output and MIDI Clock, the SoundSwitch mapping export and the log of recent MIDI. The Sections tab sets an autoloop bank and group intensities per TrackSense section, per BPM range.
 
 <img src="docs/screenshots/settings-midi.png" alt="Settings, MIDI tab" width="320"> <img src="docs/screenshots/settings-sections.png" alt="Settings, Sections tab" width="320">
+
+The Test / learn card at the bottom of the MIDI tab sends each Group CC and each autoloop note once, so SoundSwitch or another device can learn them (Bank 1 shown; Banks 2 to 4 follow).
+
+<img src="docs/screenshots/settings-test.png" alt="Settings, MIDI tab: the Test / learn card" width="420">
+
+A PDF user manual with these screens in detail can be built from `docs/manual/` (see Building the manual).
 
 ## Requirements
 
