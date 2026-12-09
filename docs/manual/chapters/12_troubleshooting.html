@@ -32,4 +32,16 @@
 </dl>
 
 <h2>Reporting a problem</h2>
+<p>Bugs and feature requests go to the project's issue tracker: <a href="https://github.com/willvincent/osc-os2l-bridge/issues">github.com/willvincent/osc-os2l-bridge/issues</a> (choose <b>New issue</b>). Search the open and closed issues first, since your problem may already have an answer. A GitHub account is needed to post.</p>
+<p>A good issue lets someone reproduce the problem without asking you questions. Please include:</p>
+<ul>
+<li><b>A clear title</b> that says what goes wrong, for example "No MIDI Clock reaches the Wolfmix" rather than "doesn't work".</li>
+<li><b>What you expected and what happened instead</b>, in a few sentences.</li>
+<li><b>Steps to reproduce</b>, numbered, starting from launching the bridge. Say whether it happens every time or only sometimes.</li>
+<li><b>Your setup:</b> the bridge version (it is in the name of the download) and whether you use macOS or Windows with its version; the djay Pro version; the SoundSwitch version, or "MIDI only" if you do not use OS2L; and, for MIDI problems, the MIDI output you chose (virtual port, loopMIDI, an interface or adapter, and the device on the other end).</li>
+<li><b>Relevant settings:</b> the options you changed from their defaults, such as the MIDI output, Send MIDI Clock, the pause note, the easing time or the light offset.</li>
+<li><b>What the bridge showed:</b> the status text or warning on the main window, and the lines in <b>Recent MIDI</b> (Settings &gt; MIDI) around the moment it went wrong. Copy the text if you can; otherwise a screenshot is fine.</li>
+<li><b>Screenshots or a short screen recording</b> when the problem is something you can see.</li>
+</ul>
+<p>Keep private things out of the issue. Issues are public, so remove file paths, folder and volume names, and any track titles or artists you do not want shared. The two library tools below are built for this.</p>
 <p>For library matching problems the repository includes two read-only Python tools. <code>python3 tools/djay_library_dump.py --grep "part of the title"</code> lists the matching library rows (titles, artists, durations and file names, never the folder); read the output and remove anything private before sending. <code>python3 tools/djay_library_survey.py</code> prints anonymous counts only, safe to paste into a bug report. Both open a copy of the database read-only and are safe while djay runs.</p>

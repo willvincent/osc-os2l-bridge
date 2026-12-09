@@ -216,6 +216,19 @@ The deck card says "No library match" (hover for the reason: no match, several f
 
 **Does the bridge need access to my music?** It only opens djay's `MediaLibrary.db` read-only to look up file paths, and never writes to it. One side effect: a read-only open of a database in WAL mode can create `-wal` and `-shm` files next to it in djay's folder when djay is not running. The bridge does not touch your audio files.
 
+## Reporting a problem
+
+Bugs and feature requests go to the [issue tracker](https://github.com/willvincent/osc-os2l-bridge/issues) (**New issue**). Search the open and closed issues first. A good issue lets someone reproduce the problem without follow-up questions, so please include:
+
+- A clear title that says what goes wrong ("No MIDI Clock reaches the Wolfmix", not "doesn't work").
+- What you expected and what happened instead.
+- Numbered steps to reproduce, starting from launching the bridge, and whether it happens every time.
+- Your setup: bridge version, macOS or Windows and its version, djay Pro version, SoundSwitch version (or "MIDI only"), and for MIDI problems the output you chose (virtual port, loopMIDI, interface or adapter) and the device on the other end.
+- The settings you changed from their defaults (MIDI output, Send MIDI Clock, pause note, easing, light offset).
+- What the bridge showed: the status text or warning, and the lines in Settings > MIDI > Recent MIDI around the moment it went wrong. Screenshots or a short recording help for anything visual.
+
+Issues are public: remove file paths, folder and volume names and any track titles you don't want shared. For library matching problems, `tools/djay_library_survey.py` prints anonymous counts that are safe to paste (see Troubleshooting above).
+
 ## How it works
 
 - OS2L is JSON messages over TCP. SoundSwitch is the server; the bridge connects to it as a client. SoundSwitch subscribes to the values it wants, and the bridge answers those subscriptions and sends beat messages derived from djay's bar, beat and phase OSC.
