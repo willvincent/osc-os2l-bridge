@@ -2243,4 +2243,35 @@ mod ease_tests {
         hub.set_paused(false);
         assert_eq!(take(&log)[0], [0xB0, 102, 127], "resume snaps");
     }
+
+    #[test]
+    fn test_group_snaps_and_cancels_that_groups_ramp() {
+        let (hub, log) = hub(1000);
+        let t0 = Instant::now();
+        go(&hub, "Verse", t0);
+        go(&hub, "Drop", t0);
+        take(&log);
+        hub.test_group(0, 50).unwrap();
+        assert_eq!(take(&log), [[0xB0, 102, 64]]);
+        assert!(hub.next_due().is_none());
+        hub.fire_due(t0 + ms(400));
+        assert!(take(&log).is_empty(), "ramp is gone");
+    }
+
+    #[test]
+    fn disabling_lighting_cancels_ramps_even_with_a_clock_port_open() {
+        let (hub, log) = hub(1000);
+        let t0 = Instant::now();
+        go(&hub, "Verse", t0);
+        go(&hub, "Drop", t0);
+        take(&log);
+        hub.apply(&Settings {
+            midi_enabled: false,
+            midi_clock: true,
+            ..Default::default()
+        });
+        assert!(hub.next_due().is_none());
+        hub.fire_due(t0 + ms(400));
+        assert!(take(&log).is_empty());
+    }
 }
