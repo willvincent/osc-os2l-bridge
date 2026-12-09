@@ -87,6 +87,7 @@
   }
   // Test sends use the values shown (saved or not) and go out even while paused or the bridge is stopped.
   let testError = $state("");
+  let groupTest = $state([50, 50, 50, 50]);
   async function testSend(cmd, args) {
     try {
       await invoke(cmd, args);
@@ -421,6 +422,22 @@
           </details>
         {/if}
         <p class="help err">Replaces SoundSwitch's whole MIDI mapping for that project. Back up the existing file first.</p>
+      </div>
+
+      <h2>Group faders (learn)</h2>
+      <div class="card">
+        <p class="help">Drag a slider (or press the button) to send that group's CC, then use Learn on the other device. Works whenever the MIDI port is open.</p>
+        {#each [0, 1, 2, 3] as g}
+          <div class="row">
+            <label for="gtest-{g}">Group {g + 1}</label>
+            <input id="gtest-{g}" type="range" min="0" max="100" bind:value={groupTest[g]}
+              oninput={() => testSend("test_midi_group", { group: g, percent: groupTest[g] })} />
+            <span>{groupTest[g]}%</span>
+            <button type="button" class="test" aria-label="Send test: Group {g + 1} fader" title="Send Group {g + 1} at {groupTest[g]}% now"
+              onclick={() => testSend("test_midi_group", { group: g, percent: groupTest[g] })}><svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M9 1 3 9h4l-1 6 7-9H9z" fill="currentColor"/></svg></button>
+          </div>
+        {/each}
+        {#if testError}<p class="help err" role="alert">{testError}</p>{/if}
       </div>
 
       {#if settings.midiEnabled}
