@@ -325,20 +325,6 @@
           <p class="help">Pause by hand, e.g. for a scripted track the bridge can't detect.</p>
           <details class="more"><summary>More</summary><p class="help">MIDI lighting overrides SoundSwitch scripts, even with its "override scripted tracks" setting off. Also available on the main screen. The port stays open for MIDI learn.</p></details>
           <div class="row2">
-            <label for="midi-out">MIDI output</label>
-            <div class="ctl">
-              <div class="btns">
-                <select id="midi-out" value={chosenOutput()?.id ?? (settings.midiOutput ? "__missing" : "")} onchange={(e) => setOutput(e.currentTarget.value)}>
-                  <option value="">Default (OSC to OS2L Bridge port)</option>
-                  {#each outputs as o}<option value={o.id}>{o.name}</option>{/each}
-                  {#if settings.midiOutput && !chosenOutput()}<option value="__missing">{settings.midiOutput.name} (not found)</option>{/if}
-                </select>
-                <button onclick={refreshOutputs}>Refresh</button>
-              </div>
-              <p class="help" class:err={outputError}>{outputError || "The default is a virtual port on Mac and Linux, or the loopMIDI port on Windows. Pick a hardware interface to send to a MIDI cable."}</p>
-            </div>
-          </div>
-          <div class="row2">
             <span class="lbl">Pause hotkey</span>
             <div class="ctl">
               <div class="btns">
@@ -381,6 +367,29 @@
           <p class="help">Turn this on to create the MIDI port.</p>
           <details class="more"><summary>More</summary><p class="help">When the driving deck's TrackSense section changes, the bridge can pick an autoloop bank and set group intensity levels in SoundSwitch.</p></details>
         {/if}
+      </div>
+
+      <h2>MIDI output</h2>
+      <div class="card">
+        <div class="row2">
+          <label for="midi-out">MIDI output</label>
+          <div class="ctl">
+            <div class="btns">
+              <select id="midi-out" value={chosenOutput()?.id ?? (settings.midiOutput ? "__missing" : "")} onchange={(e) => setOutput(e.currentTarget.value)}>
+                <option value="">Default (OSC to OS2L Bridge port)</option>
+                {#each outputs as o}<option value={o.id}>{o.name}</option>{/each}
+                {#if settings.midiOutput && !chosenOutput()}<option value="__missing">{settings.midiOutput.name} (not found)</option>{/if}
+              </select>
+              <button onclick={refreshOutputs}>Refresh</button>
+            </div>
+            <p class="help" class:err={outputError}>{outputError || "The default is a virtual port on Mac and Linux, or the loopMIDI port on Windows. Pick a hardware interface to send to a MIDI cable."}</p>
+          </div>
+        </div>
+        <label class="check">
+          <input type="checkbox" bind:checked={settings.midiClock} onchange={commit} />
+          <span>Send MIDI Clock</span>
+        </label>
+        <p class="help">24 clock ticks per beat, in step with the lights, from the deck that drives the beat clock. Works without section lighting. No Start or Stop is sent.</p>
       </div>
 
       <h2>SoundSwitch mapping</h2>

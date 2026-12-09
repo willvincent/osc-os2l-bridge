@@ -5,7 +5,8 @@
 
 use crate::settings::{OutputChoice, SectionCfg, Settings};
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 pub const PORT_NAME: &str = "OSC to OS2L Bridge";
@@ -58,6 +59,31 @@ pub trait MidiSink {
         self.note(ch, note, true);
         self.note(ch, note, false);
     }
+    /// One MIDI Clock tick (the single byte 0xF8).
+    fn clock(&mut self);
+}
+
+/// MIDI Clock ticks per beat (quarter note).
+const CLOCK_PPQN: u32 = 24;
+
+/// The next clock tick not yet sent for a beat that happened at `beat`: (index 0-23, its time). Tick `next` is
+/// due `next * 60 / bpm / 24` s after the beat; ticks already overdue are skipped to the latest one (no burst
+/// after a stall). None once all 24 are sent (the next beat restarts the count, so a stopped beat stream stops
+/// the clock within a beat) or when the tempo is unusable.
+fn next_tick(beat: Instant, bpm: f64, next: u32, now: Instant) -> Option<(u32, Instant)> {
+    if !(bpm.is_finite() && bpm > 0.0) {
+        return None;
+    }
+    let iv = 60.0 / bpm / f64::from(CLOCK_PPQN);
+    let k = next.max((now.saturating_duration_since(beat).as_secs_f64() / iv) as u32);
+    (k < CLOCK_PPQN).then(|| (k, beat + Duration::from_secs_f64(f64::from(k) * iv)))
+}
+
+/// The latest beat (time, bpm) and the next tick index to send for it.
+#[derive(Default)]
+struct Sched {
+    beat: Option<(Instant, f64)>,
+    next: u32,
 }
 
 /// The open port; dropping it removes the port.
@@ -73,6 +99,9 @@ pub fn percent_to_cc(pct: u8) -> u8 {
 struct Port(midir::MidiOutputConnection);
 
 impl MidiSink for Port {
+    fn clock(&mut self) {
+        let _ = self.0.send(&[0xF8]);
+    }
     fn cc(&mut self, cc: u8, value: u8) {
         let _ = self.0.send(&[0xB0, cc, value]);
     }
@@ -256,6 +285,9 @@ impl Drop for TePort {
 
 #[cfg(all(windows, feature = "tevirtualmidi"))]
 impl MidiSink for TePort {
+    fn clock(&mut self) {
+        self.write(&[0xF8]);
+    }
     fn cc(&mut self, cc: u8, value: u8) {
         self.write(&[0xB0, cc, value]);
     }
@@ -305,6 +337,10 @@ struct State {
     warning: String,
     /// The output choice the open port was opened with, to reopen when settings change it.
     out: Option<OutputChoice>,
+    /// Setting: section lighting is on. Off with the port open (clock only) holds all automatic section output.
+    lighting: bool,
+    /// Setting: send MIDI Clock.
+    clock: bool,
     /// No automatic output while set; `send` and `nudge` do nothing and `sent` stays cleared, so resuming re-presses.
     paused: bool,
     /// Setting: hold back automatic output while the driving deck's track is scripted.
@@ -339,6 +375,8 @@ impl Default for State {
             sent: None,
             warning: String::new(),
             out: None,
+            lighting: true,
+            clock: false,
             paused: false,
             skip_scripted: true,
             scripted: false,
@@ -358,7 +396,7 @@ const LOG_LEN: usize = 12;
 impl State {
     /// No automatic output: paused by hand, or skipping the driver's scripted track.
     fn held(&self) -> bool {
-        self.paused || (self.skip_scripted && self.scripted)
+        self.paused || !self.lighting || (self.skip_scripted && self.scripted)
     }
 
     /// Call after changing what `held` depends on, with its value from before; true if output just resumed.
@@ -507,6 +545,9 @@ impl State {
 /// Its mutex is a leaf lock: nothing else is locked while it is held.
 pub struct Hub {
     state: Mutex<State>,
+    /// MIDI Clock schedule: locked before `state` when both are needed, and `state` is never held while locking it.
+    sched: Mutex<Sched>,
+    wake: Condvar,
     open: Opener,
     #[cfg(test)]
     pub calls: std::sync::atomic::AtomicUsize,
@@ -523,6 +564,8 @@ impl Hub {
     pub fn new(open: Opener) -> Hub {
         Hub {
             state: Mutex::default(),
+            sched: Mutex::default(),
+            wake: Condvar::new(),
             open,
             #[cfg(test)]
             calls: Default::default(),
@@ -548,7 +591,8 @@ impl Hub {
         let mut st = self.lock();
         let mut opened = false;
         st.delay = Duration::from_millis(s.light_offset_ms.max(0) as u64);
-        if !s.midi_enabled {
+        st.clock = s.midi_clock;
+        if !(s.midi_enabled || s.midi_clock) {
             st.sink = None;
             st.pending = None;
             st.override_engaged = false;
@@ -576,6 +620,7 @@ impl Hub {
             }
         }
         let was = st.held();
+        st.lighting = s.midi_enabled;
         st.paused = s.lighting_paused;
         st.skip_scripted = s.skip_scripted_tracks;
         let resumed = st.hold_changed(was);
@@ -680,7 +725,62 @@ impl Hub {
     /// Automatic lighting is held back only because the driving deck's track is scripted (not paused by hand).
     pub fn skipped(&self) -> bool {
         let st = self.lock();
-        !st.paused && st.held()
+        !st.paused && st.lighting && st.held()
+    }
+
+    /// The driving deck's beat just went out (`at`) at `bpm`: restarts the clock's 24 ticks on it. Ignored while
+    /// the clock is off.
+    pub fn beat(&self, bpm: f64, at: Instant) {
+        if self.lock().clock {
+            *self.sched.lock().unwrap_or_else(|e| e.into_inner()) = Sched {
+                beat: Some((at, bpm)),
+                next: 0,
+            };
+            self.wake.notify_all();
+        }
+    }
+
+    /// Sends one clock tick if the clock is on and the port open.
+    fn clock(&self) {
+        let mut st = self.lock();
+        if st.clock {
+            if let Some(sink) = st.sink.as_mut() {
+                sink.clock();
+            }
+        }
+    }
+
+    /// The clock thread's body, until `stop`: sleeps to about 1 ms before each tick's absolute deadline, then spins
+    /// to it. Ticks are not logged (24 a beat would flood the log).
+    /// shortcut: sleep granularity is the OS timer's (about 15 ms on older Windows), so ticks may jitter there;
+    /// upgrade by raising the timer resolution if a clock-following device complains.
+    pub fn run_clock(&self, stop: &AtomicBool) {
+        const SLACK: Duration = Duration::from_millis(1);
+        const POLL: Duration = Duration::from_millis(25);
+        let mut sched = self.sched.lock().unwrap_or_else(|e| e.into_inner());
+        while !stop.load(Ordering::SeqCst) {
+            let now = Instant::now();
+            let due = sched
+                .beat
+                .and_then(|(b, bpm)| next_tick(b, bpm, sched.next, now));
+            let wait = match due {
+                Some((k, t)) if t <= now + SLACK => {
+                    while Instant::now() < t {
+                        std::hint::spin_loop();
+                    }
+                    self.clock();
+                    sched.next = k + 1;
+                    continue;
+                }
+                Some((_, t)) => (t - now - SLACK).min(POLL),
+                None => POLL,
+            };
+            sched = self
+                .wake
+                .wait_timeout(sched, wait)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
     }
 
     /// Forgets the last section, so a stopped bridge's section is never re-sent and a new run starts fresh.
@@ -738,6 +838,9 @@ pub mod mock {
     /// Records raw messages instead of touching CoreMIDI, and counts closed ports.
     struct Rec(Log, Arc<AtomicUsize>);
     impl MidiSink for Rec {
+        fn clock(&mut self) {
+            self.0.lock().unwrap().push([0xF8, 0, 0]);
+        }
         fn cc(&mut self, cc: u8, value: u8) {
             self.0.lock().unwrap().push([0xB0, cc, value]);
         }
@@ -1722,5 +1825,122 @@ mod tests {
             Some(&None),
             "back to the default"
         );
+    }
+
+    #[test]
+    fn tick_schedule_math() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        // 120 BPM: a beat is 500 ms, a tick 500/24 ms.
+        let (k, at) = next_tick(t0, 120.0, 0, t0).unwrap();
+        assert_eq!((k, at), (0, t0), "tick 0 lands on the beat");
+        let (k, at) = next_tick(t0, 120.0, 1, t0).unwrap();
+        assert_eq!(k, 1);
+        assert!((at - t0).as_secs_f64() - 0.5 / 24.0 < 1e-9);
+        let (k, at) = next_tick(t0, 120.0, 23, t0).unwrap();
+        assert_eq!(k, 23);
+        assert!(((at - t0).as_secs_f64() - 0.5 * 23.0 / 24.0).abs() < 1e-9);
+        assert_eq!(
+            next_tick(t0, 120.0, 24, t0),
+            None,
+            "24 sent: wait for the next beat"
+        );
+        // A stall skips to the latest overdue tick instead of bursting.
+        assert_eq!(next_tick(t0, 120.0, 1, ms(250)).unwrap().0, 12);
+        assert_eq!(
+            next_tick(t0, 120.0, 1, ms(600)),
+            None,
+            "no beat came: the clock stopped"
+        );
+        for bpm in [0.0, -5.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(next_tick(t0, bpm, 0, t0), None);
+        }
+    }
+
+    fn clocks(log: &mock::Log) -> usize {
+        take(log).iter().filter(|m| m[0] == 0xF8).count()
+    }
+
+    #[test]
+    fn clock_bytes_go_out_only_when_enabled() {
+        let (open, log, _) = mock::opener();
+        let hub = Hub::new(open);
+        hub.apply(&on());
+        hub.clock();
+        hub.beat(120.0, Instant::now());
+        assert!(
+            hub.sched.lock().unwrap().beat.is_none(),
+            "beats ignored while off"
+        );
+        assert_eq!(clocks(&log), 0);
+        hub.apply(&Settings {
+            midi_clock: true,
+            ..on()
+        });
+        take(&log);
+        hub.clock();
+        assert_eq!(take(&log), [[0xF8, 0, 0]]);
+        hub.apply(&on());
+        hub.clock();
+        assert_eq!(clocks(&log), 0, "off again");
+    }
+
+    #[test]
+    fn clock_thread_sends_one_beat_of_ticks_then_stops() {
+        let (open, log, _) = mock::opener();
+        let hub = std::sync::Arc::new(Hub::new(open));
+        hub.apply(&Settings {
+            midi_clock: true,
+            ..on()
+        });
+        take(&log);
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let (h, s) = (hub.clone(), stop.clone());
+        let th = std::thread::spawn(move || h.run_clock(&s));
+        hub.beat(600.0, Instant::now()); // a 100 ms beat
+        std::thread::sleep(Duration::from_millis(400));
+        stop.store(true, Ordering::SeqCst);
+        th.join().unwrap();
+        let n = clocks(&log);
+        assert!(
+            (20..=24).contains(&n),
+            "one beat's worth, then silence: {n}"
+        );
+    }
+
+    #[test]
+    fn clock_alone_opens_the_port_but_sends_no_section_midi() {
+        let (open, log, _) = mock::opener();
+        let hub = Hub::new(open);
+        let s = Settings {
+            midi_clock: true,
+            section_levels: BTreeMap::from([(
+                "Verse".into(),
+                SectionCfg {
+                    groups: [Some(100), None, None, None],
+                    ..Default::default()
+                },
+            )]),
+            ..Default::default()
+        };
+        assert!(hub.apply(&s) && hub.is_open());
+        hub.section(Some((0, "Verse")));
+        assert!(take(&log).is_empty(), "lighting is off");
+        assert!(!hub.skipped());
+        hub.apply(&Settings {
+            midi_enabled: true,
+            ..s.clone()
+        });
+        assert_eq!(
+            take(&log).len(),
+            1,
+            "turning lighting on lights the section"
+        );
+        hub.apply(&Settings {
+            midi_enabled: false,
+            midi_clock: false,
+            ..s
+        });
+        assert!(!hub.is_open());
     }
 }

@@ -417,6 +417,7 @@ pub struct Engine {
     worker: JoinHandle<()>,
     reader: JoinHandle<()>,
     tap_thread: JoinHandle<()>,
+    clock_thread: JoinHandle<()>,
     status: Arc<Mutex<Status>>,
     tap: Arc<Mutex<Tap>>,
     /// The bridge's live light-timing offset (ms).
@@ -513,6 +514,9 @@ impl Engine {
         b.offset_ms
             .store(clamp_offset(s.light_offset_ms), Ordering::Relaxed);
         let offset_ms = b.offset_ms.clone();
+        // MIDI Clock follows the beats the bridge sends, so it shares their light-timing offset and driving deck.
+        let beat_hub = hub.clone();
+        b.on_beat = Some(Box::new(move |bpm| beat_hub.beat(bpm, Instant::now())));
         let status = b.status();
         let drops: Arc<AtomicU64> = b.osc_drops.clone();
         let stop = Arc::new(AtomicBool::new(false));
@@ -528,6 +532,10 @@ impl Engine {
         let (tx_in, rx_in) = mpsc::sync_channel(4096);
         let (tx_out, rx_out) = mpsc::sync_channel(4096);
         let reader = osc::spawn_reader(sock, tx_in, drops.clone(), Instant::now(), stop.clone());
+        let clock_thread = {
+            let (hub, stop) = (guard(&tap).hub.clone(), stop.clone());
+            std::thread::spawn(move || hub.run_clock(&stop))
+        };
         let worker_stop = stop.clone();
         let worker = std::thread::spawn(move || b.run(&rx_out, &worker_stop));
         let tap_thread = {
@@ -587,6 +595,7 @@ impl Engine {
             worker,
             reader,
             tap_thread,
+            clock_thread,
             status,
             tap,
             offset_ms,
@@ -718,10 +727,15 @@ impl Engine {
             .join()
             .err()
             .map(|_| "the OSC tap thread panicked".to_string());
+        let c = self
+            .clock_thread
+            .join()
+            .err()
+            .map(|_| "the MIDI clock thread panicked".to_string());
         drop(self.disc);
         self.resolver.stop_index(); // no build thread outlives the engine, so a quick restart never overlaps one
         guard(&self.tap).hub.clear_last();
-        r.or(t)
+        r.or(t).or(c)
     }
 }
 

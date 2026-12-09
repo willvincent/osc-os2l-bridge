@@ -104,6 +104,8 @@ pub struct Bridge {
     /// negative sends them earlier. The app shares this; the bridge clamps it to -1000..=1000.
     pub offset_ms: Arc<AtomicI32>,
     delayed: Delayed,
+    /// Called with the BPM at the moment each beat is sent to the client (after any light-timing delay), connected or not.
+    pub on_beat: Option<Box<dyn Fn(f64) + Send>>,
     translator: Translator,
     client: Client,
     resolver: Arc<dyn PathResolver>,
@@ -155,6 +157,7 @@ impl Bridge {
         Bridge {
             offset_ms: Default::default(),
             delayed: Default::default(),
+            on_beat: None,
             translator: Translator::new(decks),
             client,
             resolver,
@@ -258,6 +261,9 @@ impl Bridge {
     fn send_beat(&mut self, msg: Message) {
         if let Message::Beat { bpm, .. } = &msg {
             lock(&self.status).bpm = *bpm;
+            if let Some(f) = &self.on_beat {
+                f(*bpm);
+            }
         }
         if self.client.send(msg) {
             lock(&self.status).beats_sent += 1;
