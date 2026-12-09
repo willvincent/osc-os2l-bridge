@@ -1,0 +1,24 @@
+<header data-hero="">
+<h1 id="mapping">The SoundSwitch Mapping</h1>
+<p class="lead">One click writes a ready-made MIDI mapping so SoundSwitch understands every message the bridge sends.</p>
+</header>
+
+<h2>What it contains</h2>
+<p>For the bank feature to work, all 128 notes must be mapped to the matching Autoloop buttons in SoundSwitch (note N to autoloop N+1). Settings &gt; MIDI &gt; <span class="ui">Export SoundSwitch mapping</span> writes a mapping file with:</p>
+<ul>
+<li>notes 0 to 127 on channel 1 for AutoLoops 1 to 128 (four banks of 32);</li>
+<li>controllers 102 to 105 on channel 1 for Group Intensity 1 to 4;</li>
+<li>note 0 on channel 2 for Override Scripted Tracks.</li>
+</ul>
+<p>The file goes to a folder on your Desktop, <code>OSC-to-OS2L-Bridge-SoundSwitch-mapping</code>, together with an <code>INSTRUCTIONS.txt</code>. The app also shows where it was written.</p>
+
+<h2>Installing it</h2>
+<ol class="steps">
+<li>Quit SoundSwitch.</li>
+<li>Open your SoundSwitch project's folder (Music &gt; SoundSwitch on macOS, Documents &gt; SoundSwitch on Windows). On macOS right-click the <code>.ssproj</code> package and choose Show Package Contents. Open <code>recordable</code>.</li>
+<li>Back up the existing <code>7ce5eb8b689a957b8032d703a1ace534.dat</code>, if there is one (copy it somewhere safe).</li>
+<li>Copy the exported file there, replacing it.</li>
+<li>Start SoundSwitch. Notes 0 to 127 and the Group CCs 102 to 105 should show as mapped. If it does not load, run the export again with SoundSwitch closed.</li>
+</ol>
+<div class="note"><p><b class="k">Warning</b> The file replaces the project's <b>whole</b> MIDI mapping store, so mappings for other MIDI controllers are lost unless you back them up; the bridge does not merge. This is experimental and relies on SoundSwitch's undocumented file format. If SoundSwitch does not pick it up, restore your backup.</p></div>
+<p>You may need to pick the matching mapping type for the autoloop buttons in SoundSwitch. If the Override Scripted Tracks button is not mapped after importing, map it by hand (note 0, channel 2).</p>

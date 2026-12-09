@@ -1,0 +1,16 @@
+<header data-hero="">
+<h1 id="pausing">Pausing the Lighting</h1>
+<p class="lead">Stop automatic section lighting by hand: a button, a global hotkey or a note from a MIDI controller.</p>
+</header>
+
+<h2>What pausing does</h2>
+<p>While paused, nothing automatic is sent for section lighting: no group levels and no bank presses. The port stays open, so MIDI learn and the Test / learn buttons still work, and MIDI Clock keeps running. If the bridge had engaged SoundSwitch's override with a bank press, it releases it once (see Section Lighting). <b>Resuming</b> re-sends the current section's levels and bank (as a snap, with no easing).</p>
+<p>Use it for a scripted track the bridge cannot detect, or when you want to take over SoundSwitch by hand for a while. The pause is saved with your settings.</p>
+
+<h2>Three ways to toggle</h2>
+<dl class="terms">
+<dt>The button</dt><dd>The <b>MIDI lighting</b> button on the main window (shown while section lighting is on), or the <span class="ui">Pause MIDI lighting</span> checkbox in Settings &gt; MIDI. The button reads On, Paused, or "Paused (scripted track)" when the bridge skips a scripted track by itself.</dd>
+<dt>A global hotkey</dt><dd>Settings &gt; MIDI &gt; <span class="ui">Pause hotkey</span>: click <span class="ui">Record</span> and press the combination (it must include Ctrl, Alt or Cmd; Esc cancels). It toggles the pause from any app. On a Mac it is shown with symbols (for example ⇧⌘P). <span class="ui">Clear</span> removes it. Off by default. If another app already uses the combination, a warning says the hotkey could not be registered.</dd>
+<dt>A MIDI note</dt><dd>Settings &gt; MIDI &gt; <span class="ui">Pause MIDI input</span>: pick an input port (a controller or pad), then click <span class="ui">Learn</span> and press a note within 15 seconds. That note, on the channel it was learned from, toggles the pause on each note-on. <span class="ui">Refresh</span> rescans inputs; <span class="ui">Clear</span> forgets the note. If the saved input is unplugged it shows as "(not found)". Older settings with only a note and no channel match any channel.</dd>
+</dl>
+<div class="note"><p><b class="k">Note</b> The hotkey and the MIDI note use the same pause as the button, so the button and settings always follow whichever was used last.</p></div>

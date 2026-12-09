@@ -1,0 +1,51 @@
+<header data-hero="">
+<h1 id="getting-started">Getting Started</h1>
+<p class="lead">{{APP}} lets djay Pro 6 drive SoundSwitch, and sends MIDI to SoundSwitch or any other device that follows the music.</p>
+</header>
+
+<h2>What it does</h2>
+<p>djay Pro 6 sends its playback state (decks, bars, beats, levels) as OSC over UDP. SoundSwitch only listens to a few DJ programs over OS2L, a JSON-over-TCP protocol. {{APP}} translates between the two, so SoundSwitch treats djay as if it were VirtualDJ.</p>
+<pre class="flow">djay Pro 6  --OSC/UDP--&gt;  Bridge  --OS2L/TCP--&gt;  SoundSwitch (sees "VirtualDJ")
+                            |
+                            +--MIDI--&gt;  SoundSwitch, a hardware interface, other gear</pre>
+<dl class="terms">
+<dt>Beat-synced lighting</dt><dd>SoundSwitch gets djay's bar, beat and phase, so its autoloops follow the music.</dd>
+<dt>Scripted songs</dt><dd>The bridge tells SoundSwitch the file path of the loaded track so SoundSwitch can match its script.</dd>
+<dt>Section lighting</dt><dd>Optional MIDI: when djay enters a TrackSense section (Chorus, Drop, and so on) the bridge picks an autoloop bank and sets SoundSwitch's group intensities.</dd>
+<dt>MIDI Clock</dt><dd>Optional: 24 ticks per beat, in step with the lights, for any gear that follows MIDI clock.</dd>
+<dt>Two or four decks</dt><dd>Automatic reconnect if SoundSwitch restarts, and automatic discovery of SoundSwitch on the network, so there is no port to type.</dd>
+</dl>
+
+<h2>What you need</h2>
+<ul>
+<li>macOS (Intel or Apple silicon; releases are a universal build) or Windows 10/11 x64. There is no Linux app.</li>
+<li>djay Pro 6 with the pro features that unlock OSC.</li>
+<li>SoundSwitch.</li>
+<li>For section lighting and MIDI Clock on Windows: <b>loopMIDI</b> (or another MIDI output). On macOS nothing extra.</li>
+</ul>
+
+<h2>Install on macOS</h2>
+<ol class="steps">
+<li>Download the latest <code>.dmg</code> from the project's Releases page, open it and drag the app to Applications.</li>
+<li>Releases are unsigned for now, so macOS blocks the first launch. Try to open the app once and dismiss the warning, then open System Settings &gt; Privacy &amp; Security, scroll to the message about the app and click <span class="ui">Open Anyway</span>. (Older route: right-click the app in Finder and choose <span class="ui">Open</span>.)</li>
+<li>If macOS says the app is "damaged", clear the download quarantine flag in Terminal: <code>xattr -dr com.apple.quarantine "/Applications/OSC to OS2L Bridge.app"</code>. Only do this for software you trust.</li>
+<li>The first time you press Start in Auto-discover mode, macOS asks whether the app may find devices on your local network. Allow it, or discovery finds nothing. You can change it later in System Settings &gt; Privacy &amp; Security &gt; Local Network.</li>
+</ol>
+
+<h2>Install on Windows</h2>
+<ol class="steps">
+<li>Run the <code>-setup.exe</code> from the Windows release. The installer is unsigned, so SmartScreen shows "Windows protected your PC": click <span class="ui">More info</span>, then <span class="ui">Run anyway</span>.</li>
+<li>The app needs Microsoft Edge WebView2. It is on Windows 11 and up-to-date Windows 10; the installer fetches it if missing.</li>
+<li>On the first Start, Windows Defender Firewall asks whether to allow the app. Tick <span class="ui">Private networks</span> and allow, or djay's OSC and SoundSwitch discovery may not get through.</li>
+<li>For MIDI, see the chapter <a href="#midi-output">MIDI Output</a>.</li>
+</ol>
+
+<h2>First run</h2>
+<ol class="steps">
+<li>Open the app.</li>
+<li>In djay Pro, open Settings &gt; Advanced &gt; OSC, turn on <span class="ui">Enable OSC</span>, set the IP address to <code>127.0.0.1</code> (same computer) and the port to <code>8000</code>.</li>
+<li>In SoundSwitch, choose <b>VirtualDJ</b> as the DJ software.</li>
+<li>Press <span class="ui">Start</span> in the bridge. When it says <b>Connected</b> and the deck cards fill in, you are done.</li>
+</ol>
+<figure class="w55"><img src="../images/main.jpg" alt=""><figcaption>The main window while running: connected to SoundSwitch, four decks and the mixer.</figcaption></figure>
+<div class="note"><p><b class="k">Note</b> {{APP}} is independent software. djay, Algoriddim, SoundSwitch, Onesixone, VirtualDJ and Atomix are trademarks of their respective owners.</p></div>

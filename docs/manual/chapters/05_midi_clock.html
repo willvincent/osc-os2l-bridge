@@ -1,0 +1,17 @@
+<header data-hero="">
+<h1 id="midi-clock">MIDI Clock</h1>
+<p class="lead">24 ticks per beat on the MIDI output, locked to the beats the bridge sends to SoundSwitch.</p>
+</header>
+
+<h2>Turning it on</h2>
+<p>Tick <span class="ui">Send MIDI Clock</span> in Settings &gt; MIDI &gt; MIDI output (off by default). It sends the standard clock message (0xF8) 24 times per beat (24 PPQN) on the same output port as section lighting, for gear that follows MIDI clock: drum machines, samplers, effects, other software.</p>
+
+<h2>How it behaves</h2>
+<ul>
+<li><b>Synced to the driving deck.</b> The clock follows the beats the bridge sends for the deck that drives the beat clock, so it shares the <a href="#how-it-works">light timing offset</a>. Tick 0 of each 24 lands on a beat, and it is re-aligned on every beat, so a tempo change is followed within a beat.</li>
+<li><b>Works alone.</b> It needs only djay's OSC, not SoundSwitch, and works with or without section lighting; the port opens for either.</li>
+<li><b>Stops when the beats stop.</b> With no deck driving, a stopped deck or the bridge off, the clock stops within a beat.</li>
+<li><b>Not affected by the pause.</b> Pausing the lighting does not stop the clock.</li>
+<li><b>No transport.</b> Start, Stop and Continue are not sent. Gear that waits for a Start message must be started by hand and will then follow the tick stream.</li>
+</ul>
+<div class="note"><p><b class="k">Tip</b> Turn off section lighting and tick only Send MIDI Clock to use the bridge as a plain "djay to MIDI clock" converter. Pick the hardware interface in the MIDI output card for gear on a DIN cable.</p></div>

@@ -1,0 +1,53 @@
+<header data-hero="">
+<h1 id="settings">Settings Reference</h1>
+<p class="lead">Every setting, where to find it, its default and its range. Settings save as you change them.</p>
+</header>
+
+<h2>Where settings live</h2>
+<p>Open Settings with the gear on the main window; the window title follows the tab. Valid changes are saved at once (a "Saved" tick appears); an invalid value shows its error inline and is not sent. <b>Connection</b> and the lower part of <b>Advanced</b> are locked while the bridge runs and apply on the next Start. <b>MIDI</b>, <b>Sections</b> and <span class="ui">Timing offset</span> apply immediately. Settings are stored in <code>settings.json</code> in the app's config folder (bundle identifier <code>com.willvincent.osc-os2l-bridge</code>; on Windows <code>%APPDATA%\com.willvincent.osc-os2l-bridge\settings.json</code>). Delete it to reset. <span class="ui">Restore defaults</span> (Advanced) resets everything, including MIDI and the section table.</p>
+
+<h2>Connection</h2>
+<table>
+<tr><th>Setting</th><th>Default</th><th>Notes</th></tr>
+<tr><td>Connection (OS2L)</td><td>Auto-discover</td><td>Auto-discover finds SoundSwitch via Bonjour; Manual takes <code>HOST:PORT</code>.</td></tr>
+<tr><td>Address</td><td>empty</td><td>Manual only. IPv6 in brackets, zone as a number.</td></tr>
+<tr><td>OSC listen port</td><td>8000</td><td>1 to 65535. UDP port djay sends to; must match djay.</td></tr>
+<tr><td>Decks</td><td>4</td><td>2 or 4.</td></tr>
+</table>
+
+<h2>MIDI</h2>
+<table>
+<tr><th>Setting</th><th>Default</th><th>Notes</th></tr>
+<tr><td>Send MIDI on section change</td><td>off</td><td>Turns on section lighting and opens the port.</td></tr>
+<tr><td>Pause MIDI lighting</td><td>off</td><td>Manual pause. Also the main window button.</td></tr>
+<tr><td>Pause hotkey</td><td>none</td><td>Global; needs Ctrl, Alt or Cmd.</td></tr>
+<tr><td>Pause MIDI input / note</td><td>None</td><td>Input port, plus a note and channel learned in 15 s.</td></tr>
+<tr><td>Leave scripted tracks to their script</td><td>on</td><td>No MIDI lighting while the driving deck plays a scripted track.</td></tr>
+<tr><td>Group fader easing</td><td>0 ms</td><td>0 to 10,000 ms; 0 snaps.</td></tr>
+<tr><td>MIDI output</td><td>Default</td><td>The bridge's virtual port (loopMIDI port on Windows), or a port picked from the list.</td></tr>
+<tr><td>Send MIDI Clock</td><td>off</td><td>24 ticks per beat; works without section lighting.</td></tr>
+</table>
+<p>Also on this tab: Export SoundSwitch mapping, the Test / learn card, and (with section lighting on) a <b>Recent MIDI</b> log of the last messages sent, each with its bytes, meaning and the section that caused it.</p>
+
+<h2>Sections</h2>
+<table>
+<tr><th>Setting</th><th>Default</th><th>Notes</th></tr>
+<tr><td>Bank (per section)</td><td>none</td><td>1 to 4, or blank.</td></tr>
+<tr><td>G1 to G4 (per section)</td><td>100</td><td>0 to 100 percent, or blank for nothing.</td></tr>
+<tr><td>Choose loops (per section)</td><td>all 32</td><td>At least one loop must stay ticked.</td></tr>
+<tr><td>BPM ranges</td><td>none</td><td>From inclusive, To exclusive, 1 to 999, no overlap.</td></tr>
+</table>
+<p>The 14 sections are Intro, Outro, Buildup, Drop, Groove, Breakdown, Pre-Chorus, Post-Chorus, Chorus, Verse, Bridge, Break, Instrumental and Trim.</p>
+
+<h2>Advanced</h2>
+<figure class="w55"><img src="../images/settings-advanced.jpg" alt=""><figcaption>Settings &gt; Advanced.</figcaption></figure>
+<table>
+<tr><th>Setting</th><th>Default</th><th>Notes</th></tr>
+<tr><td>Timing offset</td><td>0 ms</td><td>-200 to +500 in 5 ms steps. Applies live.</td></tr>
+<tr><td>Rebuild library index</td><td>-</td><td>Button; needs the bridge running. Runs in the background.</td></tr>
+<tr><td>Service name filter</td><td>empty</td><td>Auto-discover only; case-insensitive "contains".</td></tr>
+<tr><td>djay library database</td><td>Automatic</td><td>Path to <code>MediaLibrary.db</code>.</td></tr>
+<tr><td>Send a placeholder file path for tracks without a local file</td><td>on</td><td>See Troubleshooting. Applies on next start.</td></tr>
+<tr><td>Match by title and length when the artist differs</td><td>on</td><td>Last resort: the one file with the same title and a length within half a second (never when several fit, never for titles under 6 letters and digits). The card says "Approximate match". Applies on next start.</td></tr>
+<tr><td>Start the bridge when the app opens</td><td>off</td><td>Auto-start.</td></tr>
+</table>

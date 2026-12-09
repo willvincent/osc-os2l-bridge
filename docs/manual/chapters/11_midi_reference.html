@@ -1,0 +1,30 @@
+<header data-hero="">
+<h1 id="midi-reference">MIDI Message Reference</h1>
+<p class="lead">Every message the bridge sends. Channels are numbered 1 to 16 as in SoundSwitch.</p>
+</header>
+
+<h2>Controls</h2>
+<table>
+<tr><th>Control</th><th>Message</th></tr>
+<tr><td>Group 1 intensity</td><td>CC 102, channel 1, value 0 to 127 (percent x 1.27, rounded)</td></tr>
+<tr><td>Group 2 intensity</td><td>CC 103, channel 1</td></tr>
+<tr><td>Group 3 intensity</td><td>CC 104, channel 1</td></tr>
+<tr><td>Group 4 intensity</td><td>CC 105, channel 1</td></tr>
+<tr><td>Bank 1 Dynamic</td><td>Notes 0 to 31 (autoloops 1 to 32), channel 1</td></tr>
+<tr><td>Bank 2 Upbeat</td><td>Notes 32 to 63 (autoloops 33 to 64), channel 1</td></tr>
+<tr><td>Bank 3 Smooth</td><td>Notes 64 to 95 (autoloops 65 to 96), channel 1</td></tr>
+<tr><td>Bank 4 Random</td><td>Notes 96 to 127 (autoloops 97 to 128), channel 1</td></tr>
+<tr><td>Override Scripted Tracks (toggle)</td><td>Note 0, channel 2; note on velocity 127, then note off</td></tr>
+<tr><td>MIDI Clock</td><td>0xF8, 24 per beat; no Start, Stop or Continue</td></tr>
+</table>
+
+<h2>How messages are sent</h2>
+<ul>
+<li><b>Bank presses are momentary.</b> Note on (velocity 127) immediately followed by note off. The bridge picks one note at random from the bank's range (or from the ticked loops), never the same note twice in a row for that bank.</li>
+<li><b>Order.</b> Groups first, then the bank.</li>
+<li><b>Easing.</b> With easing on, group controllers are sent as a series of values over the easing time; without it, one value.</li>
+<li><b>Connect nudge.</b> When the port opens and when the bridge starts, each Group controller is sent one step off the target and then back, so SoundSwitch registers the control.</li>
+<li><b>Override release.</b> When lighting goes quiet after a bank press, note 0 on channel 2 is pressed once.</li>
+</ul>
+<p>The Recent MIDI log on Settings &gt; MIDI shows each message as raw bytes plus a description, for example <code>90 05 7F  Note 5 on (Bank 1, autoloop 6)</code> or <code>B0 66 7F  CC 102 = 127 (Group 1)</code>, followed by the section that caused it.</p>
+<div class="note"><p><b class="k">Note</b> Notes 0 to 127 on channel 1 map to SoundSwitch's 128 individual autoloop buttons (note N to autoloop N+1).</p></div>

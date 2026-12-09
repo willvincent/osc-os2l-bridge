@@ -1,0 +1,53 @@
+<header data-hero="">
+<h1 id="sections">Section Lighting</h1>
+<p class="lead">When djay enters a TrackSense section on the driving deck, pick an autoloop bank and set the four group intensities in SoundSwitch.</p>
+</header>
+
+<h2>How it works</h2>
+<p>Opt in with <span class="ui">Send MIDI on section change</span> (Settings &gt; MIDI). When djay enters a section on the deck that drives the beat clock, the bridge looks that section up in the table on the Settings &gt; Sections tab and sends MIDI on channel 1. For each section you can set:</p>
+<ul>
+<li><b>Group intensities G1 to G4</b>, in percent (0 to 100), sent as controllers 102 to 105.</li>
+<li><b>A bank</b> (1 Dynamic, 2 Upbeat, 3 Smooth, 4 Random). The bridge presses one random autoloop from that bank's 32 notes.</li>
+</ul>
+<p>A blank cell sends nothing. Groups are sent first, then the bank. By default every section sets all four groups to 100% and presses no bank; <span class="ui">Reset to defaults</span> restores that. Example: Chorus = Bank 2, Group 1 at 100%, Groups 3 and 4 at 0%: whenever the driving deck enters a Chorus, the bridge sets those three groups and plays a random autoloop from Bank 2.</p>
+
+<h2>Choosing loops</h2>
+<p>Under each section that has a bank, <span class="ui">Choose loops</span> opens a grid of that bank's 32 autoloops (4 columns of 8, like SoundSwitch's layout), all ticked by default. Untick loops to restrict the section to the rest; the bridge still picks one at random and never repeats back to back for that bank. With a single box ticked, that same loop is pressed every time. At least one must stay ticked. The grid opens by default when a subset is active, so a hidden subset is never invisible.</p>
+
+<h2>BPM ranges</h2>
+<p><span class="ui">Add BPM range</span> adds a copy of the default table that applies while the driving deck's tempo is inside a range. From is inclusive, To is exclusive, and either may be blank; ranges may not overlap (an invalid range stays on screen with its error but is not saved). The tempo is the deck's current BPM, or the track's BPM when that is not reported. Any BPM outside every range uses the default table.</p>
+<ul>
+<li>Ranges are full copies, not merged with the default: a section left blank in a range sends nothing while that range is in force.</li>
+<li>The table is chosen only when a section message is sent: a section change, a deck handover, resuming from a pause or a scripted track, or editing the current section. Tempo drift inside a section never re-sends anything.</li>
+<li><span class="ui">Reset to defaults</span> on a range copies the current default table into it. <span class="ui">Remove range</span> deletes it.</li>
+</ul>
+<figure class="anno w55">
+<div class="pic"><img src="../images/settings-sections.jpg" alt=""><div class="pins">
+<span class="pin" style="left:19.4%;top:12%">1</span>
+<span class="pin" style="left:40.5%;top:12%">2</span>
+<span class="pin" style="left:37.7%;top:56.6%">3</span>
+<span class="pin" style="left:50%;top:39%">4</span>
+</div></div>
+<ol class="legend">
+<li><b>Table.</b> The default table or one of your BPM ranges.</li>
+<li><b>Add BPM range.</b> A copy of the default table for a tempo range.</li>
+<li><b>Bank.</b> Which autoloop bank the section presses (blank: none).</li>
+<li><b>Choose loops.</b> Restrict the bank to some of its 32 autoloops.</li>
+</ol>
+<figcaption>Settings &gt; Sections: one row per section, with its bank and four group levels.</figcaption>
+</figure>
+
+<h2>Group fader easing</h2>
+<p>By default the group faders jump to each new level. <span class="ui">Group fader easing (ms)</span> in Settings &gt; MIDI glides them over that time instead (0 to 10,000; <b>0 = snap</b>, the default). The glide is a straight line in about 60 steps per second, and each step sends a controller value only when it changes.</p>
+<ul>
+<li><b>Retargeting.</b> A new section moves each group from the last value actually sent. If a group is already gliding to the new target, it is left alone.</li>
+<li><b>Finishing.</b> If the section ends (no driving deck or section), the bridge stops or the port closes, glides in progress jump to their targets instead of freezing half way. After a pause or a scripted skip the last sent value is forgotten, so the first send afterwards is a snap.</li>
+<li>A Test / learn group button snaps that group at once and cancels its glide.</li>
+<li>Bank presses are never eased.</li>
+</ul>
+
+<h2>Scripted tracks and the override</h2>
+<p>MIDI lighting would override SoundSwitch scripted tracks even with SoundSwitch's "override scripted tracks" setting off. So by default <span class="ui">Leave scripted tracks to their script</span> is on: the bridge sends no MIDI lighting while the driving deck plays a scripted track, the deck's badge reads "Driving lights (MIDI paused)", the main button reads "Paused (scripted track)", and the current section is relit when that changes. Turn the option off to light over scripted tracks. See the chapter <a href="#pausing">Pausing the Lighting</a>.</p>
+<p>Pressing an autoloop makes SoundSwitch turn on its <b>Override Scripted Tracks</b> state by itself, so pausing alone would let the autoloop keep running over a scripted track. When lighting goes quiet (paused by hand or skipped for a scripted track), the bridge therefore presses SoundSwitch's Override Scripted Tracks control once (<b>note 0 on MIDI channel 2</b>, so it cannot collide with the autoloop notes on channel 1), but only if it had engaged override with a bank press. Nothing is pressed on resume, because the next bank press engages override again.</p>
+<div class="note"><p><b class="k">Unverified</b> The bridge cannot read SoundSwitch's override state, so toggling that control by hand can put the two out of sync (the next bank press re-engages and resyncs). This relies on the control being a toggle and the release has not been verified against a real SoundSwitch. The export's encoding of channel 2 is also unverified: if the button is not mapped after importing, map it by hand in SoundSwitch (right-click the button, choose Map, then trigger note 0 on channel 2, for example with another tool).</p></div>
+<div class="note"><p><b class="k">Note</b> Changes to the table apply live: the next section change uses them, and if you edit the section that is playing now, it is sent again once. This overrides manual changes in SoundSwitch.</p></div>

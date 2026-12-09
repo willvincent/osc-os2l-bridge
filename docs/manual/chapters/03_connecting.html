@@ -1,0 +1,35 @@
+<header data-hero="">
+<h1 id="connecting">Connecting djay and SoundSwitch</h1>
+<p class="lead">Point djay's OSC at the bridge, let the bridge find SoundSwitch, and check that the library is found.</p>
+</header>
+
+<h2>djay: send OSC</h2>
+<ol class="steps">
+<li>In djay Pro 6 open Settings &gt; Advanced &gt; OSC and turn on <span class="ui">Enable OSC</span>.</li>
+<li>Set <span class="ui">IP address</span> to <code>127.0.0.1</code> if djay and the bridge run on the same computer. Otherwise use the IP address of the computer running the bridge (the bridge listens on all interfaces).</li>
+<li>Set <span class="ui">Port</span> to the bridge's OSC listen port, default <code>8000</code>. The two must match.</li>
+<li>Check that djay's Status row shows it is sending.</li>
+</ol>
+<p>djay has no state dump on connect, so deck values appear in the bridge only after the first updates arrive. Until then the main window says "Waiting for djay".</p>
+
+<h2>SoundSwitch: choose VirtualDJ</h2>
+<p>In SoundSwitch choose <b>VirtualDJ</b> as the DJ software. In <b>Auto-discover</b> mode the bridge finds SoundSwitch on the network (Bonjour service <code>_os2l._tcp</code>; no Bonjour install is needed on Windows). SoundSwitch's port changes every launch and the bridge follows it, including after a SoundSwitch restart.</p>
+<figure class="anno w70">
+<div class="pic"><img src="../images/settings-connection.jpg" alt=""><div class="pins">
+<span class="pin" style="left:42.2%;top:38.9%">1</span>
+<span class="pin" style="left:41.9%;top:68%">2</span>
+</div></div>
+<ol class="legend">
+<li><b>Connection (OS2L).</b> Auto-discover or Manual (a fixed HOST:PORT).</li>
+<li><b>OSC listen port.</b> The UDP port djay sends to.</li>
+</ol>
+</figure>
+<p>If discovery finds nothing, switch to <b>Manual</b> and enter SoundSwitch's address as <code>HOST:PORT</code>, for example <code>192.168.1.20:5000</code>. IPv6 goes in brackets, and a zone must be the numeric interface index, for example <code>[fe80::1%4]:5000</code>. The Service name filter (Settings &gt; Advanced) limits auto-discovery to services whose name contains some text; with several services and no filter, one whose name starts with "SoundSwitch" is preferred.</p>
+
+<h2>Start, and what to expect</h2>
+<p>Press <span class="ui">Start</span>. Settings &gt; Connection and Advanced are locked while the bridge runs; their changes apply the next time you press Start. The MIDI and Sections tabs stay editable and apply at once. To start automatically when the app opens, use <span class="ui">Start the bridge when the app opens</span> in Settings &gt; Advanced.</p>
+<div class="note"><p><b class="k">Note</b> If the bridge says Connected but SoundSwitch's DJ indicator is red, that is SoundSwitch behaviour the bridge does not control. In one setup it stayed red while SoundSwitch's Art-Net output was enabled and no receiver was running, and went green once a receiver was running or Art-Net was disabled.</p></div>
+
+<h2>The djay library</h2>
+<p>For scripted songs the bridge opens djay's <code>MediaLibrary.db</code> read-only. By default it looks at <code>~/Music/djay/djay Media Library.djayMediaLibrary/MediaLibrary.db</code> on macOS and <code>%USERPROFILE%\Music\djay\djay Media Library\MediaLibrary.db</code> on Windows. If yours lives elsewhere, set the full path in Settings &gt; Advanced &gt; djay library database. A warning appears on the main window if the database cannot be found or read.</p>
+<p>At start the bridge reads the library once into a compact in-memory index (about 0.3 s for 200,000 tracks). After adding local tracks to djay, press <span class="ui">Rebuild library index</span> (Settings &gt; Advanced) or restart the bridge. The old index keeps answering while it rebuilds. Streaming tracks need no rebuild. The bridge never writes to the database or touches your audio files; one side effect is that a read-only open of a WAL-mode database can create <code>-wal</code> and <code>-shm</code> files next to it when djay is not running.</p>

@@ -1,0 +1,34 @@
+<header data-hero="">
+<h1 id="troubleshooting">Troubleshooting</h1>
+<p class="lead">When the bridge does not do what you expect.</p>
+</header>
+
+<h2>Connection</h2>
+<dl class="terms">
+<dt>Discovery finds nothing</dt><dd>Check that the Local Network permission is allowed (macOS) or the firewall rule exists (Windows, private networks), that both computers are on the same network, and that SoundSwitch is running with VirtualDJ selected. Otherwise switch to Manual and enter SoundSwitch's address and port.</dd>
+<dt>"Another app is using OSC port 8000"</dt><dd>Another program (or a second copy of the bridge) is listening on that UDP port. Close it, or change the port in Settings &gt; Connection and in djay.</dd>
+<dt>No OSC yet / "Waiting for djay"</dt><dd>In djay enable OSC output to the bridge's port, with the right IP address (<code>127.0.0.1</code> on the same computer).</dd>
+<dt>Connected, but SoundSwitch's DJ indicator is red</dt><dd>SoundSwitch behaviour the bridge does not control; check SoundSwitch's output settings (see Connecting).</dd>
+</dl>
+
+<h2>Tracks and scripts</h2>
+<dl class="terms">
+<dt>"No library match" / no file path</dt><dd>The bridge could not match the track to exactly one local file: it is not in djay's library, it is streaming only, or several files share the tags. Hover the card for the reason. "djay's library database wasn't found" means the path is wrong: set it in Settings &gt; Advanced. After adding local tracks, press Rebuild library index.</dd>
+<dt>Streaming tracks do not light, or no lights after a scripted track</dt><dd>SoundSwitch may treat a deck without a file path as empty. By default the bridge sends a made-up path for such tracks; SoundSwitch logs that the file is not found. If that causes problems, turn off "Send a placeholder file path" in Settings &gt; Advanced (applies on next start).</dd>
+<dt>A scripted track does not play its script</dt><dd>SoundSwitch must be able to open the file at the reported path, and the file needs SoundSwitch's tag. Turn on "Leave scripted tracks to their script" so MIDI lighting stays out of the way.</dd>
+</dl>
+
+<h2>MIDI</h2>
+<dl class="terms">
+<dt>SoundSwitch does not see the MIDI port</dt><dd>Turn on section lighting or MIDI Clock (the port exists only then), enable the input in SoundSwitch's MIDI settings, and restart SoundSwitch. On Windows check that loopMIDI is running and has a port named exactly <code>OSC to OS2L Bridge</code>.</dd>
+<dt>"Couldn't create the MIDI port"</dt><dd>macOS could not create the virtual port, or on Windows the loopMIDI port is missing. Fix it, then save any MIDI setting or press Start; the bridge tries again.</dd>
+<dt>The chosen MIDI output says "(not found)"</dt><dd>The interface is unplugged or renamed. Plug it in, press Refresh and pick it again. The bridge never sends to a different port in its place.</dd>
+<dt>Test / learn says the port isn't open</dt><dd>Turn on Send MIDI on section change or Send MIDI Clock first.</dd>
+<dt>Autoloops do nothing</dt><dd>All 128 notes must be mapped in SoundSwitch: import the exported mapping (see The SoundSwitch Mapping).</dd>
+<dt>The pause hotkey does not work</dt><dd>Another app may own the combination: record a different one. It must include Ctrl, Alt or Cmd.</dd>
+<dt>A hardware device does nothing</dt><dd>Check the cable direction (interface OUT to device IN) and that the device is mapped to the messages the bridge sends. For a Wolfmix, see MIDI Output.</dd>
+<dt>No MIDI while a track plays</dt><dd>Check the main window button: "Paused" or "Paused (scripted track)". Sections on non-driving decks are ignored.</dd>
+</dl>
+
+<h2>Reporting a problem</h2>
+<p>For library matching problems the repository includes two read-only Python tools. <code>python3 tools/djay_library_dump.py --grep "part of the title"</code> lists the matching library rows (titles, artists, durations and file names, never the folder); read the output and remove anything private before sending. <code>python3 tools/djay_library_survey.py</code> prints anonymous counts only, safe to paste into a bug report. Both open a copy of the database read-only and are safe while djay runs.</p>

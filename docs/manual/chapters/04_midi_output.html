@@ -1,0 +1,45 @@
+<header data-hero="">
+<h1 id="midi-output">MIDI Output</h1>
+<p class="lead">Where the bridge's MIDI goes: its own virtual port, loopMIDI on Windows, or any other MIDI port you pick.</p>
+</header>
+
+<h2>The default port</h2>
+<p>Section lighting and MIDI Clock are both off until you turn them on in Settings &gt; MIDI. When either is on, the bridge opens one output port and sends everything there.</p>
+<dl class="terms">
+<dt>macOS</dt><dd>A virtual port named <b>OSC to OS2L Bridge</b> that the bridge creates itself. It exists whenever section lighting or MIDI Clock is on, whether or not the bridge is running, and disappears when you turn them off or quit. If the port cannot be created, a warning shows and the next save or Start tries again.</dd>
+<dt>Windows</dt><dd>Programs cannot create MIDI ports without a driver. Install <b>loopMIDI</b> (tobias-erichsen.de/software/loopmidi.html), add a port named exactly <code>OSC to OS2L Bridge</code>, and keep loopMIDI running (it can sit in the tray; closing it removes the port). If the port was missing when you turned MIDI on, create it, then save the MIDI settings again.</dd>
+</dl>
+<p>In SoundSwitch, enable the input named <code>OSC to OS2L Bridge</code> in Settings &gt; MIDI. If SoundSwitch does not see the port, restart it.</p>
+
+<h2>Choosing another output</h2>
+<p>The <span class="ui">MIDI output</span> card lets you send to any other port instead of the default: a hardware MIDI interface, the macOS IAC driver, another loopMIDI port, or a Windows MIDI Services port. Press <span class="ui">Refresh</span> after plugging something in.</p>
+<ul>
+<li>The choice is remembered by the port's <b>id and name</b>. If that port is not there (for example the interface is unplugged), the picker shows it as "(not found)", a warning is shown and nothing is sent until you plug it in and save the MIDI settings again.</li>
+<li>The bridge <b>never falls back</b> to a different port.</li>
+<li>Settings files from older versions have no choice saved and keep the default behaviour.</li>
+<li>The picker lists every output the system shows except the bridge's own port, which is the first entry ("Default").</li>
+</ul>
+<figure class="anno w55">
+<div class="pic"><img src="../images/settings-midi.jpg" alt=""><div class="pins">
+<span class="pin" style="left:6%;top:15.5%">1</span>
+<span class="pin" style="left:42%;top:33.8%">2</span>
+<span class="pin" style="left:42%;top:52.9%">3</span>
+<span class="pin" style="left:45%;top:67.8%">4</span>
+<span class="pin" style="left:6%;top:74.7%">5</span>
+<span class="pin" style="left:21%;top:93.5%">6</span>
+</div></div>
+<ol class="legend">
+<li><b>Send MIDI on section change.</b> Turns on section lighting and opens the port.</li>
+<li><b>Pause MIDI input.</b> A controller that can toggle the pause (see Pausing the Lighting).</li>
+<li><b>Group fader easing.</b> Glide time for the group faders.</li>
+<li><b>MIDI output.</b> The port the bridge sends to; Refresh rescans.</li>
+<li><b>Send MIDI Clock.</b> 24 ticks per beat.</li>
+<li><b>Export SoundSwitch mapping.</b> A ready-made mapping file.</li>
+</ol>
+<figcaption>Settings &gt; MIDI. The Test / learn card continues below this picture.</figcaption>
+</figure>
+
+<h2>Hardware interfaces and IAC</h2>
+<p>To drive a hardware controller or lighting desk, plug a MIDI interface into the computer, pick it as the MIDI output and connect its MIDI OUT to the device's MIDI IN with a 5-pin DIN cable. On macOS you can also pick the <b>IAC Driver</b> bus (enable it in Audio MIDI Setup &gt; MIDI Studio) to feed another program on the same Mac.</p>
+<div class="note"><p><b class="k">Wolfmix</b> The Wolfmix is not a USB MIDI device: its USB port is a host port, and so is a computer's, so the two cannot be connected with a USB cable. Use a MIDI interface or USB-MIDI adapter on each end, joined by 5-pin DIN MIDI cables (this computer's interface OUT to the Wolfmix MIDI IN). Pick the interface as the MIDI output; the bridge opens whatever port the interface shows up as.</p></div>
+<div class="note"><p><b class="k">Note</b> Section lighting sends SoundSwitch-specific notes and controllers (see the MIDI Message Reference). Sending them to other gear only makes sense if that gear is mapped to the same messages. MIDI Clock is universal.</p></div>

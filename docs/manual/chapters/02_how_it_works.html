@@ -1,0 +1,50 @@
+<header data-hero="">
+<h1 id="how-it-works">How It Works</h1>
+<p class="lead">Which deck lights the room, where beats and MIDI come from, and how light timing shifts them.</p>
+</header>
+
+<h2>The main window</h2>
+<figure class="anno w70">
+<div class="pic"><img src="../images/main.jpg" alt=""><div class="pins">
+<span class="pin" style="left:55.6%;top:26%">1</span>
+<span class="pin" style="left:50%;top:15.2%">2</span>
+<span class="pin" style="left:80%;top:34.5%">3</span>
+<span class="pin" style="left:50%;top:92.7%">4</span>
+</div></div>
+<ol class="legend">
+<li><b>Driving lights.</b> The deck that currently drives the beat clock and MIDI lighting.</li>
+<li><b>MIDI lighting button.</b> Shown when section lighting is on: pauses and resumes it.</li>
+<li><b>Library match.</b> Whether the bridge found one local file for the track.</li>
+<li><b>Mixer.</b> Deck faders and the crossfader as djay reports them.</li>
+</ol>
+</figure>
+<p>The top line shows the connection state and, once connected, the SoundSwitch service and address. While running, a strip under it shows how many OSC messages per second arrive, when the last one came, and how many times the bridge has reconnected.</p>
+<table>
+<tr><th>State</th><th>Meaning</th></tr>
+<tr><td>Stopped</td><td>Not running.</td></tr>
+<tr><td>Preparing song library index...</td><td>Reading djay's library once at start. Nothing is sent to SoundSwitch or MIDI until it is ready.</td></tr>
+<tr><td>Searching for SoundSwitch</td><td>Looking on the network (Auto-discover). Make sure SoundSwitch is running and set to VirtualDJ.</td></tr>
+<tr><td>Connecting to HOST:PORT</td><td>Manual mode: opening the connection to the address you entered.</td></tr>
+<tr><td>Connected</td><td>Talking to SoundSwitch.</td></tr>
+<tr><td>Reconnecting</td><td>The connection dropped; the bridge tries again and follows SoundSwitch to its new port if it restarted.</td></tr>
+</table>
+
+<h2>Decks and the driving deck</h2>
+<p>Each deck card shows the track, artist, BPM, playback state, position, the TrackSense section (a pill in the section's colour from djay) and a <b>Scripted</b> pill when a SoundSwitch script is detected. The bridge follows 2 or 4 decks (Settings &gt; Connection).</p>
+<p>One deck at a time <b>drives the beat clock</b>: the loudest playing deck, taking its fader and the crossfader into account, above a small threshold. The current driver keeps the role unless another deck is clearly louder, so small fader moves do not flip it. That deck sends the OS2L beats, the MIDI Clock and the section lighting, and its card is marked <b>Driving lights</b>. Sections on other decks are ignored. If no deck is audible there is no driver, and beats stop.</p>
+
+<h2>What is sent where</h2>
+<dl class="terms">
+<dt>To SoundSwitch over OS2L</dt><dd>Beat messages derived from the driving deck's bar, beat and phase; the file path of each loaded track and its <code>SOUNDSWITCH_ID</code>; deck levels and the crossfader. SoundSwitch subscribes to what it wants and the bridge answers.</dd>
+<dt>Over MIDI</dt><dd>Section lighting (autoloop bank presses and group intensity controllers) and optionally MIDI Clock, to the output chosen in Settings &gt; MIDI.</dd>
+</dl>
+<p>SoundSwitch ignores a deck level or the crossfader until it has seen it change, and djay only sends them when they move. So on each connect the bridge nudges every deck level and the crossfader slightly, then sends the current value (decks at 100% and the crossfader centred until djay reports real values). In the same spirit it briefly nudges each Group fader over MIDI when the port opens and when the bridge starts, so SoundSwitch registers the controls straight away.</p>
+
+<h2>Light timing</h2>
+<p>Settings &gt; Advanced &gt; <span class="ui">Timing offset</span> shifts the lights against the music, in milliseconds, from -200 to +500 (default 0). Negative sends beats earlier, for lights that lag the music; positive delays them, for lights that run ahead (for example with slow speakers). It is one global setting for OS2L beats, MIDI Clock and section lighting, and it applies at once, even while the bridge runs.</p>
+<p>Section changes can only be delayed: djay announces them on the boundary, so they cannot be sent early. Negative values leave section MIDI as it is. Tune by eye and ear: start at 0 and adjust in 20 to 50 ms steps. SoundSwitch scripted tracks follow the time and beat position the bridge reports, and those shift too (not checked against real scripted shows).</p>
+
+<h2>Scripted songs</h2>
+<p>SoundSwitch matches scripts by file path. The bridge takes the title, artist and duration that djay sends, looks the track up in djay's library database (read-only) and sends SoundSwitch the file path it finds. This works for local files only: tracks from streaming services have no path, so no script. The match needs exactly one file; stricter comparisons are tried first, then looser ones (accents, quotes, "feat." credits, Original Mix style suffixes). Remixes, Extended, Dub and Edit versions are never treated as the original.</p>
+<p>The deck card says how it went: <b>File found</b>, <b>File missing</b> (the library lists a file that is not on disk), <b>Ambiguous match</b>, <b>Streaming track</b>, <b>Approximate match</b> (see the Settings Reference) or <b>No library match</b>; hover for the reason. A track counts as scripted when its file has the <code>SOUNDSWITCH_ID</code> tag SoundSwitch writes. This is a heuristic, not a documented API.</p>
+<div class="note"><p><b class="k">Note</b> SoundSwitch must also be able to open the file at the path the bridge reports: an id with a path that does not exist on SoundSwitch's computer does not play the script.</p></div>
