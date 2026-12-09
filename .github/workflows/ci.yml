@@ -17,8 +17,8 @@ jobs:
       # hosted runners have no reliable mDNS multicast
       OS2L_SKIP_MDNS_TESTS: '1'
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
@@ -41,8 +41,8 @@ jobs:
     needs: test
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
@@ -71,7 +71,7 @@ jobs:
           foreach ($want in 'User Manual.pdf', 'INSTALL-WINDOWS.md', '*-setup.exe') {
             if (-not ($names | Where-Object { $_ -like "*$want" })) { throw "zip is missing $want" }
           }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: windows-release
           if-no-files-found: error
