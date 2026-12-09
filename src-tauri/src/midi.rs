@@ -453,6 +453,19 @@ impl State {
         self.sent_cc = [None; 4];
     }
 
+    /// Jumps every ramp in progress to its target, so a glide never freezes part-way.
+    fn finish_ramps(&mut self) {
+        for i in 0..4 {
+            if let (Some(r), Some(sink)) = (self.ramps[i].take(), self.sink.as_mut()) {
+                if self.sent_cc[i] != Some(r.to) {
+                    sink.cc(GROUP_CC[i], r.to);
+                    self.sent_cc[i] = Some(r.to);
+                }
+            }
+        }
+        self.ramps = [None; 4];
+    }
+
     /// Sends this frame's value for every ramp whose value changed (not logged: the target was, at the start).
     fn tick(&mut self, now: Instant) {
         let Some(sink) = self.sink.as_mut() else {
@@ -779,7 +792,7 @@ impl Hub {
                 None => {
                     st.sent = None;
                     st.pending = None;
-                    st.ramps = [None; 4];
+                    st.finish_ramps();
                 }
             }
             st.last = now.map(|(i, s)| (i, s.to_string()));
@@ -910,7 +923,7 @@ impl Hub {
             st.last = None;
             st.sent = None;
             st.pending = None;
-            st.ramps = [None; 4];
+            st.finish_ramps();
         }
         self.clear_clock();
     }
@@ -2310,13 +2323,19 @@ mod ease_tests {
         });
         quiet(&hub, &log, t0);
 
-        let (hub, log, t0) = gliding();
+    }
+
+    #[test]
+    fn clear_last_and_section_end_finish_the_glide_at_its_target() {
+        let (hub, log, _t0) = gliding();
         hub.clear_last();
-        quiet(&hub, &log, t0);
+        assert!(take(&log).iter().any(|m| m[..] == [0xB0, 102, 0]));
+        assert!(hub.next_due().is_none());
 
         let (hub, log, t0) = gliding();
         hub.section_scripted(None, false, 0.0, t0 + ms(100));
-        quiet(&hub, &log, t0);
+        assert!(take(&log).iter().any(|m| m[..] == [0xB0, 102, 0]));
+        assert!(hub.next_due().is_none());
     }
 
     #[test]
