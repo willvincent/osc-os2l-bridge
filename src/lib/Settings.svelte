@@ -684,6 +684,9 @@
   .wrap { display: flex; align-items: center; justify-content: center; gap: 2px; }
   .wrap input, .wrap select { max-width: 40px; flex: 1 1 auto; }
   .test { flex: none; width: 20px; min-width: 0; height: 30px; padding: 0; display: inline-flex; align-items: center; justify-content: center; border-radius: var(--r); }
+  .row { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
+  .row label { width: 60px; }
+  .row input[type="range"] { flex: 1; }
   .test:hover:not(:disabled) { border-color: var(--accent); }
   td input, td select { width: 100%; max-width: 64px; min-width: 0; height: 30px; font: inherit; border-radius: var(--r); border: 1px solid var(--line); background: var(--bg); color: var(--text); text-align: center; }
   td input { padding: 0 2px; appearance: textfield; -moz-appearance: textfield; }
