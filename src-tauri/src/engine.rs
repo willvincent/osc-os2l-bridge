@@ -424,6 +424,8 @@ pub struct Engine {
     offset_ms: Arc<AtomicI32>,
     resolver: Arc<Tracked>,
     disc: Option<Arc<Discovery>>,
+    /// OS2L is off: the client never dials and `snapshot` reports state "midionly".
+    midi_only: bool,
     decks: usize,
     db_warning: String,
     section_colors: Mutex<section_colors::Cache>,
@@ -483,21 +485,33 @@ impl Engine {
         // With no database there is no index to wait for: start at once, as before.
         let gated = db.is_file();
         let ready = Arc::new(AtomicBool::new(!gated));
+        // MIDI-only: the client never gets a true gate, so it never dials. Not `ready`: that also gates MIDI.
+        let os2l_gate = if s.midi_only {
+            Arc::new(AtomicBool::new(false))
+        } else {
+            ready.clone()
+        };
         let (disc, client) = match s.target {
             Target::Manual => {
                 let addr = s.manual_addr.trim().to_string();
                 (
                     None,
-                    os2l::Client::connect_gated(move || Some(addr.clone()), cfg, ready.clone()),
+                    os2l::Client::connect_gated(move || Some(addr.clone()), cfg, os2l_gate),
                 )
             }
             Target::Auto => {
                 let filter = Some(s.service_filter.trim().to_string()).filter(|f| !f.is_empty());
-                let d = Arc::new(Discovery::start(filter)?);
+                let d = (!s.midi_only)
+                    .then(|| Discovery::start(filter).map(Arc::new))
+                    .transpose()?;
                 let d2 = d.clone();
                 (
-                    Some(d),
-                    os2l::Client::connect_gated(move || d2.current(), cfg, ready.clone()),
+                    d,
+                    os2l::Client::connect_gated(
+                        move || d2.as_ref().and_then(|d| d.current()),
+                        cfg,
+                        os2l_gate,
+                    ),
                 )
             }
         };
@@ -601,12 +615,13 @@ impl Engine {
             offset_ms,
             resolver,
             disc,
+            midi_only: s.midi_only,
             decks,
             db_warning,
             section_colors: Mutex::default(),
             #[cfg(test)]
             stop_delay: Duration::ZERO,
-            manual_addr: if s.target == Target::Manual {
+            manual_addr: if s.target == Target::Manual && !s.midi_only {
                 s.manual_addr.trim().into()
             } else {
                 String::new()
@@ -626,6 +641,8 @@ impl Engine {
         let state =
             if !self.ready.load(Ordering::SeqCst) && self.started.elapsed() >= PREPARING_AFTER {
                 "preparing" // not for a build that is done in a blink
+            } else if self.midi_only {
+                "midionly"
             } else if st.os2l_connected {
                 "connected"
             } else if tap.ever_connected {
@@ -1783,6 +1800,14 @@ mod tests {
         building: &Arc<AtomicBool>,
         mock: &MockSoundSwitch,
     ) -> (Engine, u16, Arc<Hub>, mock::Log) {
+        gated_engine_with(building, mock, false)
+    }
+
+    fn gated_engine_with(
+        building: &Arc<AtomicBool>,
+        mock: &MockSoundSwitch,
+        midi_only: bool,
+    ) -> (Engine, u16, Arc<Hub>, mock::Log) {
         let probe = UdpSocket::bind("127.0.0.1:0").unwrap();
         let port = probe.local_addr().unwrap().port();
         drop(probe);
@@ -1791,11 +1816,12 @@ mod tests {
         let s = Settings {
             osc_port: port,
             decks: 2,
-            target: Target::Manual,
+            target: if midi_only { Target::Auto } else { Target::Manual }, // Auto: proves no discovery starts
             manual_addr: mock.addr().to_string(),
             // any existing file: the gate applies when the database exists
             db_path: std::env::current_exe().unwrap().display().to_string(),
             midi_enabled: true,
+            midi_only,
             ..Default::default()
         };
         hub.apply(&s);
@@ -1953,6 +1979,34 @@ mod tests {
             ..Default::default()
         };
         (s, mock)
+    }
+
+    #[test]
+    fn midi_only_never_dials_but_still_sends_section_midi() {
+        let building = Arc::new(AtomicBool::new(false));
+        let mock = MockSoundSwitch::start();
+        let (e, port, _hub, log) = gated_engine_with(&building, &mock, true);
+        assert!(e.gated());
+        osc_send(port, "/djay/turntable1/song/title", OscType::String("T".into()));
+        osc_send(port, "/djay/turntable1/playback/playing", OscType::Float(1.0));
+        osc_send(
+            port,
+            "/djay/turntable1/playback/segment/type",
+            OscType::String("Verse".into()),
+        );
+        let end = Instant::now() + Duration::from_secs(10);
+        let mut m = take(&log);
+        while Instant::now() < end && !m.contains(&[0xB0, 102, 127]) {
+            std::thread::sleep(Duration::from_millis(20));
+            m.extend(take(&log));
+        }
+        assert!(m.contains(&[0xB0, 102, 127]), "section MIDI still sent: {m:?}");
+        std::thread::sleep(Duration::from_millis(500));
+        let snap = e.snapshot();
+        assert_eq!((snap.state, snap.discovering), ("midionly", false));
+        assert_eq!(mock.connection_count(), 0, "never dialed");
+        assert!(mock.received().is_empty());
+        assert_eq!(e.stop(), None);
     }
 
     #[test]

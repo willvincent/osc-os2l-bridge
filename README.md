@@ -97,6 +97,8 @@ SoundSwitch matches scripts by file path. The bridge matches the title, artist a
 
 Settings has four tabs: Connection, MIDI, Sections and Advanced. Connection and Advanced are locked while the bridge is running; their changes apply the next time you press Start. MIDI and Sections stay editable and apply immediately. They are stored in `settings.json` in the app's config folder, which macOS derives from the bundle identifier `com.willvincent.osc-os2l-bridge`.
 
+Settings > Connection > "MIDI only" turns OS2L off: the bridge doesn't search for or connect to SoundSwitch, and nothing is sent over OS2L, while MIDI section lighting and tempo keep working from djay's OSC. The window shows "MIDI only" instead of searching for SoundSwitch.
+
 ## Section lighting (MIDI)
 
 Opt-in (Settings > MIDI > "Send MIDI on section change"). When djay enters a TrackSense section on the deck that drives the beat clock, the bridge sends MIDI on a virtual port named "OSC to OS2L Bridge". Each section can set the four Group intensity faders (percent, 0-100) and/or pick one of SoundSwitch's four autoloop banks (1 Dynamic, 2 Upbeat, 3 Smooth, 4 Random), which plays a random autoloop from that bank. Blank cells send nothing; groups are sent first, then the bank. Settings > MIDI > "Group fader easing" can glide the group faders to each new level over a set time (default 0 = jump at once). Settings > MIDI > "Test / learn" has buttons that send each Group CC (at 100%) and each autoloop note once, so another device can learn them; they work while paused and need the port open. Sections on other decks are ignored. Edit the table in Settings > Sections. By default every section sets all four groups to 100% and presses no bank; "Reset to defaults" on that tab restores this.

@@ -77,10 +77,11 @@
     closeSettings();
   }
 
-  const stateLabel = (s) => (s.state === "searching" && !s.discovering ? (s.target ? `Connecting to ${s.target}` : "Connecting") : { stopped: "Stopped", preparing: "Preparing song library index...", searching: "Searching for SoundSwitch", connected: "Connected", reconnecting: "Reconnecting" }[s.state] ?? s.state);
+  const stateLabel = (s) => (s.state === "searching" && !s.discovering ? (s.target ? `Connecting to ${s.target}` : "Connecting") : { stopped: "Stopped", preparing: "Preparing song library index...", midionly: "MIDI only", searching: "Searching for SoundSwitch", connected: "Connected", reconnecting: "Reconnecting" }[s.state] ?? s.state);
 
   const subline = (s) => {
-    if (!s.running) return "Not sending to SoundSwitch";
+    if (!s.running) return settings.midiOnly ? "OS2L is off" : "Not sending to SoundSwitch";
+    if (s.state === "midionly") return "Not connecting to SoundSwitch";
     if (s.state === "searching" && s.discovering) return "Looking on your network";
     if (s.state === "searching") return "";
     return [s.service, s.target].filter(Boolean).join(" ");
@@ -253,6 +254,7 @@
   .sub { color: var(--muted); min-height: 1.4em; }
   .dot { width: 14px; height: 14px; border-radius: 50%; background: var(--muted); flex: none; }
   .connected .dot { background: var(--ok); }
+  .midionly .dot { background: var(--ok); }
   .preparing .dot, .searching .dot, .reconnecting .dot { background: var(--warn); }
   .startstop { min-width: 96px; }
   .primary.stop { background: var(--card); color: var(--text); border-color: var(--muted); }

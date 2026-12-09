@@ -4,7 +4,7 @@ import { SECTIONS } from "./sections.js";
 // Every section starts at 100% on all four groups with no bank, as in Settings::default().
 // Clone before putting it in state (structuredClone): the nested table must never be shared.
 export const DEFAULTS = {
-  oscPort: 8000, decks: 4, target: "auto", serviceFilter: "", manualAddr: "", dbPath: "", autoStart: false, midiEnabled: false, midiOutput: null, midiClock: false, lightingPaused: false, pauseHotkey: "", pauseMidiPort: "", pauseMidiNote: null, pauseMidiChannel: null, skipScriptedTracks: true, placeholderPaths: true, titleLengthMatch: true, lightOffsetMs: 0, groupEaseMs: 0,
+  oscPort: 8000, decks: 4, target: "auto", serviceFilter: "", manualAddr: "", midiOnly: false, dbPath: "", autoStart: false, midiEnabled: false, midiOutput: null, midiClock: false, lightingPaused: false, pauseHotkey: "", pauseMidiPort: "", pauseMidiNote: null, pauseMidiChannel: null, skipScriptedTracks: true, placeholderPaths: true, titleLengthMatch: true, lightOffsetMs: 0, groupEaseMs: 0,
   sectionLevels: Object.fromEntries(SECTIONS.map((n) => [n, { bank: null, groups: [100, 100, 100, 100] }])),
   bpmRanges: [],
 };
@@ -127,7 +127,7 @@ export function validate(s) {
   const p = portError(s.oscPort);
   if (p) e.oscPort = p;
   if (![2, 4].includes(Number(s.decks))) e.decks = "Choose 2 or 4 decks.";
-  if (s.target === "manual") {
+  if (s.target === "manual" && !s.midiOnly) {
     const a = addrError(s.manualAddr ?? "");
     if (a) e.manualAddr = a;
   }

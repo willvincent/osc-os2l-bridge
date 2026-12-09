@@ -278,6 +278,12 @@
       <fieldset class="plain" disabled={running}>
         <h2>SoundSwitch</h2>
         <div class="card">
+          <label class="check">
+            <input type="checkbox" bind:checked={settings.midiOnly} onchange={commit} />
+            <span>MIDI only (don't connect to OS2L / SoundSwitch)</span>
+          </label>
+          <p class="help">Section lighting and tempo still go out as MIDI; nothing is sent over OS2L and SoundSwitch isn't searched for.</p>
+          <fieldset class="plain" disabled={settings.midiOnly}>
           <div class="row2">
             <span class="lbl">Connection (OS2L)</span>
             <div class="ctl">
@@ -296,6 +302,7 @@
               </div>
             </div>
           {/if}
+          </fieldset>
         </div>
         <h2>djay</h2>
         <div class="card">

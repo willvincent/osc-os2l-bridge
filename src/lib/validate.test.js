@@ -47,6 +47,7 @@ describe("validate", () => {
     expect(validate({ ...DEFAULTS, decks: 3 }).decks).toBeTruthy();
     expect(validate({ ...DEFAULTS, target: "manual" }).manualAddr).toBeTruthy();
     expect(validate({ ...DEFAULTS, target: "auto", manualAddr: "junk" })).toEqual({});
+    expect(validate({ ...DEFAULTS, target: "manual", manualAddr: "junk", midiOnly: true })).toEqual({});
   });
   // Same cases as section_level_validation in src-tauri/src/settings.rs.
   test("section levels", () => {

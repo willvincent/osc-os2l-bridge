@@ -90,6 +90,8 @@ pub struct Settings {
     pub service_filter: String,
     /// Manual mode: "HOST:PORT".
     pub manual_addr: String,
+    /// Turn OS2L off: no discovery, no dialing; MIDI keeps working from djay's OSC.
+    pub midi_only: bool,
     /// Empty = djay's default library location.
     pub db_path: String,
     pub auto_start: bool,
@@ -136,6 +138,7 @@ impl Default for Settings {
             target: Target::Auto,
             service_filter: String::new(),
             manual_addr: String::new(),
+            midi_only: false,
             db_path: String::new(),
             auto_start: false,
             midi_enabled: false,
@@ -208,7 +211,7 @@ impl Settings {
         if !matches!(self.decks, 2 | 4) {
             return Err("Decks must be 2 or 4".into());
         }
-        if self.target == Target::Manual && !valid_addr(self.manual_addr.trim()) {
+        if !self.midi_only && self.target == Target::Manual && !valid_addr(self.manual_addr.trim()) {
             return Err("Manual target must look like HOST:PORT (IPv6 in brackets; a zone must be the numeric interface index, e.g. [fe80::1%4]:5000)".into());
         }
         if !(-200..=500).contains(&self.light_offset_ms) {
@@ -443,6 +446,13 @@ mod tests {
             .unwrap_err()
             .contains("numeric"));
         assert!(manual("[fe80::1%]:5000").validate().is_err());
+        // MIDI-only never dials, so a bad manual address does not block it
+        assert!(Settings {
+            midi_only: true,
+            ..manual("junk")
+        }
+        .validate()
+        .is_ok());
         // an unused bad manual address does not block auto mode
         assert!(Settings {
             manual_addr: "junk".into(),
@@ -570,6 +580,7 @@ mod tests {
         assert_eq!((s.osc_port, s.decks, s.auto_start), (9000, 2, true));
         assert!(
             !s.midi_enabled
+                && !s.midi_only
                 && !s.lighting_paused
                 && s.skip_scripted_tracks
                 && s.placeholder_paths
