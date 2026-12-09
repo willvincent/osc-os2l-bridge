@@ -219,6 +219,19 @@ The deck card says "No library match" (hover for the reason: no match, several f
   - As a last resort, when nothing matches title and artist, the one file with the same title and a length within half a second is used and the deck card says "Approximate match" (never when several files fit, and never for short titles under 6 letters and digits, such as "Intro"). Turn it off in Settings > Advanced ("Match by title and length when the artist differs", applies on the next start) or with `--no-title-length-match` for the CLI.
   - djay OSC has no state dump on connect, so deck values appear only after the first updates arrive.
 
+## Building the manual
+
+`docs/manual/` builds a PDF user manual (US Letter, about 40 pages) from hand-written HTML chapters.
+
+```
+python3 docs/manual/build.py              # -> docs/manual/build/manual.pdf (not committed)
+python3 docs/manual/build.py --html       # just the joined HTML, to open in a browser
+python3 docs/manual/build.py --chapters=3 # only the first three chapters
+python3 docs/manual/shots.py              # retake the screenshots in docs/manual/images/
+```
+
+Needs Python 3 (standard library only) and Chromium or Chrome 131+ (the PDF is printed headless). The contents page numbers need Ghostscript (`gs`; without it the build warns and leaves them blank), and the annotated screenshots need ImageMagick (`magick`). `shots.py` also needs `npm install`: it runs the Vite dev server on port 5423 with the browser mock (`?demo` in `src/dev-mock.js`) and drives a throwaway headless Chromium. The app name and version come from `src-tauri/tauri.conf.json`.
+
 ## License
 
 MIT, see [LICENSE](LICENSE).
