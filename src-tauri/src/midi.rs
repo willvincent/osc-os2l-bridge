@@ -392,6 +392,8 @@ impl Default for State {
 }
 
 const LOG_LEN: usize = 12;
+const NO_PORT: &str =
+    "The MIDI port isn't open: turn on section lighting or MIDI Clock in the MIDI tab first";
 
 impl State {
     /// No automatic output: paused by hand, or skipping the driver's scripted track.
@@ -738,6 +740,40 @@ impl Hub {
             };
             self.wake.notify_all();
         }
+    }
+
+    /// Test send from Settings: presses a random autoloop of `bank` (1-4) from `loops` (1-32; empty = all), the way a
+    /// real section send does. Ignores the lighting pause; needs only the open port.
+    pub fn test_bank(&self, bank: u8, loops: &[u8]) -> Result<(), String> {
+        if !(1..=4).contains(&bank) {
+            return Err("Bank must be 1 to 4".into());
+        }
+        let mask = SectionCfg {
+            loops: loops.to_vec(),
+            ..Default::default()
+        }
+        .loop_mask();
+        let mut st = self.lock();
+        if st.sink.is_none() {
+            return Err(NO_PORT.into());
+        }
+        let note = st.pick(bank, mask);
+        st.press("test", note);
+        st.override_engaged = true; // as a real bank press: going quiet releases it
+        Ok(())
+    }
+
+    /// Test send from Settings: Group `group` (0-3) at `percent`. Ignores the lighting pause.
+    pub fn test_group(&self, group: u8, percent: u8) -> Result<(), String> {
+        let cc = *GROUP_CC
+            .get(usize::from(group))
+            .ok_or("Group must be 1 to 4")?;
+        let mut st = self.lock();
+        if st.sink.is_none() {
+            return Err(NO_PORT.into());
+        }
+        st.cc("test", cc, percent_to_cc(percent));
+        Ok(())
     }
 
     /// Sends one clock tick if the clock is on and the port open.
@@ -1942,5 +1978,37 @@ mod tests {
             ..s
         });
         assert!(!hub.is_open());
+    }
+
+    #[test]
+    fn test_sends_work_paused_and_fail_without_a_port() {
+        let (open, log, _) = mock::opener();
+        let hub = Hub::seeded(open, 4);
+        assert!(
+            hub.test_bank(2, &[]).is_err() && hub.test_group(0, 50).is_err(),
+            "no port"
+        );
+        hub.apply(&Settings {
+            lighting_paused: true,
+            ..on()
+        });
+        take(&log);
+        hub.test_group(1, 100).unwrap();
+        assert_eq!(take(&log), [[0xB0, GROUP_CC[1], 127]]);
+        hub.test_bank(3, &[5]).unwrap();
+        let m = take(&log);
+        assert!(
+            mock::is_bank_press(&m, 3) && m[0][1] == 64 + 4,
+            "only loop 5 of bank 3: {m:?}"
+        );
+        assert!(hub.log().iter().any(|l| l.ends_with("[test]")), "logged");
+        assert!(hub.test_bank(5, &[]).is_err() && hub.test_group(4, 0).is_err());
+        hub.apply(&Settings {
+            lighting_paused: true,
+            midi_enabled: false,
+            midi_clock: true,
+            ..Default::default()
+        });
+        assert!(hub.test_group(0, 10).is_ok(), "clock-only port is open too");
     }
 }
