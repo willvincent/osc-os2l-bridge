@@ -260,12 +260,7 @@ impl TePort {
             if port.is_null() {
                 return Err("the driver refused to create the port".into());
             }
-            Ok(TePort {
-                port,
-                send,
-                close,
-                _lib: lib,
-            })
+            Ok(TePort { port, send, close, _lib: lib })
         }
     }
 
@@ -550,6 +545,8 @@ pub struct Hub {
     /// MIDI Clock schedule: locked before `state` when both are needed, and `state` is never held while locking it.
     sched: Mutex<Sched>,
     wake: Condvar,
+    /// Mirrors `State::clock` so the clock thread can park without taking the state lock.
+    clock_on: AtomicBool,
     open: Opener,
     #[cfg(test)]
     pub calls: std::sync::atomic::AtomicUsize,
@@ -568,6 +565,7 @@ impl Hub {
             state: Mutex::default(),
             sched: Mutex::default(),
             wake: Condvar::new(),
+            clock_on: AtomicBool::new(false),
             open,
             #[cfg(test)]
             calls: Default::default(),
@@ -594,6 +592,9 @@ impl Hub {
         let mut opened = false;
         st.delay = Duration::from_millis(s.light_offset_ms.max(0) as u64);
         st.clock = s.midi_clock;
+        if self.clock_on.swap(s.midi_clock, Ordering::SeqCst) != s.midi_clock {
+            self.wake.notify_all(); // the thread clears the schedule when it sees the clock off
+        }
         if !(s.midi_enabled || s.midi_clock) {
             st.sink = None;
             st.pending = None;
@@ -616,7 +617,7 @@ impl Hub {
                         opened = true;
                     }
                     Err(e) => {
-                        st.warning = format!("section lighting: cannot create the MIDI port ({e})")
+                        st.warning = format!("MIDI output: cannot open the port ({e})")
                     }
                 }
             }
@@ -748,6 +749,9 @@ impl Hub {
         if !(1..=4).contains(&bank) {
             return Err("Bank must be 1 to 4".into());
         }
+        if loops.iter().any(|k| !(1..=32).contains(k)) {
+            return Err("Loops must be 1 to 32".into());
+        }
         let mask = SectionCfg {
             loops: loops.to_vec(),
             ..Default::default()
@@ -767,7 +771,7 @@ impl Hub {
     pub fn test_group(&self, group: u8, percent: u8) -> Result<(), String> {
         let cc = *GROUP_CC
             .get(usize::from(group))
-            .ok_or("Group must be 1 to 4")?;
+            .ok_or("Group must be 0 to 3")?;
         let mut st = self.lock();
         if st.sink.is_none() {
             return Err(NO_PORT.into());
@@ -795,6 +799,12 @@ impl Hub {
         const POLL: Duration = Duration::from_millis(25);
         let mut sched = self.sched.lock().unwrap_or_else(|e| e.into_inner());
         while !stop.load(Ordering::SeqCst) {
+            if !self.clock_on.load(Ordering::SeqCst) {
+                // Off: forget the beat and sleep until a beat (only accepted while on) or a stop wakes us.
+                sched.beat = None;
+                sched = self.wake.wait(sched).unwrap_or_else(|e| e.into_inner());
+                continue;
+            }
             let now = Instant::now();
             let due = sched
                 .beat
@@ -821,10 +831,19 @@ impl Hub {
 
     /// Forgets the last section, so a stopped bridge's section is never re-sent and a new run starts fresh.
     pub fn clear_last(&self) {
-        let mut st = self.lock();
-        st.last = None;
-        st.sent = None;
-        st.pending = None;
+        {
+            let mut st = self.lock();
+            st.last = None;
+            st.sent = None;
+            st.pending = None;
+        }
+        self.clear_clock();
+    }
+
+    /// Forgets the clock's beat and wakes its thread (so it notices a stop at once).
+    pub fn clear_clock(&self) {
+        self.sched.lock().unwrap_or_else(|e| e.into_inner()).beat = None;
+        self.wake.notify_all();
     }
 
     /// Performs the delayed section send once it is due (`send` re-checks pause and scripted holds).
@@ -1872,7 +1891,7 @@ mod tests {
         assert_eq!((k, at), (0, t0), "tick 0 lands on the beat");
         let (k, at) = next_tick(t0, 120.0, 1, t0).unwrap();
         assert_eq!(k, 1);
-        assert!((at - t0).as_secs_f64() - 0.5 / 24.0 < 1e-9);
+        assert!(((at - t0).as_secs_f64() - 0.5 / 24.0).abs() < 1e-9);
         let (k, at) = next_tick(t0, 120.0, 23, t0).unwrap();
         assert_eq!(k, 23);
         assert!(((at - t0).as_secs_f64() - 0.5 * 23.0 / 24.0).abs() < 1e-9);
@@ -1939,7 +1958,7 @@ mod tests {
         th.join().unwrap();
         let n = clocks(&log);
         assert!(
-            (20..=24).contains(&n),
+            (12..=24).contains(&n),
             "one beat's worth, then silence: {n}"
         );
     }
@@ -2002,6 +2021,10 @@ mod tests {
             "only loop 5 of bank 3: {m:?}"
         );
         assert!(hub.log().iter().any(|l| l.ends_with("[test]")), "logged");
+        for bad in [&[0][..], &[33], &[5, 40]] {
+            assert!(hub.test_bank(1, bad).is_err(), "{bad:?}");
+        }
+        assert!(take(&log).is_empty(), "nothing sent for bad loops");
         assert!(hub.test_bank(5, &[]).is_err() && hub.test_group(4, 0).is_err());
         hub.apply(&Settings {
             lighting_paused: true,

@@ -333,8 +333,7 @@ pub fn run() {
             let key = guard(&app.state::<App>().settings).pause_hotkey.clone();
             let port = guard(&app.state::<App>().settings).pause_midi_port.clone();
             app.manage(midi_in::Input::default());
-            if let Err(e) = apply_hotkey(app.handle(), &key).and(apply_midi_in(app.handle(), &port))
-            {
+            if let Err(e) = apply_hotkey(app.handle(), &key).and(apply_midi_in(app.handle(), &port)) {
                 *guard(&app.state::<App>().warning) = e; // shown as a warning until the next settings save
             }
             #[cfg(target_os = "macos")]

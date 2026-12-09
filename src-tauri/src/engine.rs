@@ -719,6 +719,7 @@ impl Engine {
     /// Stops all threads and drops the OS2L client and discovery. Returns the last error text, if a thread panicked.
     pub fn stop(self) -> Option<String> {
         self.stop.store(true, Ordering::SeqCst);
+        guard(&self.tap).hub.clear_clock(); // wakes the clock thread so it sees the stop
         #[cfg(test)]
         std::thread::sleep(self.stop_delay);
         let r = join_threads(self.worker, self.reader).err();

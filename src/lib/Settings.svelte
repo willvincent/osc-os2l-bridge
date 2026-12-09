@@ -463,7 +463,7 @@
       {/if}
       <p class="help">Ranges apply by tempo; any other BPM uses the default table.</p>
       {#if errors.bpmRanges}<p class="help err" role="alert">{errors.bpmRanges} This range is not saved until it is valid.</p>{/if}
-      <p class="help">Bank N plays a random autoloop from bank N (32 autoloops each): 1 Dynamic, 2 Upbeat, 3 Smooth, 4 Random. Blank sends nothing. Uses the deck that drives the beat clock. G1–G4 are group intensity levels in percent. The lightning buttons send that cell now (needs the MIDI port open).</p>
+      <p class="help">Bank N plays a random autoloop from bank N (32 autoloops each): 1 Dynamic, 2 Upbeat, 3 Smooth, 4 Random. Blank sends nothing. Uses the deck that drives the beat clock. G1–G4 are group intensity levels in percent. The lighting buttons send that cell now (needs the MIDI port open).</p>
       {#if testError}<p class="help err" role="alert">{testError}</p>{/if}
       <div class="table">
         <table>
