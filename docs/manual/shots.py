@@ -181,7 +181,7 @@ SHOTS = {
     "main": ("?state=connected&demo", lambda c: time.sleep(1.5), "main",
              [by_text("span.driving", "Driving"), by_text("button.lighting", "MIDI lighting"), "document.querySelector('.deck .row.small span:last-child')", "document.querySelector('.deck.mixer')"]),
     "settings-connection": ("?demo", open_tab("Connection"), ".panel",
-                            ["document.querySelector('[name=target]')", "document.getElementById('port')"]),
+                            [by_text("label.check", "MIDI only"), "document.querySelector('[name=target]')", "document.getElementById('port')"]),
     "settings-midi": ("?demo", open_tab("MIDI"), ".panel",
                       [by_text("label.check", "Send MIDI on section change"), "document.getElementById('midi-out')", by_text("label.check", "Send MIDI Clock"),
                        "document.getElementById('ease')", "document.getElementById('pause-in')", by_text("button", "Export SoundSwitch")],
