@@ -362,8 +362,6 @@ struct State {
     sent_cc: [Option<u8>; 4],
     /// Group ramps in progress, driven by `fire_due`.
     ramps: [Option<Ramp>; 4],
-    /// When the next ramp frame is due.
-    ramp_at: Instant,
 }
 
 /// A group fader easing from `from` to `to` over `dur`, starting at `start`.
@@ -373,6 +371,8 @@ struct Ramp {
     to: u8,
     start: Instant,
     dur: Duration,
+    /// When this ramp's next frame is due.
+    next: Instant,
 }
 
 /// One ramp frame per ~60 fps tick.
@@ -416,7 +416,6 @@ impl Default for State {
             ease: Duration::ZERO,
             sent_cc: [None; 4],
             ramps: [None; 4],
-            ramp_at: Instant::now(),
         }
     }
 }
@@ -456,20 +455,22 @@ impl State {
 
     /// Sends this frame's value for every ramp whose value changed (not logged: the target was, at the start).
     fn tick(&mut self, now: Instant) {
-        self.ramp_at = now + FRAME;
         let Some(sink) = self.sink.as_mut() else {
             return self.stop_ramps();
         };
         for i in 0..4 {
-            let Some(r) = self.ramps[i] else { continue };
+            let Some(r) = self.ramps[i].filter(|r| r.next <= now) else {
+                continue;
+            };
             let v = ramp_value(r.from, r.to, now.saturating_duration_since(r.start), r.dur);
             if self.sent_cc[i] != Some(v) {
                 sink.cc(GROUP_CC[i], v);
                 self.sent_cc[i] = Some(v);
             }
-            if v == r.to {
-                self.ramps[i] = None;
-            }
+            self.ramps[i] = (v != r.to).then_some(Ramp {
+                next: now + FRAME,
+                ..r
+            });
         }
     }
 
@@ -493,8 +494,7 @@ impl State {
             self.sent_cc[i] = Some(value);
             self.ramps[i] = None;
         }
-        let what = group
-            .map_or(String::new(), |i| format!(" (Group {})", i + 1));
+        let what = group.map_or(String::new(), |i| format!(" (Group {})", i + 1));
         self.record(src, [0xB0, cc, value], format!("CC {cc} = {value}{what}"));
     }
 
@@ -592,13 +592,19 @@ impl State {
         for (i, (cc, v)) in GROUP_CC.iter().zip(levels).enumerate() {
             let Some(v) = v else { continue };
             match self.sent_cc[i] {
+                Some(_) if self.ramps[i].is_some_and(|r| r.to == v) => {} // already gliding there
                 Some(from) if from != v && !self.ease.is_zero() => {
                     // Log the target once; `tick` sends the frames.
                     let what = format!("CC {cc} = {v} (Group {}, easing)", i + 1);
                     self.record(section, [0xB0, *cc, v], what);
                     let dur = self.ease;
-                    self.ramps[i] = Some(Ramp { from, to: v, start: at, dur });
-                    self.ramp_at = at + FRAME;
+                    self.ramps[i] = Some(Ramp {
+                        from,
+                        to: v,
+                        start: at,
+                        dur,
+                        next: at + FRAME,
+                    });
                 }
                 _ => self.cc(section, *cc, v),
             }
@@ -773,6 +779,7 @@ impl Hub {
                 None => {
                     st.sent = None;
                     st.pending = None;
+                    st.ramps = [None; 4];
                 }
             }
             st.last = now.map(|(i, s)| (i, s.to_string()));
@@ -928,9 +935,7 @@ impl Hub {
     /// scripted holds).
     pub fn fire_due(&self, now: Instant) {
         let mut st = self.lock();
-        if st.ramps.iter().any(Option::is_some) && st.ramp_at <= now {
-            st.tick(now);
-        }
+        st.tick(now);
         if st.pending.as_ref().is_some_and(|p| p.0 + st.delay <= now) {
             let (_, section, bpm) = st.pending.take().unwrap();
             let press = st.sent.as_deref() != Some(&section.to_lowercase());
@@ -941,7 +946,7 @@ impl Hub {
     /// When the delayed section send or the next ramp frame is due, if either is waiting.
     pub fn next_due(&self) -> Option<Instant> {
         let st = self.lock();
-        let ramp = st.ramps.iter().any(Option::is_some).then_some(st.ramp_at);
+        let ramp = st.ramps.iter().flatten().map(|r| r.next).min();
         let pending = st.pending.as_ref().map(|p| p.0 + st.delay);
         pending.into_iter().chain(ramp).min()
     }
@@ -2186,7 +2191,10 @@ mod ease_tests {
         go(&hub, "Drop", t0);
         assert!(hub.next_due().is_some_and(|d| d <= t0 + ms(16)));
         let sent = take(&log);
-        assert!(mock::is_bank_press(&sent, 1), "bank press is not delayed: {sent:?}");
+        assert!(
+            mock::is_bank_press(&sent, 1),
+            "bank press is not delayed: {sent:?}"
+        );
         let logged = |h: &Hub| h.log().iter().filter(|l| l.contains("CC 102 = 0")).count();
         assert_eq!(logged(&hub), 1);
         let v = run(&hub, &log, t0, 16, 600);
@@ -2272,6 +2280,67 @@ mod ease_tests {
         });
         assert!(hub.next_due().is_none());
         hub.fire_due(t0 + ms(400));
-        assert!(take(&log).is_empty());
+        assert!(
+            take(&log).iter().all(|m| m[0] != 0xB0),
+            "only the override release"
+        );
+    }
+
+    /// Verse then Drop, glide under way.
+    fn gliding() -> (Hub, mock::Log, Instant) {
+        let (hub, log) = hub(1000);
+        let t0 = Instant::now();
+        go(&hub, "Verse", t0);
+        go(&hub, "Drop", t0);
+        take(&log);
+        assert!(hub.next_due().is_some());
+        (hub, log, t0)
+    }
+
+    fn quiet(hub: &Hub, log: &mock::Log, t0: Instant) {
+        assert!(hub.next_due().is_none());
+        take(log); // whatever the change itself sent (a reopened port relights)
+        hub.fire_due(t0 + ms(400));
+        assert!(take(log).is_empty(), "no more frames");
+    }
+
+    #[test]
+    fn port_close_port_change_clear_last_and_section_end_cancel_ramps() {
+        let (hub, log, t0) = gliding();
+        hub.apply(&Settings::default());
+        quiet(&hub, &log, t0);
+
+        let (hub, log, t0) = gliding();
+        hub.apply(&Settings {
+            midi_output: Some(crate::settings::OutputChoice {
+                name: "other".into(),
+                id: None,
+            }),
+            midi_enabled: true,
+            ..Default::default()
+        });
+        quiet(&hub, &log, t0);
+
+        let (hub, log, t0) = gliding();
+        hub.clear_last();
+        quiet(&hub, &log, t0);
+
+        let (hub, log, t0) = gliding();
+        hub.section_scripted(None, false, 0.0, t0 + ms(100));
+        quiet(&hub, &log, t0);
+    }
+
+    #[test]
+    fn repeating_the_same_target_keeps_the_glide() {
+        let (hub, _log, t0) = gliding();
+        hub.fire_due(t0 + ms(32));
+        let before = hub.lock().ramps[0].unwrap();
+        hub.lock().send("Drop", false, 0.0, t0 + ms(100)); // the same target again
+        let after = hub.lock().ramps[0].unwrap();
+        assert_eq!(
+            (after.start, after.next),
+            (before.start, before.next),
+            "glide untouched"
+        );
     }
 }
