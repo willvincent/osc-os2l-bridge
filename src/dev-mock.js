@@ -41,6 +41,8 @@ const commands = {
     if (s.oscPort < 1 || s.oscPort > 65535) throw "OSC port must be 1-65535";
     settings = s;
   },
+  list_midi_inputs: () => ["Launchpad", "IAC Driver Bus 1"],
+  list_midi_outputs: () => [{ name: "IAC Driver Bus 1", id: "101" }, { name: "USB MIDI Interface", id: "102" }],
   set_lighting_paused: ({ paused }) => { settings.lightingPaused = paused; emit(); },
   start_bridge: ({ settings: s }) => { settings = s; running = true; t0 = Date.now(); emit(); },
   stop_bridge: () => { running = false; emit(); },

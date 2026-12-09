@@ -178,7 +178,25 @@
     }
     learning = false;
   }
-  onMount(refreshInputs);
+  // MIDI output: the default (our virtual port, or loopMIDI on Windows) or any other port by id, else name.
+  let outputs = $state([]);
+  let outputError = $state("");
+  async function refreshOutputs() {
+    try {
+      outputs = await invoke("list_midi_outputs");
+      outputError = "";
+    } catch (e) {
+      outputError = String(e);
+    }
+  }
+  const chosenOutput = () => settings.midiOutput && (outputs.find((o) => o.id === settings.midiOutput.id) ?? outputs.find((o) => o.name === settings.midiOutput.name));
+  function setOutput(v) {
+    if (v === "__missing") return;
+    const o = outputs.find((o) => o.id === v);
+    settings.midiOutput = o ? { name: o.name, id: o.id } : null;
+    commit();
+  }
+  onMount(() => { refreshInputs(); refreshOutputs(); });
   onDestroy(() => invoke("cancel_learn_midi_note"));
 
   let exportPath = $state("");
@@ -306,6 +324,20 @@
           </label>
           <p class="help">Pause by hand, e.g. for a scripted track the bridge can't detect.</p>
           <details class="more"><summary>More</summary><p class="help">MIDI lighting overrides SoundSwitch scripts, even with its "override scripted tracks" setting off. Also available on the main screen. The port stays open for MIDI learn.</p></details>
+          <div class="row2">
+            <label for="midi-out">MIDI output</label>
+            <div class="ctl">
+              <div class="btns">
+                <select id="midi-out" value={chosenOutput()?.id ?? (settings.midiOutput ? "__missing" : "")} onchange={(e) => setOutput(e.currentTarget.value)}>
+                  <option value="">Default (OSC to OS2L Bridge port)</option>
+                  {#each outputs as o}<option value={o.id}>{o.name}</option>{/each}
+                  {#if settings.midiOutput && !chosenOutput()}<option value="__missing">{settings.midiOutput.name} (not found)</option>{/if}
+                </select>
+                <button onclick={refreshOutputs}>Refresh</button>
+              </div>
+              <p class="help" class:err={outputError}>{outputError || "The default is a virtual port on Mac and Linux, or the loopMIDI port on Windows. Pick a hardware interface to send to a MIDI cable."}</p>
+            </div>
+          </div>
           <div class="row2">
             <span class="lbl">Pause hotkey</span>
             <div class="ctl">
