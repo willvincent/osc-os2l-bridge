@@ -10,6 +10,7 @@
   import Segmented from "./Segmented.svelte";
   import { DEFAULTS, validate, levelError, bpmRangesError } from "./validate.js";
   import { SECTIONS, sectionColor } from "./sections.js";
+  import { bankNote } from "./bankNote.js";
 
   let { settings = $bindable(), running, saveWarning = "", midiLog = [], index = { building: false, entries: 0, millis: 0 }, onback } = $props();
 
@@ -85,8 +86,9 @@
     const next = LOOPS.filter((n) => (n === k ? !chosen(name, n) : chosen(name, n)));
     if (next.length) setCfg(name, undefined, undefined, undefined, next.length === 32 ? [] : next);
   }
-  // Test sends use the values shown (saved or not) and go out even while paused or the bridge is stopped.
+  // Test sends go out even while paused or the bridge is stopped.
   let testError = $state("");
+  const SLOTS = Array.from({ length: 32 }, (_, i) => i + 1);
   async function testSend(cmd, args) {
     try {
       await invoke(cmd, args);
@@ -431,6 +433,28 @@
         <p class="help err">Replaces SoundSwitch's whole MIDI mapping for that project. Back up the existing file first.</p>
       </div>
 
+      <h2>Test / learn</h2>
+      <div class="card">
+        <p class="help">Sends one message now, even while paused, so another device can learn it. Needs the MIDI port open.</p>
+        <h3 class="sub">Intensity sliders</h3>
+        <div class="btns">
+          {#each [0, 1, 2, 3] as g}
+            <button class="tst" onclick={() => testSend("test_midi_group", { group: g, percent: 100 })} aria-label="Send Group {g + 1} at 100% (CC {102 + g})" title="CC {102 + g}"><svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M9 1 3 9h4l-1 6 7-9H9z" fill="currentColor"/></svg> Group {g + 1}</button>
+          {/each}
+        </div>
+        <h3 class="sub">Banks</h3>
+        {#each [1, 2, 3, 4] as b}
+          <h4 class="sub">Bank {b}</h4>
+          <div class="slots">
+            {#each SLOTS as s}
+              <button class="tst" style:grid-column={Math.floor((s - 1) / 8) + 1} style:grid-row={((s - 1) % 8) + 1}
+                onclick={() => testSend("test_midi_note", { note: bankNote(b, s) })} aria-label="Send Bank {b} slot {s} (note {bankNote(b, s)})" title="Note {bankNote(b, s)}">{s}</button>
+            {/each}
+          </div>
+        {/each}
+        {#if testError}<p class="help err" role="alert">{testError}</p>{/if}
+      </div>
+
       {#if settings.midiEnabled}
         <h2>Recent MIDI</h2>
         <div class="card">
@@ -471,8 +495,7 @@
       {/if}
       <p class="help">Ranges apply by tempo; any other BPM uses the default table.</p>
       {#if errors.bpmRanges}<p class="help err" role="alert">{errors.bpmRanges} This range is not saved until it is valid.</p>{/if}
-      <p class="help">Bank N plays a random autoloop from bank N (32 autoloops each): 1 Dynamic, 2 Upbeat, 3 Smooth, 4 Random. Blank sends nothing. Uses the deck that drives the beat clock. G1–G4 are group intensity levels in percent. The lighting buttons send that cell now (needs the MIDI port open).</p>
-      {#if testError}<p class="help err" role="alert">{testError}</p>{/if}
+      <p class="help">Bank N plays a random autoloop from bank N (32 autoloops each): 1 Dynamic, 2 Upbeat, 3 Smooth, 4 Random. Blank sends nothing. Uses the deck that drives the beat clock. G1–G4 are group intensity levels in percent.</p>
       <div class="table">
         <table>
           <thead><tr><th scope="col">Section</th><th scope="col">Bank</th>{#each [1, 2, 3, 4] as g}<th scope="col" title="Group {g} intensity (%)" aria-label="Group {g} intensity (%)">G{g}</th>{/each}</tr></thead>
@@ -480,15 +503,13 @@
             <tbody>
               <tr class:grouped={bank(name) !== null}>
                 <th scope="row"><span class="dot" style:background={sectionColor(name)}></span>{name}</th>
-                <td><span class="wrap"><select aria-label="{name} autoloop bank" value={bank(name) ?? ""}
+                <td><select aria-label="{name} autoloop bank" value={bank(name) ?? ""}
                   onchange={(e) => setCfg(name, e.currentTarget.value === "" ? null : Number(e.currentTarget.value))}>
                   <option value="">-</option>{#each [1, 2, 3, 4] as b}<option value={b}>{b}</option>{/each}
-                </select><button type="button" class="test" aria-label="Send test: {name} bank" title="Send test: press a random autoloop from this bank now" disabled={bank(name) === null}
-                  onclick={() => testSend("test_midi_bank", { bank: bank(name), loops: loops(name) })}><svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M9 1 3 9h4l-1 6 7-9H9z" fill="currentColor"/></svg></button></span></td>
+                </select></td>
                 {#each [0, 1, 2, 3] as g}
-                  <td><span class="wrap"><input type="number" min="0" max="100" step="1" aria-label="{name} Group {g + 1} percent" value={cell(name, g)}
-                    oninput={(e) => setCfg(name, undefined, g, e.currentTarget.value === "" ? null : e.currentTarget.valueAsNumber)} aria-invalid={!!levelError(cell(name, g))} /><button type="button" class="test" aria-label="Send test: {name} Group {g + 1}" title="Send test: set Group {g + 1} to this percent now" disabled={cell(name, g) === null || !!levelError(cell(name, g))}
-                    onclick={() => testSend("test_midi_group", { group: g, percent: cell(name, g) })}><svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M9 1 3 9h4l-1 6 7-9H9z" fill="currentColor"/></svg></button></span></td>
+                  <td><input type="number" min="0" max="100" step="1" aria-label="{name} Group {g + 1} percent" value={cell(name, g)}
+                    oninput={(e) => setCfg(name, undefined, g, e.currentTarget.value === "" ? null : e.currentTarget.valueAsNumber)} aria-invalid={!!levelError(cell(name, g))} /></td>
                 {/each}
               </tr>
               {#if bank(name) !== null}
@@ -672,10 +693,10 @@
   tbody:hover > tr > * { background: var(--bg); }
   .unit { font-weight: 400; text-transform: none; opacity: 0.8; }
   td { text-align: center; }
-  .wrap { display: flex; align-items: center; justify-content: center; gap: 2px; }
-  .wrap input, .wrap select { max-width: 40px; flex: 1 1 auto; }
-  .test { flex: none; width: 20px; min-width: 0; height: 30px; padding: 0; display: inline-flex; align-items: center; justify-content: center; border-radius: var(--r); }
-  .test:hover:not(:disabled) { border-color: var(--accent); }
+  .sub { margin: var(--s2) 0 var(--s1); font-size: 13px; font-weight: 600; }
+  .tst { min-width: 0; height: 28px; padding: 0 var(--s2); font-size: 12px; display: inline-flex; align-items: center; justify-content: center; gap: 4px; }
+  .slots { display: grid; grid-template-columns: repeat(4, 1fr); grid-template-rows: repeat(8, auto); gap: 4px; }
+  .slots .tst { padding: 0; }
   td input, td select { width: 100%; max-width: 64px; min-width: 0; height: 30px; font: inherit; border-radius: var(--r); border: 1px solid var(--line); background: var(--bg); color: var(--text); text-align: center; }
   td input { padding: 0 2px; appearance: textfield; -moz-appearance: textfield; }
   td select { padding: 0 var(--s1); }

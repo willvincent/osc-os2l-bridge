@@ -827,27 +827,17 @@ impl Hub {
         }
     }
 
-    /// Test send from Settings: presses a random autoloop of `bank` (1-4) from `loops` (1-32; empty = all), the way a
-    /// real section send does. Ignores the lighting pause; needs only the open port.
-    pub fn test_bank(&self, bank: u8, loops: &[u8]) -> Result<(), String> {
-        if !(1..=4).contains(&bank) {
-            return Err("Bank must be 1 to 4".into());
+    /// Test send from Settings: one press (note on, then off) of `note` (0-127) on MIDI channel 1, for learning it
+    /// in another device. Ignores the lighting pause; needs only the open port.
+    pub fn test_note(&self, note: u8) -> Result<(), String> {
+        if note > 127 {
+            return Err("Note must be 0 to 127".into());
         }
-        if loops.iter().any(|k| !(1..=32).contains(k)) {
-            return Err("Loops must be 1 to 32".into());
-        }
-        let mask = SectionCfg {
-            loops: loops.to_vec(),
-            ..Default::default()
-        }
-        .loop_mask();
         let mut st = self.lock();
         if st.sink.is_none() {
             return Err(NO_PORT.into());
         }
-        let note = st.pick(bank, mask);
         st.press("test", note);
-        st.override_engaged = true; // as a real bank press: going quiet releases it
         Ok(())
     }
 
@@ -2093,7 +2083,7 @@ mod tests {
         let (open, log, _) = mock::opener();
         let hub = Hub::seeded(open, 4);
         assert!(
-            hub.test_bank(2, &[]).is_err() && hub.test_group(0, 50).is_err(),
+            hub.test_note(0).is_err() && hub.test_group(0, 50).is_err(),
             "no port"
         );
         hub.apply(&Settings {
@@ -2103,18 +2093,17 @@ mod tests {
         take(&log);
         hub.test_group(1, 100).unwrap();
         assert_eq!(take(&log), [[0xB0, GROUP_CC[1], 127]]);
-        hub.test_bank(3, &[5]).unwrap();
-        let m = take(&log);
-        assert!(
-            mock::is_bank_press(&m, 3) && m[0][1] == 64 + 4,
-            "only loop 5 of bank 3: {m:?}"
+        hub.test_note(36).unwrap();
+        assert_eq!(
+            take(&log),
+            [[0x90, 36, 127], [0x80, 36, 0]],
+            "channel 1, paused or not"
         );
         assert!(hub.log().iter().any(|l| l.ends_with("[test]")), "logged");
-        for bad in [&[0][..], &[33], &[5, 40]] {
-            assert!(hub.test_bank(1, bad).is_err(), "{bad:?}");
-        }
-        assert!(take(&log).is_empty(), "nothing sent for bad loops");
-        assert!(hub.test_bank(5, &[]).is_err() && hub.test_group(4, 0).is_err());
+        hub.test_note(127).unwrap();
+        take(&log);
+        assert!(hub.test_note(128).is_err() && hub.test_group(4, 0).is_err());
+        assert!(take(&log).is_empty(), "nothing sent for a bad note");
         hub.apply(&Settings {
             lighting_paused: true,
             midi_enabled: false,

@@ -264,8 +264,8 @@ fn save_settings(app: AppHandle, state: State<App>, settings: Settings) -> Resul
 }
 
 #[tauri::command]
-fn test_midi_bank(state: State<App>, bank: u8, loops: Vec<u8>) -> Result<(), String> {
-    state.midi.test_bank(bank, &loops)
+fn test_midi_note(state: State<App>, note: u8) -> Result<(), String> {
+    state.midi.test_note(note)
 }
 
 #[tauri::command]
@@ -399,7 +399,7 @@ pub fn run() {
             learn_midi_note,
             cancel_learn_midi_note,
             set_lighting_paused,
-            test_midi_bank,
+            test_midi_note,
             test_midi_group,
             start_bridge,
             stop_bridge,

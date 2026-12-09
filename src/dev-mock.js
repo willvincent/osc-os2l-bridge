@@ -43,7 +43,7 @@ const commands = {
   },
   list_midi_inputs: () => ["Launchpad", "IAC Driver Bus 1"],
   list_midi_outputs: () => [{ name: "IAC Driver Bus 1", id: "101" }, { name: "USB MIDI Interface", id: "102" }],
-  test_midi_bank: ({ bank }) => { if (!settings.midiEnabled && !settings.midiClock) throw "The MIDI port isn't open: turn on section lighting or MIDI Clock in the MIDI tab first"; if (bank < 1 || bank > 4) throw "Bank must be 1 to 4"; },
+  test_midi_note: ({ note }) => { if (!settings.midiEnabled && !settings.midiClock) throw "The MIDI port isn't open: turn on section lighting or MIDI Clock in the MIDI tab first"; if (note < 0 || note > 127) throw "Note must be 0 to 127"; },
   test_midi_group: ({ group }) => { if (!settings.midiEnabled && !settings.midiClock) throw "The MIDI port isn't open: turn on section lighting or MIDI Clock in the MIDI tab first"; if (group > 3) throw "Group must be 1 to 4"; },
   set_lighting_paused: ({ paused }) => { settings.lightingPaused = paused; emit(); },
   start_bridge: ({ settings: s }) => { settings = s; running = true; t0 = Date.now(); emit(); },
