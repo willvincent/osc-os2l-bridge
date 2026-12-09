@@ -1,0 +1,211 @@
+/* The user manual's print style (US Letter, one-sided).
+   Quiet on purpose: one text column, light headings in one accent colour,
+   screenshots centred with a small caption, one kind of note box. Colours follow the app's own palette; type is the system sans. Chapter openers are
+   dark pages built on the app's renders. */
+
+/* The app's own Chinese font (a subset), for 简体中文 and any Chinese text: embedded in the PDF. */
+
+:root {
+  --ink: #26262c;
+  --ink-mid: #5c5c66;
+  --ink-lo: #8e8e99;
+  --rule: #e2e2e8;
+  --paper: #ffffff;
+  --note: #f1f1f4;
+  --accent: #1f5fd1;      /* the app's own accent (src/app.css --accent, light scheme) */
+  --amber: #5b92f0;       /* the app's dark-scheme accent: eyebrows on the dark pages */
+  --link: #1f5fd1;
+  --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+  --dark: #141415;
+  --dark-text: #d9d9df;   /* Palette.TEXT_HI */
+  --dark-mid: #a6a6b3;    /* Palette.TEXT_MID */
+}
+
+/* ---- Pages ------------------------------------------------------------- */
+@page {
+  size: letter;
+  margin: 0.95in 1.1in 0.9in 1.25in;
+  /* The app's name and version, bottom left on every page that has margins (not the cover or the chapter openers). */
+  @bottom-left { content: "{{APP}} {{VERSION}}"; font: 450 7.5pt var(--font); color: #5c5c66;
+    vertical-align: top; padding-top: 0.44in; }
+}
+@page cover { margin: 0; }
+@page opener { margin: 0; }
+/* Each chapter's footer (breadcrumb + page number) and edge tab come from build.py: @page chN { … } */
+
+html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+body {
+  margin: 0;
+  font-family: var(--font);
+  
+  font-size: 9.5pt;
+  font-weight: 370;
+  line-height: 1.56;
+  color: var(--ink);
+  text-rendering: optimizeLegibility;
+  font-kerning: normal;
+}
+
+/* ---- Cover ------------------------------------------------------------- */
+.cover {
+  page: cover; position: relative; width: 8.5in; height: 11in;
+  background: var(--dark); color: var(--dark-text); overflow: hidden; break-after: page;
+}
+.cover-art { position: absolute; left: 1.25in; top: 1.6in; width: 1.5in; height: 1.5in; border-radius: 0.33in; box-shadow: 0 0 0.6in rgba(91,146,240,0.35); }
+.cover::before { content: ""; position: absolute; inset: 0; background: radial-gradient(ellipse 70% 45% at 30% 28%, #1d2b4a 0%, rgba(20,20,21,0) 70%); }
+.cover-text { position: absolute; left: 1.25in; right: 1.1in; bottom: 1.0in; }
+.cover-eyebrow { margin: 0 0 6pt; font-size: 9pt; font-weight: 500; letter-spacing: 0.22em; text-transform: uppercase; color: var(--amber); }
+.cover-title { margin: 0; font-size: 50pt; font-weight: 250; letter-spacing: -0.02em; line-height: 1.0; color: #ececf0;  }
+.cover-sub { margin: 16pt 0 0; font-size: 12pt; font-weight: 350; line-height: 1.5; color: var(--dark-mid); max-width: 4.6in; }
+.cover-version { margin: 28pt 0 0; font-size: 8pt; color: #6e6e78; letter-spacing: 0.14em; text-transform: uppercase; }
+
+/* ---- Contents ---------------------------------------------------------- */
+.toc { break-after: page; }
+.toc h2 { font-size: 30pt; font-weight: 300; color: var(--accent); letter-spacing: -0.015em; margin: 0 0 22pt;  }
+.toc ol { list-style: none; padding: 0; margin: 0; }
+.toc li { display: flex; align-items: baseline; margin: 0; padding: 6.5pt 0; break-inside: avoid; font-size: 10.5pt; }
+.toc li .n { width: 0.42in; flex: none; color: var(--ink-lo); font-variant-numeric: tabular-nums; }
+.toc li a, .toc li .t { color: var(--ink); text-decoration: none; font-weight: 420; }
+.toc li .dots { flex: 1; border-bottom: 1px dotted #b9b9c2; margin: 0 8pt; transform: translateY(-3pt); }
+.toc li .pg { color: var(--ink-mid); font-variant-numeric: tabular-nums; min-width: 0.3in; text-align: right; }
+.toc li.planned .t, .toc li.planned .n { color: var(--ink-lo); }
+.toc li.planned .pg { color: var(--ink-lo); font-size: 8pt; font-style: italic; }
+
+/* ---- Chapter opener (a dark page of its own) ---------------------------- */
+.opener {
+  page: opener; position: relative; width: 8.5in; height: 11in; overflow: hidden;
+  background: var(--dark); color: var(--dark-text); break-before: page; break-after: page;
+}
+.opener .hero { position: absolute; left: 0; top: 0; width: 8.5in; height: 6.2in; object-fit: cover; background: radial-gradient(ellipse 80% 70% at 30% 30%, #1d2b4a 0%, #141415 75%); }
+.opener .bignum { position: absolute; left: 1.2in; top: 1.3in; font-size: 150pt; font-weight: 200; line-height: 1; color: #1f3358; letter-spacing: -0.04em; }
+.opener .shade {
+  position: absolute; left: 0; top: 0; width: 8.5in; height: 6.22in;
+  background: linear-gradient(to bottom, rgba(20,20,21,0) 50%, rgba(20,20,21,0.7) 82%, #141415 100%);
+}
+.opener-text { position: absolute; left: 1.25in; right: 1.1in; top: 5.55in; }
+.opener .eyebrow { font-size: 8.5pt; font-weight: 500; letter-spacing: 0.24em; text-transform: uppercase; color: var(--amber); margin: 0 0 8pt; }
+.opener h1 {
+  margin: 0; font-size: 44pt; line-height: 1.05; font-weight: 250; letter-spacing: -0.02em;
+  color: #ececf0; 
+}
+.opener .lead { font-size: 11.5pt; font-weight: 350; line-height: 1.55; color: var(--dark-mid); margin: 14pt 0 0; max-width: 5.2in; }
+.opener .contents { position: absolute; left: 1.25in; right: 1.1in; bottom: 0.95in; }
+.opener .contents h4 { margin: 0 0 8pt; font-size: 8pt; font-weight: 500; letter-spacing: 0.24em; text-transform: uppercase; color: #8a8a96; }
+.opener .contents ol { margin: 0; padding: 0; list-style: none; columns: 2; column-gap: 0.4in; }
+.opener .contents li { font-size: 9.5pt; font-weight: 350; color: var(--dark-mid); padding: 4pt 0; border-top: 1px solid #2c2c31; break-inside: avoid; margin: 0; }
+
+/* ---- Chapter body ------------------------------------------------------ */
+.chapter > :first-child { margin-top: 0; }
+
+h2 {
+  font-size: 16pt; line-height: 1.25; font-weight: 450; color: var(--accent); letter-spacing: -0.01em;
+   margin: 26pt 0 7pt; break-after: avoid; break-inside: avoid;
+}
+h3 { font-size: 11pt; font-weight: 560; margin: 18pt 0 4pt; break-after: avoid; break-inside: avoid; }
+p { margin: 0 0 9pt; orphans: 3; widows: 3; break-inside: avoid; }   /* paragraphs are short: never split one across a page (a lone line left behind) */
+ul, ol { margin: 0 0 11pt; padding-left: 17pt; }
+li { margin: 0 0 4.5pt; }
+li::marker { color: var(--ink-lo); }
+strong { font-weight: 600; }
+a { color: var(--link); text-decoration: none; }
+.ui { font-weight: 600; }
+code { font-family: "SF Mono", Menlo, monospace; font-size: 8.3pt; background: var(--note); padding: 0.5pt 3pt; border-radius: 3px; overflow-wrap: anywhere; }
+
+/* Steps: numbered, a little more air than a plain list. */
+ol.steps { padding-left: 0; list-style: none; counter-reset: step; }
+ol.steps > li { counter-increment: step; position: relative; padding-left: 24pt; margin-bottom: 8pt; break-inside: avoid; }
+ol.steps > li::before {
+  content: counter(step); position: absolute; left: 0; top: 0.5pt; width: 15pt; height: 15pt; border-radius: 50%;
+  background: var(--note); color: var(--accent); font-size: 8pt; font-weight: 600; line-height: 15pt; text-align: center;
+}
+
+/* The one kind of note: a light gray box. */
+.note {
+  background: var(--note); border-radius: 6px; padding: 10pt 14pt; margin: 13pt 0 15pt;
+  font-size: 9.2pt; line-height: 1.52; break-inside: avoid;
+}
+.note p:last-child { margin-bottom: 0; }
+.note b.k { font-weight: 600; color: var(--accent); margin-right: 3pt; }
+
+/* Keycaps */
+kbd {
+  display: inline-block; font-family: var(--font); font-size: 7.8pt; font-weight: 520;
+  line-height: 1; padding: 2.4pt 4.2pt 2.2pt; min-width: 8pt; text-align: center;
+  border: 0.75pt solid #c9cad3; border-bottom-width: 1.5pt; border-radius: 3.5px;
+  background: #fafafc; color: var(--ink); white-space: nowrap; vertical-align: 0.6pt;
+}
+kbd.punct { font-size: 11pt; font-weight: 650; line-height: 0.62; padding: 1.6pt 4.2pt 3.4pt; min-width: 8pt; }
+kbd.punct.tall { font-size: 8.4pt; font-weight: 560; line-height: 1; padding: 2.4pt 4.2pt 2.2pt; }   /* [ and ] are tall glyphs: no bigger */
+kbd.punct.high span { position: relative; top: 0.42em; }
+.combo { white-space: nowrap; }
+.combo .or { font-size: 7.5pt; color: var(--ink-lo); margin: 0 3pt; }
+
+/* Figures: centred, a thin edge, a small caption under the picture. Width by class. */
+figure { margin: 16pt auto 18pt; break-inside: avoid; width: 100%; }
+figure.w85 { width: 85%; }
+figure.w70 { width: 70%; }
+figure.w55 { width: 55%; }
+figure.w40 { width: 40%; }
+figure img { display: block; width: 100%; box-sizing: border-box; border-radius: 3px; border: 0.6pt solid #cfcfd6; }
+figcaption { font-size: 8pt; line-height: 1.45; color: var(--ink-mid); margin-top: 6pt; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 14pt; margin: 16pt 0 18pt; break-inside: avoid; }
+.pair figure { margin: 0; width: 100%; }
+
+/* Annotated screenshots: numbered pins over the picture, a legend under it. */
+.anno { break-inside: avoid; }
+/* A short section (build.py keep_short()) moves whole; a note keeps a line of what it follows. */
+.keep { break-inside: avoid; }
+.new-page { break-before: page; }   /* a section that starts a fresh page */
+.note { break-inside: avoid; }   /* a note never splits across pages (and no break-before: avoid: with a long list before it, Chromium gave up and split the note) */
+.anno .pic svg { display: block; width: 100%; height: auto; border-radius: 3px; border: 0.6pt solid #cfcfd6; box-sizing: border-box; }
+.pin {
+  position: absolute; transform: translate(-50%, -50%); width: 12pt; height: 12pt; border-radius: 50%;
+  background: var(--accent); color: #fff; font-size: 7pt; font-weight: 650; line-height: 12pt; text-align: center;
+  box-shadow: 0 0 0 1.4pt rgba(20,20,21,0.85);
+}
+ol.legend { list-style: none; counter-reset: pin; padding: 0; margin: 10pt 0 0; columns: 2; column-gap: 0.3in; }
+ol.legend li { counter-increment: pin; position: relative; padding-left: 18pt; font-size: 8.6pt; line-height: 1.45; break-inside: avoid; margin-bottom: 5pt; }
+ol.legend li::before {
+  content: counter(pin); position: absolute; left: 0; top: 0.5pt; width: 11pt; height: 11pt; border-radius: 50%;
+  background: var(--accent); color: #fff; font-size: 6.6pt; font-weight: 650; line-height: 11pt; text-align: center;
+}
+
+/* Tables and term lists */
+table { width: 100%; border-collapse: collapse; margin: 10pt 0 15pt; font-size: 9.2pt; }
+th { text-align: left; font-size: 8pt; font-weight: 600; color: var(--ink-mid); padding: 0 10pt 5pt 0; border-bottom: 1px solid #c9c9d1; }
+td { padding: 6pt 10pt 6pt 0; border-bottom: 1px solid var(--rule); vertical-align: top; }
+tr { break-inside: avoid; }
+table { break-inside: avoid; }   /* every table in the manual is short: never split one across a page */
+p:has(+ table), p:has(+ figure), p:has(+ ul), p:has(+ ol) { break-after: avoid; }
+/* figure.loose: a tall picture may start the next page while the sentence before it stays on this one */
+p:has(+ figure.loose) { break-after: auto; }
+ul, ol { break-inside: avoid; }   /* lists are short: a list stays on one page */   /* the sentence that introduces a table or picture goes with it */
+td:first-child { white-space: nowrap; width: 1%; padding-right: 18pt; font-weight: 500; }
+
+dl.terms { display: grid; grid-template-columns: fit-content(36%) 1fr; gap: 7pt 18pt; margin: 10pt 0 14pt; }
+dl.terms dt { font-weight: 560; }
+dl.terms dd { margin: 0; }
+dl.terms dt, dl.terms dd { break-inside: avoid; }
+
+.swatch { display: inline-block; width: 7pt; height: 7pt; border-radius: 50%; margin-right: 5pt; vertical-align: 0.3pt; }
+
+/* The shortcut reference: two columns. */
+.ref { columns: 2; column-gap: 0.35in; }
+.ref h3 { margin: 0; padding-top: 12pt; padding-bottom: 3pt; font-size: 10pt; font-weight: 560; color: var(--accent); }
+.ref .row { display: flex; justify-content: space-between; align-items: baseline; gap: 10pt; padding: 4pt 0; border-bottom: 1px solid var(--rule); font-size: 8.8pt; break-inside: avoid; }
+.ref .row span:last-child { text-align: right; white-space: nowrap; }
+
+@media screen {
+  body { background: #e9e9ee; }
+  .cover, .opener { margin: 24px auto; }
+  .toc, .chapter { background: var(--paper); width: 6.15in; margin: 24px auto; padding: 0.95in 1.1in 0.9in 1.25in; box-shadow: 0 2px 12px rgba(0,0,0,.12); }
+}
+
+/* A gallery of small pictures with captions (fixture types, venues, floors). */
+.gallery { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12pt 12pt; margin: 14pt 0 18pt; }
+.gallery.four { grid-template-columns: repeat(4, 1fr); gap: 10pt 10pt; }
+.gallery figure { margin: 0; width: 100%; }
+.gallery figcaption { margin-top: 4pt; font-size: 7.8pt; }
+
+/* The signal-flow sketch in Getting Started. */
+pre.flow { font: 8.4pt/1.5 "SF Mono", Menlo, Consolas, monospace; background: var(--note); border-radius: 6px; padding: 10pt 14pt; margin: 10pt 0 14pt; white-space: pre-wrap; break-inside: avoid; }

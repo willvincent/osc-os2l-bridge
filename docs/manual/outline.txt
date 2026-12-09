@@ -1,0 +1,14 @@
+# The manual's chapters in order: id | title | one line about it (not printed; kept for reference).
+# A chapter file in chapters/ whose <h1 id> matches an id is included; the rest show as planned.
+getting-started | Getting Started | What it does, installing on macOS and Windows, first run
+how-it-works | How It Works | OSC in, decks, the driving deck, beats out, light timing, scripted tracks
+connecting | Connecting djay and SoundSwitch | djay's OSC, SoundSwitch discovery, states, the library
+midi-output | MIDI Output | The port, loopMIDI, IAC, hardware interfaces and the Wolfmix
+midi-clock | MIDI Clock | 24 ppqn in step with the lights
+sections | Section Lighting | Banks, loops, groups, BPM ranges, easing, override
+test-learn | Test and Learn | Sending single notes and CCs so another device can learn them
+pausing | Pausing the Lighting | Button, hotkey, MIDI note, scripted tracks
+mapping | The SoundSwitch Mapping | Exporting and installing the ready-made MIDI mapping
+settings | Settings Reference | Every setting, its default and range
+midi-reference | MIDI Message Reference | Every note and controller the bridge sends
+troubleshooting | Troubleshooting | When it does not work
