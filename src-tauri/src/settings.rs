@@ -119,6 +119,8 @@ pub struct Settings {
     /// Light timing in ms (-200..=500): positive delays beats and section MIDI, negative sends beats earlier
     /// (section MIDI cannot go earlier and is left alone). Applies live.
     pub light_offset_ms: i16,
+    /// Group fader easing in ms (0..=10000): group CCs ramp to a new level over this long; 0 snaps.
+    pub group_ease_ms: u32,
     /// Section name -> autoloop bank and Group 1-4 percents; blank sends nothing. Default: every section at
     /// 100% on all four groups, no bank (mirrored in DEFAULTS in src/lib/validate.js).
     pub section_levels: BTreeMap<String, SectionCfg>,
@@ -148,6 +150,7 @@ impl Default for Settings {
             placeholder_paths: true,
             title_length_match: true,
             light_offset_ms: 0,
+            group_ease_ms: 0,
             section_levels: SECTIONS
                 .map(|n| {
                     (
@@ -210,6 +213,9 @@ impl Settings {
         }
         if !(-200..=500).contains(&self.light_offset_ms) {
             return Err("Light timing must be -200 to 500 ms".into());
+        }
+        if self.group_ease_ms > 10_000 {
+            return Err("Group fader easing must be 0 to 10000 ms".into());
         }
         let hk = self.pause_hotkey.trim();
         if !hk.is_empty() {
@@ -534,6 +540,25 @@ mod tests {
         s.normalize();
         assert_eq!(s.midi_output, None);
         let _ = std::fs::remove_dir_all(tmp("outsel"));
+    }
+
+    #[test]
+    fn group_ease_bounds_and_old_files_default_to_off() {
+        for (v, ok) in [(0, true), (10_000, true), (10_001, false)] {
+            let s = Settings {
+                group_ease_ms: v,
+                ..Default::default()
+            };
+            assert_eq!(s.validate().is_ok(), ok, "{v}");
+        }
+        let p = tmp("ease").join("settings.json");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, r#"{"oscPort":9000,"lightOffsetMs":20}"#).unwrap();
+        let s = Settings::load(&p);
+        assert_eq!((s.osc_port, s.light_offset_ms, s.group_ease_ms), (9000, 20, 0));
+        std::fs::write(&p, r#"{"groupEaseMs":750}"#).unwrap();
+        assert_eq!(Settings::load(&p).group_ease_ms, 750);
+        let _ = std::fs::remove_dir_all(tmp("ease"));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { pruneDismissed } from "./notices.js";
 import { SECTIONS } from "./sections.js";
-import { addrError, bankError, bpmRangesError, levelError, loopsError, offsetError, portError, sectionNameError, validate, DEFAULTS } from "./validate.js";
+import { addrError, easeError, bankError, bpmRangesError, levelError, loopsError, offsetError, portError, sectionNameError, validate, DEFAULTS } from "./validate.js";
 
 describe("validate", () => {
   test("ports", () => {
@@ -13,6 +13,11 @@ describe("validate", () => {
     for (const bad of [-201, 501, 2.5, null, "", "x"]) expect(offsetError(bad), String(bad)).not.toBe("");
     expect(validate({ ...DEFAULTS, lightOffsetMs: 501 }).lightOffsetMs).toBeTruthy();
     expect(validate(DEFAULTS)).toEqual({});
+  });
+  test("group ease", () => {
+    for (const ok of [0, 500, 10000, "250"]) expect(easeError(ok), String(ok)).toBe("");
+    for (const bad of [-1, 10001, 2.5, null, "", "x"]) expect(easeError(bad), String(bad)).not.toBe("");
+    expect(validate({ ...DEFAULTS, groupEaseMs: 10001 }).groupEaseMs).toBeTruthy();
   });
   test("addresses", () => {
     for (const ok of ["host:5000", "192.168.1.20:5000", "[::1]:8000", "[fe80::1%4]:5000", "[2001:db8::ff00:42:8329]:1", "[::ffff:1.2.3.4]:9", " h:1 "]) expect(addrError(ok), ok).toBe("");
