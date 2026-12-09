@@ -356,6 +356,37 @@ struct State {
     /// queued + `delay`, so a delay change reschedules it. The table is picked from that tempo when it fires
     /// (so a table edit meanwhile applies); a newer section replaces it.
     pending: Option<(Instant, String, f64)>,
+    /// Setting: group fader easing time (zero = snap).
+    ease: Duration,
+    /// Last value actually sent per group CC; a new target ramps from here (unknown = snap).
+    sent_cc: [Option<u8>; 4],
+    /// Group ramps in progress, driven by `fire_due`.
+    ramps: [Option<Ramp>; 4],
+    /// When the next ramp frame is due.
+    ramp_at: Instant,
+}
+
+/// A group fader easing from `from` to `to` over `dur`, starting at `start`.
+#[derive(Clone, Copy)]
+struct Ramp {
+    from: u8,
+    to: u8,
+    start: Instant,
+    dur: Duration,
+}
+
+/// One ramp frame per ~60 fps tick.
+const FRAME: Duration = Duration::from_millis(16);
+
+/// The linearly interpolated CC value `elapsed` into a ramp of `dur` (the target once it is over).
+fn ramp_value(from: u8, to: u8, elapsed: Duration, dur: Duration) -> u8 {
+    if elapsed >= dur {
+        return to;
+    }
+    let d = i128::from(to) - i128::from(from);
+    let step = (d * elapsed.as_micros() as i128 * 2 + d.signum() * dur.as_micros() as i128)
+        / (2 * dur.as_micros() as i128);
+    (i128::from(from) + step) as u8
 }
 
 impl Default for State {
@@ -382,6 +413,10 @@ impl Default for State {
             override_engaged: false,
             delay: Duration::ZERO,
             pending: None,
+            ease: Duration::ZERO,
+            sent_cc: [None; 4],
+            ramps: [None; 4],
+            ramp_at: Instant::now(),
         }
     }
 }
@@ -404,12 +439,38 @@ impl State {
         if now && !was {
             self.sent = None;
             self.pending = None;
+            self.stop_ramps(); // resuming snaps
             if self.override_engaged && self.sink.is_some() {
                 self.override_engaged = false;
                 self.override_press("release scripted-track override");
             }
         }
         was && !now
+    }
+
+    /// Cancels every ramp and forgets the sent values, so the next group send snaps.
+    fn stop_ramps(&mut self) {
+        self.ramps = [None; 4];
+        self.sent_cc = [None; 4];
+    }
+
+    /// Sends this frame's value for every ramp whose value changed (not logged: the target was, at the start).
+    fn tick(&mut self, now: Instant) {
+        self.ramp_at = now + FRAME;
+        let Some(sink) = self.sink.as_mut() else {
+            return self.stop_ramps();
+        };
+        for i in 0..4 {
+            let Some(r) = self.ramps[i] else { continue };
+            let v = ramp_value(r.from, r.to, now.saturating_duration_since(r.start), r.dur);
+            if self.sent_cc[i] != Some(v) {
+                sink.cc(GROUP_CC[i], v);
+                self.sent_cc[i] = Some(v);
+            }
+            if v == r.to {
+                self.ramps[i] = None;
+            }
+        }
     }
 
     /// The levels for a lowercase section under the table that `bpm` selects (the default table when no range
@@ -427,9 +488,12 @@ impl State {
             return;
         };
         sink.cc(cc, value);
-        let what = GROUP_CC
-            .iter()
-            .position(|c| *c == cc)
+        let group = GROUP_CC.iter().position(|c| *c == cc);
+        if let Some(i) = group {
+            self.sent_cc[i] = Some(value);
+            self.ramps[i] = None;
+        }
+        let what = group
             .map_or(String::new(), |i| format!(" (Group {})", i + 1));
         self.record(src, [0xB0, cc, value], format!("CC {cc} = {value}{what}"));
     }
@@ -505,6 +569,7 @@ impl State {
             .as_ref()
             .and_then(|(_, s)| self.levels(&s.to_lowercase(), self.last_bpm))
             .map(|l| l.1);
+        self.ramps = [None; 4];
         for (i, cc) in GROUP_CC.iter().enumerate() {
             let target = levels.and_then(|l| l[i]).unwrap_or(127);
             let off = if target == 127 { 126 } else { target + 1 };
@@ -515,7 +580,7 @@ impl State {
 
     /// Sends the section's group levels and, if `press` is set, its bank, from the table `bpm` selects. The table
     /// is chosen only here, so a tempo drift inside a section never re-sends anything.
-    fn send(&mut self, section: &str, press: bool, bpm: f64) {
+    fn send(&mut self, section: &str, press: bool, bpm: f64, at: Instant) {
         let key = section.to_lowercase();
         self.last_bpm = bpm;
         let (true, Some((bank, levels, mask))) =
@@ -524,9 +589,18 @@ impl State {
             self.sent = None;
             return;
         };
-        for (cc, v) in GROUP_CC.iter().zip(levels) {
-            if let Some(v) = v {
-                self.cc(section, *cc, v);
+        for (i, (cc, v)) in GROUP_CC.iter().zip(levels).enumerate() {
+            let Some(v) = v else { continue };
+            match self.sent_cc[i] {
+                Some(from) if from != v && !self.ease.is_zero() => {
+                    // Log the target once; `tick` sends the frames.
+                    let what = format!("CC {cc} = {v} (Group {}, easing)", i + 1);
+                    self.record(section, [0xB0, *cc, v], what);
+                    let dur = self.ease;
+                    self.ramps[i] = Some(Ramp { from, to: v, start: at, dur });
+                    self.ramp_at = at + FRAME;
+                }
+                _ => self.cc(section, *cc, v),
             }
         }
         if let Some(b) = bank.filter(|b| press && (1..=4).contains(b)) {
@@ -591,6 +665,7 @@ impl Hub {
         let mut st = self.lock();
         let mut opened = false;
         st.delay = Duration::from_millis(s.light_offset_ms.max(0) as u64);
+        st.ease = Duration::from_millis(u64::from(s.group_ease_ms));
         st.clock = s.midi_clock;
         if self.clock_on.swap(s.midi_clock, Ordering::SeqCst) != s.midi_clock {
             self.wake.notify_all(); // the thread clears the schedule when it sees the clock off
@@ -598,6 +673,7 @@ impl Hub {
         if !(s.midi_enabled || s.midi_clock) {
             st.sink = None;
             st.pending = None;
+            st.stop_ramps();
             st.override_engaged = false;
             st.warning.clear();
             st.log.clear();
@@ -606,6 +682,7 @@ impl Hub {
                 // Another port was chosen: close the old one first (Windows allows one open per port).
                 st.sink = None;
                 st.pending = None;
+                st.stop_ramps();
                 st.override_engaged = false;
             }
             if st.sink.is_none() {
@@ -649,7 +726,7 @@ impl Hub {
             } else {
                 // A fresh port or a resume lights for the tempo now; a plain edit re-sends in the table in force.
                 let at = if opened || resumed { st.tempo } else { bpm };
-                st.send(&c, press, at);
+                st.send(&c, press, at, Instant::now());
             }
         }
         opened
@@ -691,7 +768,7 @@ impl Hub {
                 }
                 Some((_, section)) => {
                     let press = st.sent.as_deref() != Some(&section.to_lowercase());
-                    st.send(section, press, bpm);
+                    st.send(section, press, bpm, at);
                 }
                 None => {
                     st.sent = None;
@@ -700,7 +777,7 @@ impl Hub {
             }
             st.last = now.map(|(i, s)| (i, s.to_string()));
         } else if let Some((_, sec)) = now.filter(|_| resumed) {
-            st.send(sec, true, bpm);
+            st.send(sec, true, bpm, at);
         }
     }
 
@@ -712,7 +789,7 @@ impl Hub {
         let resumed = st.hold_changed(was);
         if let Some(sec) = st.last.as_ref().map(|l| l.1.clone()).filter(|_| resumed) {
             let bpm = st.tempo;
-            st.send(&sec, true, bpm);
+            st.send(&sec, true, bpm, Instant::now());
         }
     }
 
@@ -836,6 +913,7 @@ impl Hub {
             st.last = None;
             st.sent = None;
             st.pending = None;
+            st.ramps = [None; 4];
         }
         self.clear_clock();
     }
@@ -846,20 +924,26 @@ impl Hub {
         self.wake.notify_all();
     }
 
-    /// Performs the delayed section send once it is due (`send` re-checks pause and scripted holds).
+    /// Sends due ramp frames, then performs the delayed section send once it is due (`send` re-checks pause and
+    /// scripted holds).
     pub fn fire_due(&self, now: Instant) {
         let mut st = self.lock();
+        if st.ramps.iter().any(Option::is_some) && st.ramp_at <= now {
+            st.tick(now);
+        }
         if st.pending.as_ref().is_some_and(|p| p.0 + st.delay <= now) {
             let (_, section, bpm) = st.pending.take().unwrap();
             let press = st.sent.as_deref() != Some(&section.to_lowercase());
-            st.send(&section, press, bpm);
+            st.send(&section, press, bpm, now);
         }
     }
 
-    /// When the delayed section send is due, if one is waiting.
+    /// When the delayed section send or the next ramp frame is due, if either is waiting.
     pub fn next_due(&self) -> Option<Instant> {
         let st = self.lock();
-        st.pending.as_ref().map(|p| p.0 + st.delay)
+        let ramp = st.ramps.iter().any(Option::is_some).then_some(st.ramp_at);
+        let pending = st.pending.as_ref().map(|p| p.0 + st.delay);
+        pending.into_iter().chain(ramp).min()
     }
 
     /// Nudges the group faders if the port is open (no-op otherwise); for when the bridge starts.
@@ -2033,5 +2117,130 @@ mod tests {
             ..Default::default()
         });
         assert!(hub.test_group(0, 10).is_ok(), "clock-only port is open too");
+    }
+}
+
+#[cfg(test)]
+mod ease_tests {
+    use super::mock::take;
+    use super::*;
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    /// Verse is G1 100%, Drop is G1 0%, both with a bank 1 press; the port is open and easing is `ease_ms`.
+    fn hub(ease_ms: u32) -> (Hub, mock::Log) {
+        let (open, log, _) = mock::opener();
+        let hub = Hub::new(open);
+        let mut s = Settings {
+            midi_enabled: true,
+            group_ease_ms: ease_ms,
+            ..Default::default()
+        };
+        for (n, v) in [("Verse", 100), ("Drop", 0)] {
+            s.section_levels.insert(
+                n.into(),
+                SectionCfg {
+                    bank: Some(1),
+                    groups: [Some(v), None, None, None],
+                    ..Default::default()
+                },
+            );
+        }
+        hub.apply(&s);
+        (hub, log)
+    }
+
+    fn go(hub: &Hub, name: &str, at: Instant) {
+        hub.section_scripted(Some((0, name)), false, 0.0, at);
+    }
+
+    /// Drives the clock in 16 ms frames over `from..=to` ms and returns the CC values sent.
+    fn run(hub: &Hub, log: &mock::Log, t0: Instant, from: u64, to: u64) -> Vec<u8> {
+        let mut out = vec![];
+        for t in (from..=to).step_by(16) {
+            hub.fire_due(t0 + ms(t));
+            out.extend(take(log).iter().map(|m| m[2]));
+        }
+        out
+    }
+
+    #[test]
+    fn ramp_math() {
+        let d = ms(1000);
+        assert_eq!(ramp_value(0, 127, ms(0), d), 0);
+        assert_eq!(ramp_value(0, 127, ms(500), d), 64);
+        assert_eq!(ramp_value(0, 127, d, d), 127);
+        assert_eq!(ramp_value(127, 0, ms(500), d), 63);
+        assert_eq!(ramp_value(127, 0, ms(5000), d), 0);
+        assert_eq!(ramp_value(10, 10, ms(1), d), 10);
+    }
+
+    #[test]
+    fn ramps_monotone_without_duplicates_and_land_on_the_target() {
+        let (hub, log) = hub(500);
+        let t0 = Instant::now();
+        go(&hub, "Verse", t0);
+        assert_eq!(take(&log)[0], [0xB0, 102, 127], "first send snaps");
+        go(&hub, "Drop", t0);
+        assert!(hub.next_due().is_some_and(|d| d <= t0 + ms(16)));
+        let sent = take(&log);
+        assert!(mock::is_bank_press(&sent, 1), "bank press is not delayed: {sent:?}");
+        let logged = |h: &Hub| h.log().iter().filter(|l| l.contains("CC 102 = 0")).count();
+        assert_eq!(logged(&hub), 1);
+        let v = run(&hub, &log, t0, 16, 600);
+        assert!(v.windows(2).all(|w| w[0] > w[1]), "strictly falling: {v:?}");
+        assert!(v.len() > 20 && v.last() == Some(&0));
+        assert_eq!(hub.next_due(), None);
+        assert_eq!(logged(&hub), 1, "frames are not logged");
+    }
+
+    #[test]
+    fn retarget_restarts_from_the_current_value() {
+        let (hub, log) = hub(1000);
+        let t0 = Instant::now();
+        go(&hub, "Verse", t0);
+        go(&hub, "Drop", t0);
+        take(&log);
+        let now = *run(&hub, &log, t0, 16, 496).last().unwrap();
+        assert!((60..=67).contains(&now), "{now}");
+        go(&hub, "Verse", t0 + ms(500));
+        take(&log);
+        let up = run(&hub, &log, t0, 516, 1600);
+        assert!(up.windows(2).all(|w| w[0] < w[1]) && up[0] > now, "{up:?}");
+        assert_eq!(up.last(), Some(&127));
+    }
+
+    #[test]
+    fn ease_zero_snaps_exactly_as_before() {
+        let (hub, log) = hub(0);
+        let t0 = Instant::now();
+        go(&hub, "Verse", t0);
+        take(&log);
+        go(&hub, "Drop", t0);
+        let m = take(&log);
+        assert_eq!(m[0], [0xB0, 102, 0]);
+        assert!(hub.next_due().is_none() && m.len() == 3);
+    }
+
+    #[test]
+    fn nudge_and_pause_snap() {
+        let (hub, log) = hub(1000);
+        let t0 = Instant::now();
+        go(&hub, "Verse", t0);
+        go(&hub, "Drop", t0);
+        take(&log);
+        hub.nudge();
+        assert!(hub.next_due().is_none(), "nudge cancels the ramp");
+        assert_eq!(take(&log)[..2], [[0xB0, 102, 1], [0xB0, 102, 0]]);
+        go(&hub, "Verse", t0 + ms(2000));
+        hub.set_paused(true);
+        assert!(hub.next_due().is_none());
+        take(&log);
+        hub.fire_due(t0 + ms(2500));
+        assert!(take(&log).is_empty());
+        hub.set_paused(false);
+        assert_eq!(take(&log)[0], [0xB0, 102, 127], "resume snaps");
     }
 }
