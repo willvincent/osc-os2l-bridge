@@ -16,15 +16,21 @@
 <p>In SoundSwitch choose <b>VirtualDJ</b> as the DJ software. In <b>Auto-discover</b> mode the bridge finds SoundSwitch on the network (Bonjour service <code>_os2l._tcp</code>; no Bonjour install is needed on Windows). SoundSwitch's port changes every launch and the bridge follows it, including after a SoundSwitch restart.</p>
 <figure class="anno w70">
 <div class="pic"><img src="../images/settings-connection.jpg" alt=""><div class="pins">
-<span class="pin" style="left:42.2%;top:38.9%">1</span>
-<span class="pin" style="left:41.9%;top:68%">2</span>
+<span class="pin" style="left:6%;top:32.1%">1</span>
+<span class="pin" style="left:42.2%;top:47.1%">2</span>
+<span class="pin" style="left:41.9%;top:72.3%">3</span>
 </div></div>
 <ol class="legend">
+<li><b>MIDI only.</b> Turns OS2L off (see below).</li>
 <li><b>Connection (OS2L).</b> Auto-discover or Manual (a fixed HOST:PORT).</li>
 <li><b>OSC listen port.</b> The UDP port djay sends to.</li>
 </ol>
 </figure>
 <p>If discovery finds nothing, switch to <b>Manual</b> and enter SoundSwitch's address as <code>HOST:PORT</code>, for example <code>192.168.1.20:5000</code>. IPv6 goes in brackets, and a zone must be the numeric interface index, for example <code>[fe80::1%4]:5000</code>. The Service name filter (Settings &gt; Advanced) limits auto-discovery to services whose name contains some text; with several services and no filter, one whose name starts with "SoundSwitch" is preferred.</p>
+
+<h2>MIDI only</h2>
+<p>If you only want MIDI (section lighting, tempo, MIDI Clock) and no SoundSwitch over OS2L, tick <span class="ui">MIDI only (don't connect to OS2L / SoundSwitch)</span> in Settings &gt; Connection. The bridge then does not search for or dial SoundSwitch and sends nothing over OS2L; the Auto-discover/Manual, filter and address controls are disabled. There is no "Waiting for SoundSwitch" notice, and the main window shows <b>MIDI only</b> with "Not connecting to SoundSwitch". It is off by default, locked while the bridge runs, and read when the bridge starts, so restart the bridge after changing it.</p>
+<div class="note"><p><b class="k">Note</b> MIDI keeps working without OS2L: section lighting, tempo and MIDI Clock are all driven by djay's OSC stream alone.</p></div>
 
 <h2>Start, and what to expect</h2>
 <p>Press <span class="ui">Start</span>. Settings &gt; Connection and Advanced are locked while the bridge runs; their changes apply the next time you press Start. The MIDI and Sections tabs stay editable and apply at once. To start automatically when the app opens, use <span class="ui">Start the bridge when the app opens</span> in Settings &gt; Advanced.</p>

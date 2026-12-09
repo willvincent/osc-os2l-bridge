@@ -9,7 +9,7 @@
 <h2>How it behaves</h2>
 <ul>
 <li><b>Synced to the driving deck.</b> The clock follows the beats the bridge sends for the deck that drives the beat clock, so it shares the <a href="#how-it-works">light timing offset</a>. Tick 0 of each 24 lands on a beat, and it is re-aligned on every beat, so a tempo change is followed within a beat.</li>
-<li><b>Works alone.</b> It needs only djay's OSC, not SoundSwitch, and works with or without section lighting; the port opens for either.</li>
+<li><b>Works alone.</b> It needs only djay's OSC, not SoundSwitch, and works with or without section lighting; the port opens for either. It also works with <span class="ui">MIDI only</span> on (Settings &gt; Connection), where the bridge does not connect to SoundSwitch at all.</li>
 <li><b>Stops when the beats stop.</b> With no deck driving, a stopped deck or the bridge off, the clock stops within a beat.</li>
 <li><b>Not affected by the pause.</b> Pausing the lighting does not stop the clock.</li>
 <li><b>No transport.</b> Start, Stop and Continue are not sent. Gear that waits for a Start message must be started by hand and will then follow the tick stream.</li>

@@ -6,6 +6,7 @@
 <h2>Connection</h2>
 <dl class="terms">
 <dt>Discovery finds nothing</dt><dd>Check that the Local Network permission is allowed (macOS) or the firewall rule exists (Windows, private networks), that both computers are on the same network, and that SoundSwitch is running with VirtualDJ selected. Otherwise switch to Manual and enter SoundSwitch's address and port.</dd>
+<dt>"Waiting for SoundSwitch"</dt><dd>Start SoundSwitch and set it to VirtualDJ. If you only use MIDI, tick <span class="ui">MIDI only</span> in Settings &gt; Connection and restart the bridge; it then never looks for SoundSwitch.</dd>
 <dt>"Another app is using OSC port 8000"</dt><dd>Another program (or a second copy of the bridge) is listening on that UDP port. Close it, or change the port in Settings &gt; Connection and in djay.</dd>
 <dt>No OSC yet / "Waiting for djay"</dt><dd>In djay enable OSC output to the bridge's port, with the right IP address (<code>127.0.0.1</code> on the same computer).</dd>
 <dt>Connected, but SoundSwitch's DJ indicator is red</dt><dd>SoundSwitch behaviour the bridge does not control; check SoundSwitch's output settings (see Connecting).</dd>
