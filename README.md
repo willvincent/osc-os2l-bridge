@@ -212,13 +212,13 @@ The app icon is generated from `assets/app-icon.png`: `npx tauri icon assets/app
 **Checking the MIDI clock.** `tools/midi-clock-monitor` is a small command-line receiver that shows a live 4-line block, redrawn in place (needs a terminal at least 80 columns wide):
 
 ```
-BPM  126.0  range 122.6-130.8 /5s   4-beat 125.9
+BPM  126.0  range 122.6-130.8 /5s   4-beat 125.9   lock 126.0
 Jitter  sd 2.8 ms  max 7.5 ms   ticks 5595 (beat 233)
 Transport  RUNNING 111.0s   SPP 4 (bar 1)
 Messages  notes 14  cc 36  other 0   last: note off 69 ch1
 ```
 
-BPM is the 24-tick figure with its min-max range over the last 5 s (`--window SECONDS`, 1-60, changes it) and the 4-beat average; Jitter is the standard deviation and worst deviation of the tick spacing, plus the tick count; Transport is RUNNING / STOPPED (or `clock only` when no Start/Stop was seen) with the time since the last transport message, and the last Song Position; Messages counts notes, CCs and anything else (`other 3 (0xFE)` shows the last status byte) and decodes the latest note or CC (note on with velocity 0 shows as note off); `-` means none seen yet. After 1 s without a tick the BPM line adds `NO CLOCK (last 3.2 s ago)` and every value stays frozen as of the last tick; a new run of ticks after a gap, or Start, begins a fresh range. `--oneline` prints the older single status line instead (for logs or narrow terminals). It listens on a MIDI *input*, so it sees what a receiver would see only if the bridge's MIDI output reaches that input.
+BPM is the 24-tick figure with its min-max range over the last 5 s (`--window SECONDS`, 1-60, changes it) and the 4-beat average; `lock` is a slower average over the last 16 beats (384 ticks), steadier for judging the true tempo, and shows `-` until that many ticks have arrived; Jitter is the standard deviation and worst deviation of the tick spacing, plus the tick count; Transport is RUNNING / STOPPED (or `clock only` when no Start/Stop was seen) with the time since the last transport message, and the last Song Position; Messages counts notes, CCs and anything else (`other 3 (0xFE)` shows the last status byte) and decodes the latest note or CC (note on with velocity 0 shows as note off); `-` means none seen yet. After 1 s without a tick the BPM line adds `NO CLOCK 3.2s` and every value stays frozen as of the last tick; a new run of ticks after a gap, or Start, begins a fresh range. `--oneline` prints the older single status line instead (for logs or narrow terminals). It listens on a MIDI *input*, so it sees what a receiver would see only if the bridge's MIDI output reaches that input.
 
 ```
 cargo run --release --manifest-path tools/midi-clock-monitor/Cargo.toml -- --list

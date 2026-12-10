@@ -10,6 +10,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const TICKS_PER_BEAT: usize = 24;
+/// The lock BPM averages this many ticks (16 beats).
+const LOCK_TICKS: usize = 16 * TICKS_PER_BEAT;
 const NO_CLOCK_US: u64 = 1_000_000;
 const DEFAULT_WINDOW_S: u64 = 5;
 
@@ -41,7 +43,7 @@ impl std::fmt::Display for LastMsg {
 #[derive(Default)]
 pub struct Monitor {
     pub ticks: u64,
-    /// Tick intervals in microseconds (midir timestamps), newest last; at most 4 beats.
+    /// Tick intervals in microseconds (midir timestamps), newest last; at most LOCK_TICKS (16 beats).
     intervals: VecDeque<u64>,
     last_tick_ts: Option<u64>,
     last_tick_now: Option<u64>,
@@ -81,6 +83,11 @@ pub fn interval_stats(intervals: &[u64], n: usize) -> Option<Stats> {
     })
 }
 
+/// Smoothed BPM over the last LOCK_TICKS intervals, or `-` until that many exist.
+fn fmt_lock(iv: &[u64]) -> String {
+    interval_stats(iv, LOCK_TICKS).map_or("-".to_string(), |s| format!("{:.1}", s.bpm))
+}
+
 /// Song Position Pointer: 0xF2 lsb msb, 7 bits each, in 16th notes.
 pub fn decode_spp(lsb: u8, msb: u8) -> u16 {
     ((msb as u16 & 0x7F) << 7) | (lsb as u16 & 0x7F)
@@ -114,7 +121,7 @@ impl Monitor {
                         self.intervals.clear();
                         self.bpm_hist.clear();
                     } else {
-                        if self.intervals.len() == 4 * TICKS_PER_BEAT {
+                        if self.intervals.len() == LOCK_TICKS {
                             self.intervals.pop_front();
                         }
                         self.intervals.push_back(ts.saturating_sub(prev));
@@ -189,11 +196,12 @@ impl Monitor {
                 if let Some(b) = interval_stats(&iv, 4 * TICKS_PER_BEAT) {
                     l += &format!("   4-beat {:.1}", b.bpm);
                 }
+                l += &format!("   lock {}", fmt_lock(&iv));
                 l
             }
         };
         if let Some(d) = self.no_clock_for(now) {
-            l1 += &format!("   NO CLOCK (last {:.1} s ago)", d as f64 / 1e6);
+            l1 += &format!("   NO CLOCK {:.1}s", d as f64 / 1e6); // short: the block must stay under 80 columns
         }
         let jit = stats.map_or("-".to_string(), |s| format!("sd {:.1} ms  max {:.1} ms", s.sd_ms, s.max_dev_ms));
         let l2 = format!("Jitter  {jit}   ticks {} (beat {})", self.ticks, self.ticks / TICKS_PER_BEAT as u64);
@@ -212,7 +220,7 @@ impl Monitor {
         vec![l1, l2, l3, l4]
     }
 
-    /// One status line; if it is over 100 columns, drop sd/max first, then the 4-beat BPM.
+    /// One status line; if it is over 100 columns, drop sd/max first, then the 4-beat and lock BPM.
     pub fn render(&self, now: u64) -> String {
         let full = self.render_with(now, true, true);
         if full.len() <= 100 {
@@ -239,7 +247,7 @@ impl Monitor {
         } else if let Some(s) = interval_stats(&iv, TICKS_PER_BEAT) {
             let slow = interval_stats(&iv, 4 * TICKS_PER_BEAT)
                 .filter(|_| with_4b)
-                .map(|l| format!(" (4b {:.1})", l.bpm))
+                .map(|l| format!(" (4b {:.1} lock {})", l.bpm, fmt_lock(&iv)))
                 .unwrap_or_default();
             let range = self
                 .bpm_range()
@@ -287,6 +295,8 @@ USAGE:
   midi-clock-monitor --virtual [NAME]       create a virtual input port (default \"MIDI Clock Monitor\"); macOS/Linux only
   midi-clock-monitor --oneline              one status line instead of the 4-line block (for logs / narrow terminals)
   midi-clock-monitor --window SECONDS       rolling BPM range window, 1-60 (default 5): shows [min-max /5s]
+
+BPM line: 24-tick BPM, its range, 4-beat average, and lock (average over the last 16 beats, 384 ticks; `-` until then).
 
 With exactly one input present, --port is optional. Stop with Ctrl-C.
 
@@ -426,7 +436,7 @@ mod tests {
         let s = interval_stats(&iv, 24).unwrap();
         assert!((s.bpm - 120.0).abs() < 0.05, "{}", s.bpm);
         assert!(s.sd_ms < 1e-9 && s.max_dev_ms < 1e-9);
-        assert!(m.render(1_000_000 + 100 * 20_833).contains("120.0 BPM [120.0-120.0 /5s] (4b 120.0)"));
+        assert!(m.render(1_000_000 + 100 * 20_833).contains("120.0 BPM [120.0-120.0 /5s] (4b 120.0 lock -)"));
     }
 
     #[test]
@@ -492,6 +502,57 @@ mod tests {
         // Start also begins a fresh range
         m.feed(0, 0, &[0xFA]);
         assert!(m.bpm_range().is_none());
+    }
+
+    fn lock_of(m: &Monitor) -> String {
+        let l = m.render_lines(m.last_tick_now.unwrap_or(0))[0].clone();
+        l.split("lock ").nth(1).unwrap_or("").split_whitespace().next().unwrap_or("").to_string()
+    }
+
+    #[test]
+    fn lock_steady_step_stop_and_reset() {
+        let mut m = Monitor::default();
+        feed_ticks(&mut m, &[20_161; 383]); // 124 BPM; 383 intervals: not enough yet
+        assert_eq!(lock_of(&m), "-");
+        assert!(m.render(1_000_000).contains("lock -"));
+        let mut t = 1_000_000 + 383 * 20_161;
+        t += 20_161;
+        m.feed(t, t, &[0xF8]);
+        assert_eq!(lock_of(&m), "124.0");
+        assert!(m.render(t).contains("(4b 124.0 lock 124.0)"));
+        // freeze on stop and silence
+        m.feed(t, t, &[0xFC]);
+        let l = m.render_lines(t + 5_000_000);
+        assert!(l[0].contains("lock 124.0") && l[0].ends_with("NO CLOCK 5.0s") && l.iter().all(|s| s.len() < 80), "{l:?}");
+        // gap resets
+        t += 3_000_000;
+        m.feed(t, t, &[0xF8]);
+        for _ in 0..100 {
+            t += 20_161;
+            m.feed(t, t, &[0xF8]);
+        }
+        assert_eq!(lock_of(&m), "-");
+        // Start resets too
+        for _ in 0..300 {
+            t += 20_161;
+            m.feed(t, t, &[0xF8]);
+        }
+        assert_ne!(lock_of(&m), "-");
+        m.feed(t, t, &[0xFA]);
+        assert_eq!(lock_of(&m), ""); // back to "measuring...", no lock shown
+    }
+
+    #[test]
+    fn lock_between_after_tempo_step() {
+        let mut m = Monitor::default();
+        feed_ticks(&mut m, &[20_833; 300]); // 120 BPM
+        let mut t = 1_000_000 + 300 * 20_833;
+        for _ in 0..100 {
+            t += 19_841; // 126 BPM
+            m.feed(t, t, &[0xF8]);
+        }
+        let lock: f64 = lock_of(&m).parse().unwrap();
+        assert!(lock > 120.5 && lock < 125.5, "{lock}");
     }
 
     #[test]
@@ -579,7 +640,7 @@ mod tests {
         let t = 1_000_000 + 100 * 20_833;
         m.feed(t, t, &[0xF2, 0x04, 0x00]);
         let l = m.render_lines(t);
-        assert_eq!(l[0], "BPM  120.0  range 120.0-120.0 /5s   4-beat 120.0");
+        assert_eq!(l[0], "BPM  120.0  range 120.0-120.0 /5s   4-beat 120.0   lock -");
         assert_eq!(l[1], "Jitter  sd 0.0 ms  max 0.0 ms   ticks 101 (beat 4)");
         assert!(l[2].starts_with("Transport  RUNNING ") && l[2].ends_with("   SPP 4 (bar 1)"), "{}", l[2]);
         m.feed(t, t, &[0x80, 69, 0]);
@@ -588,7 +649,7 @@ mod tests {
         assert_eq!(m.render_lines(t)[3], "Messages  notes 1  cc 1  other 1 (0xFE)   last: CC 1=2 ch1");
         m.feed(t, t, &[0xFC]);
         let l = m.render_lines(t + 3_200_000);
-        assert!(l[0].starts_with("BPM  120.0  range 120.0-120.0 /5s") && l[0].ends_with("NO CLOCK (last 3.2 s ago)"), "{}", l[0]);
+        assert!(l[0].starts_with("BPM  120.0  range 120.0-120.0 /5s") && l[0].ends_with("NO CLOCK 3.2s"), "{}", l[0]);
         assert!(l[2].starts_with("Transport  STOPPED 3.2s"), "{}", l[2]);
         assert!(l.iter().all(|s| s.len() < 80), "{l:?}");
     }
