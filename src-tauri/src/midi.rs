@@ -59,24 +59,248 @@ pub trait MidiSink {
         self.note(ch, note, true);
         self.note(ch, note, false);
     }
+    /// One raw MIDI message, written as one contiguous send (a real-time byte, or a 3-byte Song Position Pointer).
+    fn bytes(&mut self, b: &[u8]);
     /// One MIDI Clock tick (the single byte 0xF8).
-    fn clock(&mut self);
+    fn clock(&mut self) {
+        self.bytes(&[0xF8]);
+    }
 }
 
 /// MIDI Clock ticks per beat (quarter note).
 const CLOCK_PPQN: u32 = 24;
 
-/// The next clock tick not yet sent for a beat that happened at `beat`: (index 0-23, its time). Tick `next` is
-/// due `next * 60 / bpm / 24` s after the beat; ticks already overdue are skipped to the latest one (no burst
-/// after a stall). None once all 24 are sent (the next beat restarts the count, so a stopped beat stream stops
-/// the clock within a beat) or when the tempo is unusable.
-fn next_tick(beat: Instant, bpm: f64, next: u32, now: Instant) -> Option<(u32, Instant)> {
-    if !(bpm.is_finite() && bpm > 0.0) {
-        return None;
+/// One message of the clock/transport stream. Active Sensing (0xFE), System Reset (0xFF) and Song Select (0xF3)
+/// are deliberately not sent: they are not part of clock/transport.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Out {
+    /// 0xF8, 24 per quarter note.
+    Tick,
+    /// 0xFA: play from the beginning of the song.
+    Start,
+    /// 0xFB: resume from the current position.
+    Continue,
+    /// 0xFC.
+    Stop,
+    /// 0xF2 lsb msb: the position to resume from, in MIDI beats (sixteenths, 0..=16383).
+    Spp(u16),
+}
+
+impl Out {
+    fn write(self, sink: &mut Sink) {
+        match self {
+            Out::Tick => sink.clock(),
+            Out::Start => sink.bytes(&[0xFA]),
+            Out::Continue => sink.bytes(&[0xFB]),
+            Out::Stop => sink.bytes(&[0xFC]),
+            Out::Spp(v) => sink.bytes(&[0xF2, (v & 0x7F) as u8, (v >> 7) as u8]),
+        }
     }
-    let iv = 60.0 / bpm / f64::from(CLOCK_PPQN);
-    let k = next.max((now.saturating_duration_since(beat).as_secs_f64() / iv) as u32);
-    (k < CLOCK_PPQN).then(|| (k, beat + Duration::from_secs_f64(f64::from(k) * iv)))
+}
+
+/// Song Position Pointer for a beat `pos` (quarter notes): sixteenths, wrapping at 14 bits.
+fn spp_of(pos: i64) -> u16 {
+    pos.wrapping_mul(4).rem_euclid(16384) as u16
+}
+
+/// The clock settings the clock thread reads (mirrored in atomics so the thread never takes the state lock for them).
+#[derive(Clone, Copy, Default)]
+struct Opts {
+    transport: bool,
+    free_run: bool,
+}
+
+/// A run of ticks on an absolute grid: tick `k` (0-23 within its beat) is due at `at`, the following ones every
+/// `iv` seconds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Grid {
+    at: Instant,
+    k: u32,
+    iv: f64,
+    /// Ticks still to send (None = endless, free-run).
+    left: Option<u32>,
+}
+
+impl Grid {
+    fn new(at: Instant, bpm: f64, left: Option<u32>) -> Grid {
+        Grid {
+            at,
+            k: 0,
+            iv: 60.0 / bpm / f64::from(CLOCK_PPQN),
+            left,
+        }
+    }
+
+    fn secs(&self, n: u64) -> Duration {
+        Duration::from_secs_f64(self.iv * n as f64)
+    }
+
+    fn done(&self) -> bool {
+        self.left == Some(0)
+    }
+
+    /// Skips ticks already overdue at `now` down to the latest one (no burst after a stall).
+    fn skip(&mut self, now: Instant) {
+        let m = (now.saturating_duration_since(self.at).as_secs_f64() / self.iv) as u64;
+        // A finished run stays put: its `at` is when the next beat was due.
+        let m = self.left.map_or(m, |l| m.min(u64::from(l)));
+        if m > 0 {
+            self.at += self.secs(m);
+            self.k = ((u64::from(self.k) + m) % u64::from(CLOCK_PPQN)) as u32;
+            self.left = self.left.map(|l| l.saturating_sub(m.min(u64::from(u32::MAX)) as u32));
+        }
+    }
+
+    /// The tick due at `at` has been sent.
+    fn advance(&mut self) {
+        self.at += self.secs(1);
+        self.k = (self.k + 1) % CLOCK_PPQN;
+        self.left = self.left.map(|l| l.saturating_sub(1));
+    }
+
+    /// True if a beat at `at` falls within half a tick of the grid's nearest beat boundary (tick 0).
+    fn on_beat_grid(&self, at: Instant) -> bool {
+        let off = |a: Instant, b: Instant| {
+            a.checked_duration_since(b)
+                .map_or_else(|| -b.duration_since(a).as_secs_f64(), |d| d.as_secs_f64())
+        };
+        let d = off(at, self.at);
+        let k = f64::from(self.k);
+        // Boundaries: the last one passed (k ticks back) and the next one (24 - k ahead; the same one at k = 0).
+        let prev = d + k * self.iv;
+        let next = d - if self.k == 0 { 0.0 } else { (24.0 - k) * self.iv };
+        prev.abs().min(next.abs()) < self.iv / 2.0
+    }
+}
+
+/// What the clock thread does at a deadline.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Due {
+    Tick,
+    Stop,
+}
+
+/// How long after the expected next beat the stream counts as ended: a quarter beat, at least 50 ms.
+fn silence_margin(iv: f64) -> Duration {
+    Duration::from_secs_f64((iv * 6.0).max(0.05))
+}
+
+/// The tick grid, and (with transport) what the receiver has been told. Pure: the clock thread feeds it `Instant`s.
+#[derive(Default)]
+struct Sched {
+    grid: Option<Grid>,
+    /// `pos` of the last beat.
+    pos: Option<i64>,
+    /// Start/Continue sent and no Stop since.
+    running: bool,
+    /// Free-run: the driving deck isn't playing.
+    stopped: bool,
+    /// Transport messages to send before the next tick (which is tick 0 of the beat that caused them).
+    pre: Vec<Out>,
+}
+
+impl Sched {
+    /// The driving deck's beat `pos` happened at `at` at `bpm`.
+    fn on_beat(&mut self, at: Instant, bpm: f64, pos: i64, o: Opts) {
+        if !(bpm.is_finite() && bpm > 0.0) {
+            self.grid = None;
+            return;
+        }
+        let mut reanchor = !o.free_run;
+        if !self.pre.is_empty() {
+            // The previous beat's transport never went out: start over from silence.
+            self.pre.clear();
+            self.running = false;
+        }
+        if o.transport {
+            let may_run = !o.free_run || !self.stopped;
+            let go = if self.running {
+                self.pos != Some(pos.wrapping_sub(1)) // not the next beat: a seek or jump
+            } else {
+                may_run
+            };
+            if go {
+                if self.running {
+                    self.pre.push(Out::Stop);
+                }
+                if pos < 1 {
+                    self.pre.push(Out::Start);
+                } else {
+                    self.pre.extend([Out::Spp(spp_of(pos)), Out::Continue]);
+                }
+                self.running = true;
+                reanchor = true; // they must land right before tick 0 of this beat
+            }
+        }
+        self.pos = Some(pos);
+        let left = if o.free_run { None } else { Some(CLOCK_PPQN) };
+        match &mut self.grid {
+            Some(g) if !reanchor && g.on_beat_grid(at) => {
+                g.iv = 60.0 / bpm / f64::from(CLOCK_PPQN); // the phase stays, only the spacing follows the tempo
+                g.left = left;
+            }
+            g => *g = Some(Grid::new(at, bpm, left)),
+        }
+    }
+
+    /// The next deadline and what to do then, given the time `now`.
+    fn poll(&mut self, now: Instant, o: Opts) -> Option<(Instant, Due)> {
+        if let Some(g) = &mut self.grid {
+            g.skip(now);
+        }
+        if o.transport && self.running {
+            if o.free_run {
+                if self.stopped {
+                    return Some((now, Due::Stop));
+                }
+            } else {
+                // No beat within the window after the last tick: the stream ended.
+                match &self.grid {
+                    Some(g) if g.done() => return Some((g.at + silence_margin(g.iv), Due::Stop)),
+                    None => return Some((now, Due::Stop)),
+                    _ => {}
+                }
+            }
+        }
+        self.grid.filter(|g| !g.done()).map(|g| (g.at, Due::Tick))
+    }
+
+    /// Performs `d`, returning the messages to write now.
+    fn fire(&mut self, d: Due) -> Vec<Out> {
+        match d {
+            Due::Tick => {
+                let mut v = std::mem::take(&mut self.pre);
+                v.push(Out::Tick);
+                if let Some(g) = &mut self.grid {
+                    g.advance();
+                }
+                v
+            }
+            Due::Stop => {
+                self.running = false;
+                vec![Out::Stop]
+            }
+        }
+    }
+
+    /// Forgets the beat stream (keeps whether the deck is playing).
+    fn reset(&mut self) {
+        *self = Sched {
+            stopped: self.stopped,
+            ..Default::default()
+        };
+    }
+}
+
+/// Sleeps to about `slack` before `t`, then spins to it.
+fn wait_until(t: Instant, slack: Duration) {
+    let now = Instant::now();
+    if t > now + slack {
+        std::thread::sleep(t - now - slack);
+    }
+    while Instant::now() < t {
+        std::hint::spin_loop();
+    }
 }
 
 /// Windows timers tick at ~15.6 ms unless raised; this holds a 1 ms resolution (winmm) while alive, so the clock
@@ -110,13 +334,6 @@ const CLOCK_SLACK: Duration = Duration::from_millis(2);
 #[cfg(not(windows))]
 const CLOCK_SLACK: Duration = Duration::from_millis(1);
 
-/// The latest beat (time, bpm) and the next tick index to send for it.
-#[derive(Default)]
-struct Sched {
-    beat: Option<(Instant, f64)>,
-    next: u32,
-}
-
 /// The open port; dropping it removes the port.
 pub type Sink = Box<dyn MidiSink + Send>;
 /// Opens the chosen output port (None = the default: our virtual port, or loopMIDI on Windows).
@@ -130,8 +347,8 @@ pub fn percent_to_cc(pct: u8) -> u8 {
 struct Port(midir::MidiOutputConnection);
 
 impl MidiSink for Port {
-    fn clock(&mut self) {
-        let _ = self.0.send(&[0xF8]);
+    fn bytes(&mut self, b: &[u8]) {
+        let _ = self.0.send(b);
     }
     fn cc(&mut self, cc: u8, value: u8) {
         let _ = self.0.send(&[0xB0, cc, value]);
@@ -311,8 +528,8 @@ impl Drop for TePort {
 
 #[cfg(all(windows, feature = "tevirtualmidi"))]
 impl MidiSink for TePort {
-    fn clock(&mut self) {
-        self.write(&[0xF8]);
+    fn bytes(&mut self, b: &[u8]) {
+        self.write(b);
     }
     fn cc(&mut self, cc: u8, value: u8) {
         self.write(&[0xB0, cc, value]);
@@ -452,6 +669,7 @@ impl Default for State {
 }
 
 const LOG_LEN: usize = 12;
+const BUSY: &str = "The MIDI clock is already running (a test, or the live clock): try again in a moment";
 const NO_PORT: &str =
     "The MIDI port isn't open: turn on section lighting or MIDI Clock in the MIDI tab first";
 
@@ -671,6 +889,11 @@ pub struct Hub {
     wake: Condvar,
     /// Mirrors `State::clock` so the clock thread can park without taking the state lock.
     clock_on: AtomicBool,
+    /// Mirrors of the clock options (see `Opts`).
+    transport_on: AtomicBool,
+    free_run_on: AtomicBool,
+    /// A "Test MIDI Clock" run is in progress: real beats are ignored meanwhile.
+    testing: AtomicBool,
     open: Opener,
     #[cfg(test)]
     pub calls: std::sync::atomic::AtomicUsize,
@@ -690,6 +913,9 @@ impl Hub {
             sched: Mutex::default(),
             wake: Condvar::new(),
             clock_on: AtomicBool::new(false),
+            transport_on: AtomicBool::new(false),
+            free_run_on: AtomicBool::new(false),
+            testing: AtomicBool::new(false),
             open,
             #[cfg(test)]
             calls: Default::default(),
@@ -712,14 +938,28 @@ impl Hub {
     /// warning and retried on the next call. If the port just opened or the current section's entry changed,
     /// that section is re-sent once (other edits do not re-press a bank). Returns true if the port just opened.
     pub fn apply(&self, s: &Settings) -> bool {
+        let mut sc = self.sched.lock().unwrap_or_else(|e| e.into_inner()); // before `state`, as in `run_clock`
         let mut st = self.lock();
         let mut opened = false;
+        // A running transport is stopped (best effort) before its port closes or its option goes off.
+        let closing = !(s.midi_enabled || s.midi_clock)
+            || (st.sink.is_some() && st.out != s.midi_output);
+        if sc.running && (closing || !(s.midi_clock && s.midi_transport)) {
+            if let Some(sink) = st.sink.as_mut() {
+                Out::Stop.write(sink);
+            }
+            sc.running = false;
+        }
         st.delay = Duration::from_millis(s.light_offset_ms.max(0) as u64);
         st.ease = Duration::from_millis(u64::from(s.group_ease_ms));
         st.clock = s.midi_clock;
+        self.transport_on.store(s.midi_transport, Ordering::SeqCst);
+        self.free_run_on
+            .store(s.midi_clock_free_run, Ordering::SeqCst);
         if self.clock_on.swap(s.midi_clock, Ordering::SeqCst) != s.midi_clock {
             self.wake.notify_all(); // the thread clears the schedule when it sees the clock off
         }
+        drop(sc);
         if !(s.midi_enabled || s.midi_clock) {
             st.sink = None;
             st.pending = None;
@@ -859,15 +1099,33 @@ impl Hub {
         !st.paused && st.lighting && st.held()
     }
 
-    /// The driving deck's beat just went out (`at`) at `bpm`: restarts the clock's 24 ticks on it. Ignored while
-    /// the clock is off.
-    pub fn beat(&self, bpm: f64, at: Instant) {
-        if self.lock().clock {
-            *self.sched.lock().unwrap_or_else(|e| e.into_inner()) = Sched {
-                beat: Some((at, bpm)),
-                next: 0,
-            };
+    /// The driving deck's beat `pos` (running beat count) just went out (`at`) at `bpm`: feeds the clock's tick grid
+    /// and transport. Ignored while the clock is off or a clock test runs.
+    pub fn beat(&self, bpm: f64, pos: i64, at: Instant) {
+        if self.clock_on.load(Ordering::SeqCst) && !self.testing.load(Ordering::SeqCst) {
+            let o = self.opts();
+            self.sched
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .on_beat(at, bpm, pos, o);
             self.wake.notify_all();
+        }
+    }
+
+    /// Free-run clock: whether the driving deck is playing (not playing sends Stop; playing again resumes on the
+    /// next beat). Ignored without free-run and transport.
+    pub fn deck_playing(&self, playing: bool) {
+        let mut sc = self.sched.lock().unwrap_or_else(|e| e.into_inner());
+        if sc.stopped != !playing {
+            sc.stopped = !playing;
+            self.wake.notify_all();
+        }
+    }
+
+    fn opts(&self) -> Opts {
+        Opts {
+            transport: self.transport_on.load(Ordering::SeqCst),
+            free_run: self.free_run_on.load(Ordering::SeqCst),
         }
     }
 
@@ -898,17 +1156,81 @@ impl Hub {
         Ok(())
     }
 
-    /// Sends one clock tick if the clock is on and the port open.
-    fn clock(&self) {
+    /// Test send from Settings: SoundSwitch's "Override Scripted Tracks" press (note 0 on channel 2). Ignores the
+    /// lighting pause and does not mark the override engaged.
+    pub fn test_override(&self) -> Result<(), String> {
+        let mut st = self.lock();
+        if st.sink.is_none() {
+            return Err(NO_PORT.into());
+        }
+        st.override_press("test");
+        Ok(())
+    }
+
+    /// Test send from Settings: 8 beats of clock at `bpm` (192 ticks), between Start and Stop when transport is on.
+    /// Blocks until done. Needs the open port but not the clock option; refused while another test or the real
+    /// clock is running. Real beats are ignored meanwhile, so the live schedule is untouched.
+    pub fn test_clock(&self, bpm: f64) -> Result<(), String> {
+        const BEATS: u32 = 8;
+        if !(bpm.is_finite() && (20.0..=300.0).contains(&bpm)) {
+            return Err("Tempo must be 20 to 300 BPM".into());
+        }
+        if self.lock().sink.is_none() {
+            return Err(NO_PORT.into());
+        }
+        if self.testing.swap(true, Ordering::SeqCst) {
+            return Err(BUSY.into());
+        }
+        struct Done<'a>(&'a AtomicBool);
+        impl Drop for Done<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::SeqCst);
+            }
+        }
+        let _done = Done(&self.testing);
+        {
+            let sc = self.sched.lock().unwrap_or_else(|e| e.into_inner());
+            if self.clock_on.load(Ordering::SeqCst)
+                && (sc.running || sc.grid.is_some_and(|g| !g.done()))
+            {
+                return Err(BUSY.into());
+            }
+        }
+        // Not through `emit`: the test runs with the clock option off too.
+        let write = |outs: &[Out]| {
+            self.lock().sink.as_mut().map(|s| outs.iter().for_each(|o| o.write(s))).is_some()
+        };
+        let transport = self.transport_on.load(Ordering::SeqCst);
+        let mut g = Grid::new(Instant::now(), bpm, Some(BEATS * CLOCK_PPQN));
+        let mut open = !transport || write(&[Out::Start]);
+        while open && !g.done() {
+            wait_until(g.at, CLOCK_SLACK);
+            open = write(&[Out::Tick]);
+            g.advance();
+        }
+        if transport {
+            wait_until(g.at, CLOCK_SLACK); // the Stop lands where tick 192 would be
+            write(&[Out::Stop]);
+        }
+        Ok(())
+    }
+
+    /// Writes clock/transport messages as one go if the clock is on and the port open.
+    fn emit(&self, outs: &[Out]) {
         let mut st = self.lock();
         if st.clock {
             if let Some(sink) = st.sink.as_mut() {
-                sink.clock();
+                outs.iter().for_each(|o| o.write(sink));
             }
         }
     }
 
-    /// The clock thread's body, until `stop`: sleeps to about 1 ms (2 ms on Windows) before each tick's absolute deadline, then spins
+    #[cfg(test)]
+    fn clock(&self) {
+        self.emit(&[Out::Tick]);
+    }
+
+    /// The clock thread's body, until `stop`: sleeps to about 1 ms (2 ms on Windows) before each deadline, then spins
     /// to it. Ticks are not logged (24 a beat would flood the log).
     /// shortcut: sleep granularity is the OS timer's (about 15 ms on older Windows), so ticks may jitter there;
     /// upgrade by raising the timer resolution if a clock-following device complains.
@@ -925,28 +1247,26 @@ impl Hub {
                     res = None;
                 }
                 // Off: forget the beat and sleep until a beat (only accepted while on) or a stop wakes us.
-                sched.beat = None;
+                sched.reset();
                 sched = self.wake.wait(sched).unwrap_or_else(|e| e.into_inner());
                 continue;
             }
             let now = Instant::now();
-            let due = sched
-                .beat
-                .and_then(|(b, bpm)| next_tick(b, bpm, sched.next, now));
+            let due = sched.poll(now, self.opts());
             #[cfg(windows)]
             {
                 res = due.map(|_| res.take().unwrap_or_else(timer_res::Res::new));
             }
             let wait = match due {
-                Some((k, t)) if t <= now + SLACK => {
+                Some((t, d)) if t <= now + SLACK => {
                     while Instant::now() < t {
                         std::hint::spin_loop();
                     }
-                    self.clock();
-                    sched.next = k + 1;
+                    let outs = sched.fire(d);
+                    self.emit(&outs);
                     continue;
                 }
-                Some((_, t)) => (t - now - SLACK).min(POLL),
+                Some((t, _)) => (t - now - SLACK).min(POLL),
                 None => POLL,
             };
             sched = self
@@ -955,6 +1275,10 @@ impl Hub {
                 .unwrap_or_else(|e| e.into_inner())
                 .0;
         }
+        if sched.running {
+            self.emit(&[Out::Stop]); // the bridge stopped under a running transport
+        }
+        sched.reset();
     }
 
     /// Forgets the last section, so a stopped bridge's section is never re-sent and a new run starts fresh.
@@ -969,9 +1293,15 @@ impl Hub {
         self.clear_clock();
     }
 
-    /// Forgets the clock's beat and wakes its thread (so it notices a stop at once).
+    /// Stops a running transport (best effort), forgets the clock's beat and wakes its thread (so it notices a stop
+    /// at once).
     pub fn clear_clock(&self) {
-        self.sched.lock().unwrap_or_else(|e| e.into_inner()).beat = None;
+        let mut sc = self.sched.lock().unwrap_or_else(|e| e.into_inner());
+        if sc.running {
+            self.emit(&[Out::Stop]);
+        }
+        sc.reset();
+        drop(sc);
         self.wake.notify_all();
     }
 
@@ -1026,8 +1356,10 @@ pub mod mock {
     /// Records raw messages instead of touching CoreMIDI, and counts closed ports.
     struct Rec(Log, Arc<AtomicUsize>);
     impl MidiSink for Rec {
-        fn clock(&mut self) {
-            self.0.lock().unwrap().push([0xF8, 0, 0]);
+        fn bytes(&mut self, b: &[u8]) {
+            let mut m = [0; 3];
+            m[..b.len()].copy_from_slice(b); // real-time bytes are padded with zeros
+            self.0.lock().unwrap().push(m);
         }
         fn cc(&mut self, cc: u8, value: u8) {
             self.0.lock().unwrap().push([0xB0, cc, value]);
@@ -2029,33 +2361,363 @@ mod tests {
     }
 
     #[test]
-    fn tick_schedule_math() {
+    fn tick_grid_math() {
         let t0 = Instant::now();
         let ms = |n: u64| t0 + Duration::from_millis(n);
         // 120 BPM: a beat is 500 ms, a tick 500/24 ms.
-        let (k, at) = next_tick(t0, 120.0, 0, t0).unwrap();
-        assert_eq!((k, at), (0, t0), "tick 0 lands on the beat");
-        let (k, at) = next_tick(t0, 120.0, 1, t0).unwrap();
-        assert_eq!(k, 1);
-        assert!(((at - t0).as_secs_f64() - 0.5 / 24.0).abs() < 1e-9);
-        let (k, at) = next_tick(t0, 120.0, 23, t0).unwrap();
-        assert_eq!(k, 23);
-        assert!(((at - t0).as_secs_f64() - 0.5 * 23.0 / 24.0).abs() < 1e-9);
-        assert_eq!(
-            next_tick(t0, 120.0, 24, t0),
-            None,
-            "24 sent: wait for the next beat"
-        );
-        // A stall skips to the latest overdue tick instead of bursting.
-        assert_eq!(next_tick(t0, 120.0, 1, ms(250)).unwrap().0, 12);
-        assert_eq!(
-            next_tick(t0, 120.0, 1, ms(600)),
-            None,
-            "no beat came: the clock stopped"
-        );
-        for bpm in [0.0, -5.0, f64::NAN, f64::INFINITY] {
-            assert_eq!(next_tick(t0, bpm, 0, t0), None);
+        let mut g = Grid::new(t0, 120.0, Some(24));
+        assert_eq!((g.at, g.k), (t0, 0), "tick 0 lands on the beat");
+        g.advance();
+        assert_eq!(g.k, 1);
+        assert!(((g.at - t0).as_secs_f64() - 0.5 / 24.0).abs() < 1e-9);
+        for _ in 1..23 {
+            g.advance();
         }
+        assert_eq!(g.k, 23);
+        assert!(((g.at - t0).as_secs_f64() - 0.5 * 23.0 / 24.0).abs() < 1e-6);
+        g.advance();
+        assert!(g.done(), "24 sent: wait for the next beat");
+        // A stall skips to the latest overdue tick instead of bursting.
+        let mut g = Grid::new(t0, 120.0, Some(24));
+        g.advance();
+        g.skip(ms(250));
+        assert_eq!(g.k, 12);
+        let mut g = Grid::new(t0, 120.0, Some(24));
+        g.skip(ms(600));
+        assert!(g.done(), "no beat came: the clock stopped");
+        // Free-run never runs out and wraps k.
+        let mut g = Grid::new(t0, 120.0, None);
+        g.skip(ms(1100));
+        assert!(!g.done() && g.k == 4, "{g:?}");
+    }
+
+    #[test]
+    fn spp_encoding() {
+        assert_eq!(spp_of(0), 0);
+        assert_eq!(spp_of(1), 4);
+        assert_eq!(spp_of(4095), 16380);
+        assert_eq!(spp_of(4096), 0, "16384 sixteenths wrap to 0");
+        assert_eq!(spp_of(4097), 4);
+        assert_eq!(spp_of(-1), 16380);
+        let (open, log, _) = mock::opener();
+        let mut sink = open(&None).unwrap();
+        Out::Spp(200).write(&mut sink); // 200 = 1 * 128 + 72
+        Out::Spp(16383).write(&mut sink);
+        assert_eq!(take(&log), [[0xF2, 72, 1], [0xF2, 127, 127]], "LSB first");
+    }
+
+    const BASE: Opts = Opts {
+        transport: false,
+        free_run: false,
+    };
+    const TRANSPORT: Opts = Opts {
+        transport: true,
+        free_run: false,
+    };
+    const FREE: Opts = Opts {
+        transport: false,
+        free_run: true,
+    };
+    const BOTH: Opts = Opts {
+        transport: true,
+        free_run: true,
+    };
+
+    /// Drives a `Sched` on synthetic time: `beats` are (ms, bpm, pos), `playing` (ms, deck playing). Returns each
+    /// message sent with its time in ms.
+    fn sim(
+        o: Opts,
+        beats: &[(u64, f64, i64)],
+        playing: &[(u64, bool)],
+        end: u64,
+    ) -> Vec<(f64, Out)> {
+        let t0 = Instant::now();
+        let mut s = Sched::default();
+        let (mut out, mut now, mut bi, mut pi) = (vec![], 0.0f64, 0, 0);
+        let at = |ms: f64| t0 + Duration::from_secs_f64(ms / 1000.0);
+        loop {
+            while bi < beats.len() && beats[bi].0 as f64 <= now {
+                let (ms, bpm, pos) = beats[bi];
+                s.on_beat(at(ms as f64), bpm, pos, o);
+                bi += 1;
+            }
+            while pi < playing.len() && playing[pi].0 as f64 <= now {
+                s.stopped = !playing[pi].1;
+                pi += 1;
+            }
+            let ext = beats
+                .get(bi)
+                .map(|b| b.0 as f64)
+                .into_iter()
+                .chain(playing.get(pi).map(|p| p.0 as f64))
+                .fold(f64::MAX, f64::min);
+            match s.poll(at(now), o) {
+                Some((t, d)) if t <= at(now) + Duration::from_micros(1) => {
+                    for m in s.fire(d) {
+                        out.push((now, m));
+                    }
+                }
+                due => {
+                    let next = due
+                        .map_or(f64::MAX, |(t, _)| {
+                            t.duration_since(t0).as_secs_f64() * 1000.0
+                        })
+                        .min(ext);
+                    if next > end as f64 {
+                        return out;
+                    }
+                    now = next.max(now);
+                }
+            }
+        }
+    }
+
+    fn msgs(v: &[(f64, Out)]) -> Vec<Out> {
+        v.iter().map(|x| x.1).collect()
+    }
+
+    fn ticks_between(v: &[(f64, Out)], a: f64, b: f64) -> usize {
+        v.iter()
+            .filter(|x| x.1 == Out::Tick && x.0 >= a && x.0 < b)
+            .count()
+    }
+
+    #[test]
+    fn options_off_is_one_beat_of_ticks_then_silence() {
+        // Seeks, a stopped deck and big positions change nothing without the options.
+        let v = sim(BASE, &[(0, 120.0, 5), (500, 120.0, 99)], &[(100, false)], 3000);
+        let want: Vec<Out> = vec![Out::Tick; 48];
+        assert_eq!(msgs(&v), want, "24 per beat, nothing else");
+        assert_eq!(ticks_between(&v, 0.0, 500.0), 24);
+    }
+
+    #[test]
+    fn transport_first_beat_start_or_spp_continue() {
+        let v = sim(TRANSPORT, &[(0, 120.0, 0)], &[], 900);
+        assert_eq!(&msgs(&v)[..2], [Out::Start, Out::Tick]);
+        let v = sim(TRANSPORT, &[(0, 120.0, -3)], &[], 900);
+        assert_eq!(&msgs(&v)[..2], [Out::Start, Out::Tick], "before the downbeat");
+        let v = sim(TRANSPORT, &[(0, 120.0, 17)], &[], 900);
+        assert_eq!(&msgs(&v)[..3], [Out::Spp(68), Out::Continue, Out::Tick]);
+        assert_eq!(v[0].0, v[2].0, "all before tick 0, at the beat");
+    }
+
+    #[test]
+    fn transport_consecutive_beats_are_quiet_then_silence_stops_once() {
+        let beats = [(0, 120.0, 8), (500, 120.0, 9), (1000, 120.0, 10)];
+        let v = sim(TRANSPORT, &beats, &[], 4000);
+        let m = msgs(&v);
+        assert_eq!(m.iter().filter(|o| **o == Out::Tick).count(), 72);
+        assert_eq!(&m[..2], [Out::Spp(32), Out::Continue]);
+        let others = m.iter().filter(|o| !matches!(o, Out::Tick)).count();
+        assert_eq!(others, 3, "SPP, Continue, one Stop");
+        assert_eq!(*m.last().unwrap(), Out::Stop);
+        // Stop lands after the next beat was due (1500 ms) plus the margin, not before.
+        let t = v.last().unwrap().0;
+        assert!((1500.0..1500.0 + 400.0).contains(&t), "{t}");
+        // A beat after the silence starts again.
+        let v = sim(TRANSPORT, &[(0, 120.0, 8), (3000, 120.0, 40)], &[], 4000);
+        let m = msgs(&v);
+        let want = [Out::Spp(160), Out::Continue, Out::Tick];
+        assert!(m.windows(3).any(|w| w == want), "{m:?}");
+        assert!(m.contains(&Out::Stop));
+    }
+
+    #[test]
+    fn transport_seek_sends_stop_spp_continue_before_tick_zero() {
+        let beats = [
+            (0, 120.0, 8),
+            (500, 120.0, 9),
+            (1000, 120.0, 40),
+            (1500, 120.0, 41),
+        ];
+        let m = msgs(&sim(TRANSPORT, &beats, &[], 1900));
+        let i = m.iter().position(|o| *o == Out::Stop).unwrap();
+        assert_eq!(
+            m[i..i + 4],
+            [Out::Stop, Out::Spp(160), Out::Continue, Out::Tick]
+        );
+        let others = m.iter().filter(|o| !matches!(o, Out::Tick)).count();
+        assert_eq!(others, 5, "no chatter on beat 41: {m:?}");
+        // A jump back to the start restarts with Start.
+        let m = msgs(&sim(TRANSPORT, &[(0, 120.0, 8), (500, 120.0, 0)], &[], 900));
+        let i = m.iter().position(|o| *o == Out::Stop).unwrap();
+        assert_eq!(m[i..i + 3], [Out::Stop, Out::Start, Out::Tick]);
+    }
+
+    #[test]
+    fn free_run_keeps_ticking_and_keeps_the_grid_phase() {
+        // Beats 3 ms off the grid (under half a 20.8 ms tick) never move the ticks.
+        let beats = [(0, 120.0, 0), (503, 120.0, 1), (998, 120.0, 2)];
+        let v = sim(FREE, &beats, &[], 2000);
+        assert!(msgs(&v).iter().all(|o| *o == Out::Tick));
+        for (k, x) in v.iter().enumerate() {
+            let want = k as f64 * 500.0 / 24.0;
+            assert!((x.0 - want).abs() < 0.01, "tick {k} at {}", x.0);
+        }
+        assert!(v.len() >= 95, "ticks past 24 and between beats: {}", v.len());
+        // A beat a quarter beat off re-anchors: its tick 0 lands on it.
+        let v = sim(FREE, &[(0, 120.0, 0), (625, 120.0, 1)], &[], 1000);
+        assert!(v.iter().any(|x| (x.0 - 625.0).abs() < 0.01), "re-anchored");
+        // Tempo follows at a beat: 60 BPM spaces ticks 41.67 ms.
+        let v = sim(FREE, &[(0, 120.0, 0), (500, 60.0, 1)], &[], 2000);
+        let after: Vec<f64> = v.iter().map(|x| x.0).filter(|t| *t >= 500.0).collect();
+        assert!((after[1] - after[0] - 1000.0 / 24.0).abs() < 0.01, "{after:?}");
+    }
+
+    #[test]
+    fn free_run_with_transport_stops_on_deck_stop_and_resumes() {
+        let beats = [
+            (0, 120.0, 8),
+            (500, 120.0, 9),
+            (1000, 120.0, 10),
+            (2500, 120.0, 10),
+        ];
+        let v = sim(BOTH, &beats, &[(1200, false), (2400, true)], 3000);
+        let m = msgs(&v);
+        assert_eq!(&m[..2], [Out::Spp(32), Out::Continue]);
+        let stop = v.iter().find(|x| x.1 == Out::Stop).unwrap().0;
+        assert!((1200.0..1210.0).contains(&stop), "{stop}");
+        assert_eq!(m.iter().filter(|o| **o == Out::Stop).count(), 1, "once");
+        assert!(ticks_between(&v, 1300.0, 2400.0) > 40, "ticks continue");
+        let i = m.iter().rposition(|o| *o == Out::Spp(40)).unwrap();
+        assert_eq!(m[i + 1..i + 3], [Out::Continue, Out::Tick]);
+        // Without transport a stopped deck changes nothing.
+        let v = sim(FREE, &beats, &[(1200, false)], 3000);
+        assert!(msgs(&v).iter().all(|o| *o == Out::Tick));
+    }
+
+    /// Runs the due message of a hub's schedule through its port, as the clock thread would.
+    fn fire_one(hub: &Hub) {
+        let o = hub.opts();
+        let mut sc = hub.sched.lock().unwrap();
+        let (_, d) = sc.poll(Instant::now(), o).unwrap();
+        let outs = sc.fire(d);
+        drop(sc);
+        hub.emit(&outs);
+    }
+
+    #[test]
+    fn hub_transport_bytes_and_stop_on_clock_off() {
+        let (open, log, _) = mock::opener();
+        let hub = Hub::new(open);
+        let s = Settings {
+            midi_clock: true,
+            midi_transport: true,
+            ..Default::default()
+        };
+        hub.apply(&s);
+        take(&log);
+        hub.beat(120.0, 0, Instant::now());
+        fire_one(&hub);
+        assert_eq!(take(&log), [[0xFA, 0, 0], [0xF8, 0, 0]]);
+        let no_transport = Settings {
+            midi_transport: false,
+            ..s.clone()
+        };
+        hub.apply(&no_transport);
+        assert_eq!(take(&log), [[0xFC, 0, 0]], "transport off stops it");
+        hub.apply(&s);
+        hub.beat(120.0, 9, Instant::now());
+        fire_one(&hub);
+        assert_eq!(take(&log), [[0xF2, 36, 0], [0xFB, 0, 0], [0xF8, 0, 0]]);
+        hub.apply(&Settings::default());
+        assert_eq!(take(&log), [[0xFC, 0, 0]], "clock off: Stop, then the port closes");
+        assert!(!hub.is_open());
+        hub.apply(&s);
+        take(&log);
+        hub.clear_clock();
+        assert!(take(&log).is_empty(), "no Stop when nothing was started");
+        hub.beat(120.0, 9, Instant::now());
+        fire_one(&hub);
+        take(&log);
+        hub.clear_clock();
+        assert_eq!(take(&log), [[0xFC, 0, 0]], "bridge stop");
+    }
+
+    #[test]
+    fn test_clock_sends_192_ticks_between_start_and_stop() {
+        let (open, log, _) = mock::opener();
+        let hub = Hub::new(open);
+        assert!(hub.test_clock(120.0).is_err(), "no port");
+        // Port open for lighting, clock option off.
+        hub.apply(&on());
+        take(&log);
+        for bad in [0.0, 19.9, 300.1, f64::NAN, f64::INFINITY] {
+            let e = hub.test_clock(bad).unwrap_err();
+            assert!(e.contains("20 to 300"), "{bad}: {e}");
+        }
+        assert!(take(&log).is_empty());
+        // 192 ticks at 300 BPM take 1.6 s: the quickest the test allows.
+        hub.test_clock(300.0).unwrap();
+        let m = take(&log);
+        assert_eq!(m.len(), 192);
+        assert!(m.iter().all(|x| *x == [0xF8, 0, 0]), "no transport: ticks only");
+        hub.apply(&Settings {
+            midi_transport: true,
+            ..on()
+        });
+        hub.test_clock(300.0).unwrap();
+        let m = take(&log);
+        assert_eq!((m[0], m[193], m.len()), ([0xFA, 0, 0], [0xFC, 0, 0], 194));
+        assert!(m[1..193].iter().all(|x| *x == [0xF8, 0, 0]));
+        assert!(!hub.testing.load(Ordering::SeqCst), "flag released");
+    }
+
+    #[test]
+    fn test_clock_schedule_is_8_beats_at_the_chosen_tempo() {
+        let t0 = Instant::now();
+        let mut g = Grid::new(t0, 128.0, Some(8 * CLOCK_PPQN));
+        let iv = 60.0 / (24.0 * 128.0);
+        let mut n = 0;
+        while !g.done() {
+            let want = f64::from(n) * iv;
+            assert!(((g.at - t0).as_secs_f64() - want).abs() < 1e-6, "tick {n}");
+            g.advance();
+            n += 1;
+        }
+        assert_eq!(n, 192);
+        let end = (g.at - t0).as_secs_f64();
+        assert!((end - 8.0 * 60.0 / 128.0).abs() < 1e-6, "8 beats long");
+    }
+
+    #[test]
+    fn test_clock_is_busy_during_a_test_or_a_live_clock() {
+        let (open, log, _) = mock::opener();
+        let hub = Hub::new(open);
+        let s = Settings {
+            midi_clock: true,
+            midi_clock_free_run: true,
+            ..Default::default()
+        };
+        hub.apply(&s);
+        take(&log);
+        hub.testing.store(true, Ordering::SeqCst);
+        assert_eq!(hub.test_clock(120.0).unwrap_err(), BUSY, "a test runs");
+        assert!(hub.testing.load(Ordering::SeqCst), "its flag is untouched");
+        hub.beat(120.0, 0, Instant::now());
+        assert!(hub.sched.lock().unwrap().grid.is_none(), "beats ignored meanwhile");
+        hub.testing.store(false, Ordering::SeqCst);
+        hub.beat(120.0, 0, Instant::now());
+        assert_eq!(hub.test_clock(120.0).unwrap_err(), BUSY, "free-run emitting");
+        assert!(!hub.testing.load(Ordering::SeqCst));
+        assert!(take(&log).is_empty());
+    }
+
+    #[test]
+    fn test_override_sends_the_override_press() {
+        let (open, log, _) = mock::opener();
+        let hub = Hub::new(open);
+        assert!(hub.test_override().is_err(), "no port");
+        hub.apply(&Settings {
+            lighting_paused: true,
+            ..on()
+        });
+        take(&log);
+        hub.test_override().unwrap();
+        assert_eq!(take(&log), RELEASE, "works while paused");
+        assert!(hub.log().iter().any(|l| l.ends_with("[test]")));
+        assert!(!hub.lock().override_engaged);
     }
 
     fn clocks(log: &mock::Log) -> usize {
@@ -2068,9 +2730,9 @@ mod tests {
         let hub = Hub::new(open);
         hub.apply(&on());
         hub.clock();
-        hub.beat(120.0, Instant::now());
+        hub.beat(120.0, 0, Instant::now());
         assert!(
-            hub.sched.lock().unwrap().beat.is_none(),
+            hub.sched.lock().unwrap().grid.is_none(),
             "beats ignored while off"
         );
         assert_eq!(clocks(&log), 0);
@@ -2100,7 +2762,7 @@ mod tests {
         let th = std::thread::spawn(move || h.run_clock(&s));
         // A 1 s beat (ticks 42 ms apart) and a long margin: a loaded CI runner running the suite in parallel can
         // delay wake-ups by tens of ms, and a late wake-up skips ticks. Slow ticks make that rare.
-        hub.beat(60.0, Instant::now());
+        hub.beat(60.0, 0, Instant::now());
         std::thread::sleep(Duration::from_millis(1400));
         stop.store(true, Ordering::SeqCst);
         th.join().unwrap();

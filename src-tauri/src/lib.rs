@@ -274,6 +274,20 @@ fn test_midi_group(state: State<App>, group: u8, percent: u8) -> Result<(), Stri
 }
 
 #[tauri::command]
+fn test_midi_override(state: State<App>) -> Result<(), String> {
+    state.midi.test_override()
+}
+
+/// Blocks for the ~4 s the test takes, so it runs off the main thread.
+#[tauri::command]
+async fn test_midi_clock(state: State<'_, App>, bpm: Option<f64>) -> Result<(), String> {
+    let hub = state.midi.clone();
+    tauri::async_runtime::spawn_blocking(move || hub.test_clock(bpm.unwrap_or(120.0)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 fn set_lighting_paused(state: State<App>, paused: bool) -> Result<(), String> {
     state.set_lighting_paused(paused)
 }
@@ -401,6 +415,8 @@ pub fn run() {
             set_lighting_paused,
             test_midi_note,
             test_midi_group,
+            test_midi_override,
+            test_midi_clock,
             start_bridge,
             stop_bridge,
             export_soundswitch_mapping,

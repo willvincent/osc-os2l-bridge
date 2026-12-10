@@ -102,6 +102,10 @@ pub struct Settings {
     pub midi_output: Option<OutputChoice>,
     /// Also send MIDI Clock (24 per beat, from the driving deck's beats) on the output port.
     pub midi_clock: bool,
+    /// With the clock: also send Start / Stop / Continue and Song Position Pointer.
+    pub midi_transport: bool,
+    /// With the clock: keep ticking between beats at the last tempo instead of one beat's worth per driver beat.
+    pub midi_clock_free_run: bool,
     /// Pause all automatic MIDI output (section lighting and the connect nudge); the port stays open.
     pub lighting_paused: bool,
     /// System-wide shortcut (Tauri accelerator, e.g. "CmdOrCtrl+Shift+P") that toggles `lighting_paused`; empty = off.
@@ -144,6 +148,8 @@ impl Default for Settings {
             midi_enabled: false,
             midi_output: None,
             midi_clock: false,
+            midi_transport: false,
+            midi_clock_free_run: false,
             lighting_paused: false,
             pause_hotkey: String::new(),
             pause_midi_port: String::new(),
@@ -538,7 +544,10 @@ mod tests {
             id: None,
         };
         assert_eq!(s.midi_output, Some(want));
-        assert!(s.midi_clock);
+        assert!(s.midi_clock && !s.midi_transport && !s.midi_clock_free_run);
+        std::fs::write(&p, r#"{"midiTransport":true,"midiClockFreeRun":true}"#).unwrap();
+        let t = Settings::load(&p);
+        assert!(t.midi_transport && t.midi_clock_free_run, "camelCase keys");
         let blank = OutputChoice {
             name: " ".into(),
             id: None,
@@ -592,6 +601,10 @@ mod tests {
             (s.midi_output, s.midi_clock),
             (None, false),
             "old behaviour"
+        );
+        assert!(
+            !s.midi_transport && !s.midi_clock_free_run,
+            "new clock options default off"
         );
         assert!(p.exists(), "not moved to .bad");
         std::fs::write(&p, r#"{"placeholderPaths":false}"#).unwrap();

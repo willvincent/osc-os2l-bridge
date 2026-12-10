@@ -158,6 +158,9 @@ impl Tap {
             *g = translator::deck_gain(i, d.playing, d.line.unwrap_or(1.0), cross);
         }
         self.driver = translator::pick_driver(&gains[..self.followed], self.driver);
+        // Free-run MIDI Clock sends Stop / Continue from this; it is ignored otherwise.
+        self.hub
+            .deck_playing(self.driver.is_some_and(|i| self.decks[i].playing));
         if self.held {
             return;
         }
@@ -530,7 +533,7 @@ impl Engine {
         let offset_ms = b.offset_ms.clone();
         // MIDI Clock follows the beats the bridge sends, so it shares their light-timing offset and driving deck.
         let beat_hub = hub.clone();
-        b.on_beat = Some(Box::new(move |bpm| beat_hub.beat(bpm, Instant::now())));
+        b.on_beat = Some(Box::new(move |bpm, pos| beat_hub.beat(bpm, pos, Instant::now())));
         let status = b.status();
         let drops: Arc<AtomicU64> = b.osc_drops.clone();
         let stop = Arc::new(AtomicBool::new(false));
