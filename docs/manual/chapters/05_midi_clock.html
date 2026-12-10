@@ -13,7 +13,10 @@
 
 <h2>How the clock behaves</h2>
 <ul>
-<li><b>Synced to the driving deck.</b> The clock follows the beats the bridge sends for the deck that drives the beat clock, so it shares the <a href="#how-it-works">light timing offset</a>. Tick 0 of each 24 lands on a beat, and it is re-aligned on every beat, so a tempo change is followed within a beat.</li>
+<li><b>Synced to the driving deck.</b> The clock follows the beats the bridge sends for the deck that drives the beat clock, so it shares the <a href="#how-it-works">light timing offset</a>. Tick 0 of each 24 lands on a beat, and there are always exactly 24 ticks per beat.</li>
+<li><b>Smooth following.</b> Each beat nudges the phase and the tempo of the tick grid a little instead of restarting it, so jitter in the arrival of the beats does not show up in the ticks and a receiver sees a steady BPM. A seek, or a tempo jump of more than 2%, is followed within a beat.</li>
+<li><b>About 25 ms behind the beats.</b> Without <span class="ui">Keep the clock running between beats</span> the ticks trail the beats by about 25 ms, so a beat that arrives slightly late is in before the ticks reach it. This comes on top of the <a href="#how-it-works">light timing offset</a>, which moves beats, clock and section lighting together. With the option on the ticks do not lag. Most gear will not show 25 ms; if you need the clock and the OS2L beats to line up tightly, turn the option on.</li>
+<li><b>Timing on macOS.</b> The clock thread runs with real-time priority (as audio software does) and keeps App Nap off while it ticks, so the timing stays tight when the window is hidden or the Mac is busy.</li>
 <li><b>Works alone.</b> It needs only djay's OSC, not SoundSwitch, and works with or without section lighting; the port opens for either. It also works with <span class="ui">MIDI only</span> on (Settings &gt; Connection), where the bridge does not connect to SoundSwitch at all.</li>
 <li><b>Stops when the beats stop.</b> By default each beat sends one beat's worth of ticks, so with no deck driving, a stopped deck or the bridge off, the clock stops within a beat.</li>
 <li><b>Not affected by the pause.</b> Pausing the lighting does not stop the clock.</li>
@@ -36,13 +39,16 @@
 </ul>
 
 <h2>Keeping the clock running</h2>
-<p>Without <span class="ui">Keep the clock running between beats</span>, the clock goes quiet whenever beats stop arriving. Some receivers then lose the tempo or show it flickering. With the option on, the bridge keeps ticking at the last tempo between beats and re-aligns to each real beat. When the deck stops playing, the clock stops (and a Stop is sent if the transport option is on).</p>
+<p>Without <span class="ui">Keep the clock running between beats</span>, the clock goes quiet whenever beats stop arriving. Some receivers then lose the tempo or show it flickering. With the option on, the bridge keeps ticking at the last tempo between beats and keeps following each real beat (with no 25 ms lag). When the deck stops playing, the clock stops (and a Stop is sent if the transport option is on).</p>
 
 <h2>Receivers such as the Wolfmix</h2>
 <ul>
 <li>Most receivers need only the clock. Turn the transport option on for gear that waits for Start, or that should jump to the song position.</li>
 <li>A receiver with several BPM sources (tap tempo, Ableton Link, OS2L, audio) may prefer another source over MIDI clock. Check its source setting.</li>
-<li>Use <b>Test MIDI Clock</b> in Test and Learn to send 8 beats at a tempo you choose and see whether the receiver shows it, and the command-line clock monitor (see Troubleshooting) to see exactly what arrives.</li>
+<li>Use <b>Test MIDI Clock</b> in Test and Learn to send about 16 s of clock at a tempo you choose and see whether the receiver shows it, and the command-line clock monitor (see Troubleshooting) to see exactly what arrives.</li>
 </ul>
 <div class="note"><p><b class="k">Wolfmix</b> If a Wolfmix does not follow the BPM, work through the checklist in Troubleshooting (MIDI).</p></div>
 <div class="note"><p><b class="k">Tip</b> Turn off section lighting and tick only Send MIDI Clock to use the bridge as a plain "djay to MIDI clock" converter. Pick the hardware (a USB MIDI device or a MIDI interface) in the MIDI output card.</p></div>
+
+<h2>Testing and watching the clock</h2>
+<p><span class="ui">Test MIDI Clock</span> (Settings &gt; MIDI &gt; Test / learn) sends about 16 seconds of clock at the tempo you type, long enough for a receiver, or the clock monitor's lock, to settle. See <a href="#test-learn">Test and Learn</a>. To look at what actually arrives, run the clock monitor (<a href="#troubleshooting">Troubleshooting</a>, "Checking the MIDI clock"). On a steady clock its <code>lock</code> value stops at one BPM, shown with a leading <code>~</code> while it settles, and stays there while you play; a lock that keeps changing means the tempo itself is changing or the clock is not reaching the monitor cleanly.</p>

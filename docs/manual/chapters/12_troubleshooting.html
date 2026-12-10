@@ -38,18 +38,31 @@
 <li>A deck must be playing. The clock only runs from the deck driving the lights (the "Driving lights" badge on the deck card), unless <span class="ui">Keep the clock running between beats</span> is on (then it keeps ticking at the last tempo between beats).</li>
 <li>On the Wolfmix, the effects and groups must be set to BPM sync. Per the Wolfmix reference manual the BPM source is chosen automatically when a MIDI clock signal is detected; effects must be in BPM mode, and the Clock / BPM / Audio pulse selection can be checked per group.</li>
 <li>Turn off or ignore other BPM sources that may take priority on the Wolfmix: tap tempo, and OS2L or Ableton Link BPM from WTOOLS (consider <span class="ui">MIDI only</span> mode in the bridge).</li>
-<li>Verify with the clock monitor (see "Checking the MIDI clock" below), or a MIDI monitor such as MIDI Monitor on macOS, on the same output: F8 clock bytes should arrive, 24 per beat. Press <span class="ui">Test MIDI Clock</span> in Settings &gt; MIDI &gt; Test / learn to send 8 beats at a known tempo; the Wolfmix should show it.</li>
+<li>Verify with the clock monitor (see "Checking the MIDI clock" below), or a MIDI monitor such as MIDI Monitor on macOS, on the same output: F8 clock bytes should arrive, 24 per beat. Press <span class="ui">Test MIDI Clock</span> in Settings &gt; MIDI &gt; Test / learn to send about 16 s of clock at a known tempo; the Wolfmix should show it.</li>
 <li>Some receivers wait for transport messages. Turn on <span class="ui">Send Start / Stop / Continue and Song Position</span> (Settings &gt; MIDI).</li>
 </ol>
 <p>Not verified against real Wolfmix hardware: which BPM source wins when several are present.</p>
 
 <h3>Checking the MIDI clock</h3>
-<p>The repository includes <code>tools/midi-clock-monitor</code>, a small command-line receiver that shows one live line: BPM, jitter (standard deviation and worst deviation of the tick spacing), tick count, RUNNING or STOPPED, the last Song Position and how long ago the last transport message arrived. It says <code>NO CLOCK</code> after one second without a tick. Its README has the commands (<code>--list</code>, <code>--virtual</code>, <code>--port</code>).</p>
+<p>The repository includes <code>tools/midi-clock-monitor</code>, a small command-line receiver that shows a live four-line block (it needs a terminal at least 80 columns wide):</p>
+<pre class="flow">BPM  126.0  range 122.6-130.8 /5s   4-beat 125.9   lock 126.0
+Jitter  sd 2.8 ms  max 7.5 ms   ticks 5595 (beat 233)
+Transport  RUNNING 111.0s   SPP 4 (bar 1)
+Messages  notes 14  cc 36  other 0   last: note off 69 ch1</pre>
+<ul>
+<li><b>BPM</b> is the tempo from the 24 ticks of the last beat, with its lowest and highest value over the last 5 seconds (<code>--window SECONDS</code>, 1 to 60, changes that) and the 4-beat average.</li>
+<li><b>lock</b> is a held tempo: it settles on the 16-beat average once that has stayed steady, then does not move until the tempo really changes. It reads <code>~126.0</code> while settling and <code>-</code> before 4 beats have arrived. A steady clock shows one fixed lock value.</li>
+<li><b>Jitter</b> is the standard deviation and the worst deviation of the tick spacing, plus the tick count. <b>Transport</b> is RUNNING or STOPPED (or <code>clock only</code> if no Start or Stop was seen), how long ago that message arrived, and the last Song Position.</li>
+<li><b>Messages</b> counts notes, controllers (cc) and anything else, and decodes the latest note or controller. A <code>-</code> means none seen yet.</li>
+<li>After one second without a tick the BPM line adds <code>NO CLOCK</code> and the values freeze. <code>--oneline</code> prints a single status line instead, for logs or narrow terminals.</li>
+</ul>
+<p>Its README has the commands (<code>--list</code>, <code>--virtual</code>, <code>--port</code>).</p>
 <ol>
 <li>Run the monitor with <code>--virtual</code> (macOS and Linux; it creates an input called "MIDI Clock Monitor"). On Windows, route the bridge to a loopMIDI port and use <code>--port</code> with that port's name.</li>
 <li>In Settings &gt; MIDI pick that input as the <span class="ui">MIDI output</span> and turn on <span class="ui">Send MIDI Clock</span>.</li>
-<li>Press <span class="ui">Test MIDI Clock</span> with a BPM, or play a track. The monitor should show that BPM with low jitter.</li>
+<li>Press <span class="ui">Test MIDI Clock</span> with a BPM, or play a track. The monitor should show that BPM with low jitter, and the lock should settle on it within a few seconds (the test runs about 16 s).</li>
 </ol>
+<p><b>If the BPM bounces.</b> A range of a BPM or so and a lock that holds one value is normal: the lock is the tempo to trust. If the lock itself keeps moving or the range is wide, check that the track's tempo is steady (a live or tempo-drifting track really does change), that no other program is sending clock to the same port, and compare with <span class="ui">Test MIDI Clock</span>, which is perfectly steady. If the test is steady but a track is not, the beats from djay are what vary; try <span class="ui">Keep the clock running between beats</span>.</p>
 <p>It sees only what reaches its own input. A hardware receiver is not an input for it, so to check one, monitor the same stream through a loopback as above.</p>
 
 <h2>Reporting a problem</h2>

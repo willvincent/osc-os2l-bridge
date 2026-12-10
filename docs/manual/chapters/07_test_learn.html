@@ -35,9 +35,11 @@
 <p>Every control the bridge uses has a button here, so the <a href="#mapping">ready-made mapping export</a> is optional. It maps all 128 autoloops in one go, which is tedious by hand; for single controls, for checking that SoundSwitch is seeing the port, and for other devices that learn MIDI (sent to the port you picked as the MIDI output), the buttons are enough.</p>
 
 <h2>Testing the MIDI clock</h2>
-<p>Under <b>MIDI Clock</b> on the card, type a tempo in the <b>BPM</b> field (20 to 300, default 120) and press <span class="ui">Test MIDI Clock</span>. The bridge sends 8 beats at that tempo (4 seconds at 120 BPM) and the button reads "Sending ... BPM" until it finishes. With <span class="ui">Send Start / Stop / Continue and Song Position</span> on, a Start is sent before the test and a Stop after it.</p>
+<p>Under <b>MIDI Clock</b> on the card, type a tempo in the <b>BPM</b> field (20 to 300, default 120) and press <span class="ui">Test MIDI Clock</span>. The bridge sends about 16 seconds of clock at that tempo (32 beats at 120 BPM; at least 8 beats) and the button reads "Sending ... BPM" until it finishes. With <span class="ui">Send Start / Stop / Continue and Song Position</span> on, a Start is sent before the test and a Stop after it.</p>
 <ul>
-<li>The receiver should show the BPM you typed. If it shows something else, the problem is between the bridge and the receiver (wrong port, a competing BPM source), not in the track data.</li>
+<li>The receiver should show the BPM you typed. The test is long enough for it to settle, and for the clock monitor's lock to settle on that BPM.</li>
+<li>The help text under the field shows the number of beats and seconds for the tempo you typed.</li>
+<li> If it shows something else, the problem is between the bridge and the receiver (wrong port, a competing BPM source), not in the track data.</li>
 <li>It needs an open port: turn on Send MIDI Clock or section lighting first. The tempo is for the test only; it is not saved.</li>
-<li>To see exactly what arrives, run the clock monitor (Troubleshooting, "Checking the MIDI clock").</li>
+<li>To see exactly what arrives, run the clock monitor (Troubleshooting, "Checking the MIDI clock") and watch it while the test runs.</li>
 </ul>
