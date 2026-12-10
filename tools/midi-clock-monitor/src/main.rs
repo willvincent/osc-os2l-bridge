@@ -12,6 +12,21 @@ use std::time::{Duration, Instant};
 const TICKS_PER_BEAT: usize = 24;
 /// The lock BPM averages this many ticks (16 beats).
 const LOCK_TICKS: usize = 16 * TICKS_PER_BEAT;
+/// Below this many intervals (4 beats) the lock column shows `-`; up to LOCK_TICKS it shows `~value`.
+const LOCK_MIN_TICKS: usize = 4 * TICKS_PER_BEAT;
+/// Acquire: the 384-tick mean must stay within +-0.25 BPM (a 0.5 BPM-wide band) for 2 s of tick time.
+const LOCK_ACQ_BAND: f64 = 0.25;
+const LOCK_ACQ_US: u64 = 2_000_000;
+/// Fallback: a source whose mean never sits that still (a wobbly deck) locks anyway, on the last 2 s's
+/// mean, after 8 s of trying. Longer than the 384-tick mean takes (about 7.6 s at 126 BPM) to settle
+/// after a tempo change, so the fallback never averages a mean that is still sliding.
+const LOCK_ACQ_TIMEOUT_US: u64 = 8_000_000;
+/// A new lock within this of a whole BPM snaps to it (DJ tempos are usually round: 125.93 -> 126.0).
+const LOCK_SNAP: f64 = 0.15;
+/// Hold: the lock stays put while the mean is within 0.4 BPM of it (hysteresis, tolerates the wobble).
+const LOCK_HOLD: f64 = 0.4;
+/// Re-lock: only after the mean has been further than LOCK_HOLD away for 2 s (a real tempo change).
+const LOCK_RELOCK_US: u64 = 2_000_000;
 const NO_CLOCK_US: u64 = 1_000_000;
 const DEFAULT_WINDOW_S: u64 = 5;
 
@@ -40,6 +55,53 @@ impl std::fmt::Display for LastMsg {
     }
 }
 
+/// A held tempo: follows the raw 384-tick mean only when the tempo really changes (like a PLL lock).
+#[derive(Default)]
+struct LockTracker {
+    locked: Option<f64>,
+    /// While acquiring: when this attempt began, and the last ~2 s of (tick ts, mean).
+    since: u64,
+    win: VecDeque<(u64, f64)>,
+    /// While locked: since when the mean has been outside the hold band.
+    out_since: Option<u64>,
+}
+
+impl LockTracker {
+    /// `e` is the full 384-tick mean BPM at tick time `ts`; call once per tick once 384 intervals exist.
+    fn update(&mut self, ts: u64, e: f64) {
+        if let Some(l) = self.locked {
+            if (e - l).abs() <= LOCK_HOLD {
+                self.out_since = None;
+                return;
+            }
+            let s = *self.out_since.get_or_insert(ts);
+            if ts.saturating_sub(s) < LOCK_RELOCK_US {
+                return;
+            }
+            *self = LockTracker::default(); // a real tempo change: acquire again
+        }
+        if self.win.is_empty() {
+            self.since = ts;
+        }
+        self.win.push_back((ts, e));
+        // keep the shortest window that still spans LOCK_ACQ_US
+        while self.win.get(1).is_some_and(|&(t, _)| ts.saturating_sub(t) >= LOCK_ACQ_US) {
+            self.win.pop_front();
+        }
+        if ts.saturating_sub(self.win[0].0) < LOCK_ACQ_US {
+            return;
+        }
+        let (lo, hi) = self.win.iter().fold((f64::MAX, f64::MIN), |(lo, hi), &(_, b)| (lo.min(b), hi.max(b)));
+        if hi - lo <= 2.0 * LOCK_ACQ_BAND || ts.saturating_sub(self.since) >= LOCK_ACQ_TIMEOUT_US {
+            let mean = self.win.iter().map(|&(_, b)| b).sum::<f64>() / self.win.len() as f64;
+            let near = mean.round();
+            self.locked = Some(if (mean - near).abs() <= LOCK_SNAP { near } else { (mean * 10.0).round() / 10.0 });
+            self.win.clear();
+            self.out_since = None;
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Monitor {
     pub ticks: u64,
@@ -59,6 +121,7 @@ pub struct Monitor {
     window_us: u64,
     /// (tick timestamp us, 24-tick BPM) for each tick inside the window.
     bpm_hist: VecDeque<(u64, f64)>,
+    lock: LockTracker,
 }
 
 pub struct Stats {
@@ -83,9 +146,13 @@ pub fn interval_stats(intervals: &[u64], n: usize) -> Option<Stats> {
     })
 }
 
-/// Smoothed BPM over the last LOCK_TICKS intervals, or `-` until that many exist.
-fn fmt_lock(iv: &[u64]) -> String {
-    interval_stats(iv, LOCK_TICKS).map_or("-".to_string(), |s| format!("{:.1}", s.bpm))
+/// Held lock tempo `126.0`; `~126.0` (the running mean) while acquiring; `-` before LOCK_MIN_TICKS.
+fn fmt_lock(iv: &[u64], held: Option<f64>) -> String {
+    match (held, interval_stats(iv, iv.len().min(LOCK_TICKS)).filter(|_| iv.len() >= LOCK_MIN_TICKS)) {
+        (Some(l), _) => format!("{l:.1}"),
+        (None, Some(s)) => format!("~{:.1}", s.bpm),
+        (None, None) => "-".to_string(),
+    }
 }
 
 /// Song Position Pointer: 0xF2 lsb msb, 7 bits each, in 16th notes.
@@ -118,8 +185,7 @@ impl Monitor {
                 if let Some(prev) = self.last_tick_ts {
                     if ts.saturating_sub(prev) > NO_CLOCK_US {
                         // Clock gap: the old tempo history says nothing about what comes next, and the gap is not a tick interval.
-                        self.intervals.clear();
-                        self.bpm_hist.clear();
+                        self.reset_history();
                     } else {
                         if self.intervals.len() == LOCK_TICKS {
                             self.intervals.pop_front();
@@ -127,6 +193,11 @@ impl Monitor {
                         self.intervals.push_back(ts.saturating_sub(prev));
                         if let Some(s) = interval_stats(self.intervals.make_contiguous(), TICKS_PER_BEAT) {
                             self.bpm_hist.push_back((ts, s.bpm));
+                        }
+                        if self.intervals.len() == LOCK_TICKS {
+                            if let Some(s) = interval_stats(self.intervals.make_contiguous(), LOCK_TICKS) {
+                                self.lock.update(ts, s.bpm);
+                            }
                         }
                         let window = self.window_s() * 1_000_000;
                         while self.bpm_hist.front().is_some_and(|&(t, _)| t + window < ts) {
@@ -139,8 +210,7 @@ impl Monitor {
             }
             [0xFA] => {
                 // Start: a new run, so the tempo history starts afresh.
-                self.intervals.clear();
-                self.bpm_hist.clear();
+                self.reset_history();
                 self.set_transport(Transport::Running, now);
             }
             [0xFB] => self.set_transport(Transport::Running, now),
@@ -165,6 +235,12 @@ impl Monitor {
                 self.last_other = msg.first().copied().unwrap_or(0);
             }
         }
+    }
+
+    fn reset_history(&mut self) {
+        self.intervals.clear();
+        self.bpm_hist.clear();
+        self.lock = LockTracker::default();
     }
 
     fn set_transport(&mut self, t: Transport, now: u64) {
@@ -196,7 +272,7 @@ impl Monitor {
                 if let Some(b) = interval_stats(&iv, 4 * TICKS_PER_BEAT) {
                     l += &format!("   4-beat {:.1}", b.bpm);
                 }
-                l += &format!("   lock {}", fmt_lock(&iv));
+                l += &format!("   lock {}", fmt_lock(&iv, self.lock.locked));
                 l
             }
         };
@@ -247,7 +323,7 @@ impl Monitor {
         } else if let Some(s) = interval_stats(&iv, TICKS_PER_BEAT) {
             let slow = interval_stats(&iv, 4 * TICKS_PER_BEAT)
                 .filter(|_| with_4b)
-                .map(|l| format!(" (4b {:.1} lock {})", l.bpm, fmt_lock(&iv)))
+                .map(|l| format!(" (4b {:.1} lock {})", l.bpm, fmt_lock(&iv, self.lock.locked)))
                 .unwrap_or_default();
             let range = self
                 .bpm_range()
@@ -296,7 +372,8 @@ USAGE:
   midi-clock-monitor --oneline              one status line instead of the 4-line block (for logs / narrow terminals)
   midi-clock-monitor --window SECONDS       rolling BPM range window, 1-60 (default 5): shows [min-max /5s]
 
-BPM line: 24-tick BPM, its range, 4-beat average, and lock (average over the last 16 beats, 384 ticks; `-` until then).
+BPM line: 24-tick BPM, its range, 4-beat average, and lock: a held tempo (like 126.0) that only changes when
+the tempo really changes; `~126.0` while it settles (16-beat average), `-` before 4 beats.
 
 With exactly one input present, --port is optional. Stop with Ctrl-C.
 
@@ -436,7 +513,7 @@ mod tests {
         let s = interval_stats(&iv, 24).unwrap();
         assert!((s.bpm - 120.0).abs() < 0.05, "{}", s.bpm);
         assert!(s.sd_ms < 1e-9 && s.max_dev_ms < 1e-9);
-        assert!(m.render(1_000_000 + 100 * 20_833).contains("120.0 BPM [120.0-120.0 /5s] (4b 120.0 lock -)"));
+        assert!(m.render(1_000_000 + 100 * 20_833).contains("120.0 BPM [120.0-120.0 /5s] (4b 120.0 lock ~120.0)"));
     }
 
     #[test]
@@ -510,49 +587,90 @@ mod tests {
     }
 
     #[test]
-    fn lock_steady_step_stop_and_reset() {
+    fn lock_dash_then_tilde_then_held_stop_and_reset() {
         let mut m = Monitor::default();
-        feed_ticks(&mut m, &[20_161; 383]); // 124 BPM; 383 intervals: not enough yet
+        feed_ticks(&mut m, &[20_161; 95]); // 124 BPM; 95 intervals: under 4 beats
         assert_eq!(lock_of(&m), "-");
-        assert!(m.render(1_000_000).contains("lock -"));
-        let mut t = 1_000_000 + 383 * 20_161;
+        let mut t = 1_000_000 + 95 * 20_161;
         t += 20_161;
         m.feed(t, t, &[0xF8]);
+        assert_eq!(lock_of(&m), "~124.0");
+        for _ in 0..(384 + 90 - 96) {
+            t += 20_161;
+            m.feed(t, t, &[0xF8]); // 384 intervals reached, but the mean has not been still for 2 s yet
+        }
+        assert_eq!(lock_of(&m), "~124.0");
+        for _ in 0..10 {
+            t += 20_161;
+            m.feed(t, t, &[0xF8]);
+        }
         assert_eq!(lock_of(&m), "124.0");
         assert!(m.render(t).contains("(4b 124.0 lock 124.0)"));
-        // freeze on stop and silence
+        // frozen on stop and silence
         m.feed(t, t, &[0xFC]);
         let l = m.render_lines(t + 5_000_000);
         assert!(l[0].contains("lock 124.0") && l[0].ends_with("NO CLOCK 5.0s") && l.iter().all(|s| s.len() < 80), "{l:?}");
-        // gap resets
+        // a gap resets
         t += 3_000_000;
         m.feed(t, t, &[0xF8]);
-        for _ in 0..100 {
+        for _ in 0..90 {
             t += 20_161;
             m.feed(t, t, &[0xF8]);
         }
         assert_eq!(lock_of(&m), "-");
-        // Start resets too
-        for _ in 0..300 {
+        // Start resets a held lock too
+        for _ in 0..500 {
             t += 20_161;
             m.feed(t, t, &[0xF8]);
         }
-        assert_ne!(lock_of(&m), "-");
+        assert_eq!(lock_of(&m), "124.0");
         m.feed(t, t, &[0xFA]);
         assert_eq!(lock_of(&m), ""); // back to "measuring...", no lock shown
     }
 
+    /// Feed `ticks` means (e(k) for k in 0..ticks, one per 19841 us) and return the lock after each.
+    fn run_lock(tr: &mut LockTracker, k0: u64, ticks: u64, e: impl Fn(u64) -> f64) -> Vec<Option<f64>> {
+        (k0..k0 + ticks)
+            .map(|k| {
+                tr.update(k * 19_841, e(k));
+                tr.locked
+            })
+            .collect()
+    }
+
     #[test]
-    fn lock_between_after_tempo_step() {
-        let mut m = Monitor::default();
-        feed_ticks(&mut m, &[20_833; 300]); // 120 BPM
-        let mut t = 1_000_000 + 300 * 20_833;
-        for _ in 0..100 {
-            t += 19_841; // 126 BPM
-            m.feed(t, t, &[0xF8]);
-        }
-        let lock: f64 = lock_of(&m).parse().unwrap();
-        assert!(lock > 120.5 && lock < 125.5, "{lock}");
+    fn lock_holds_through_wobble() {
+        let mut tr = LockTracker::default();
+        // +-1.5 BPM wobble on the mean (period 17 ticks): too wide to acquire quickly, so the fallback locks
+        let h = run_lock(&mut tr, 0, 6000, |k| 126.0 + 1.5 * (k as f64 * std::f64::consts::TAU / 17.0).sin());
+        let first = h.iter().position(|l| l.is_some()).expect("never locked");
+        assert!(first > 400 && first < 600, "{first}"); // 8 s = about 403 ticks
+        assert!(h[first..].iter().all(|&l| l == Some(126.0)), "lock moved");
+    }
+
+    #[test]
+    fn lock_snaps_and_ignores_small_noise() {
+        let mut tr = LockTracker::default();
+        // centre 125.93: rounds to 125.9 but snaps to 126.0; noise must not flip it between the two
+        let h = run_lock(&mut tr, 0, 4000, |k| 125.93 + 0.1 * (k as f64 * 0.37).sin() + 0.05 * (k as f64 * 1.3).cos());
+        let mut seen: Vec<f64> = h.iter().flatten().copied().collect();
+        seen.dedup();
+        assert_eq!(seen, vec![126.0]);
+    }
+
+    #[test]
+    fn lock_relocks_after_tempo_step_not_instantly() {
+        let mut tr = LockTracker::default();
+        let h = run_lock(&mut tr, 0, 600, |_| 126.0);
+        assert_eq!(h[599], Some(126.0));
+        // 126 -> 130 as the 384-tick mean slides over 384 ticks
+        let h = run_lock(&mut tr, 600, 1200, |k| 126.0 + 4.0 * ((k - 600) as f64 / 384.0).min(1.0));
+        assert_eq!(h[100], Some(126.0)); // out of the hold band, but not for 2 s yet
+        let drop = h.iter().position(|l| l.is_none()).expect("never dropped the old lock");
+        assert!(drop > 100 + 38 - 40 && drop < 300, "{drop}"); // about 38 + 101 ticks
+        let relock = h.iter().position(|&l| l == Some(130.0)).expect("never re-locked at 130");
+        assert!(relock > 384 && relock < 1000, "{relock}"); // not before the mean has finished moving
+        assert!(h[relock..].iter().all(|&l| l == Some(130.0)));
     }
 
     #[test]
@@ -640,7 +758,7 @@ mod tests {
         let t = 1_000_000 + 100 * 20_833;
         m.feed(t, t, &[0xF2, 0x04, 0x00]);
         let l = m.render_lines(t);
-        assert_eq!(l[0], "BPM  120.0  range 120.0-120.0 /5s   4-beat 120.0   lock -");
+        assert_eq!(l[0], "BPM  120.0  range 120.0-120.0 /5s   4-beat 120.0   lock ~120.0");
         assert_eq!(l[1], "Jitter  sd 0.0 ms  max 0.0 ms   ticks 101 (beat 4)");
         assert!(l[2].starts_with("Transport  RUNNING ") && l[2].ends_with("   SPP 4 (bar 1)"), "{}", l[2]);
         m.feed(t, t, &[0x80, 69, 0]);
