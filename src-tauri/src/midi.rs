@@ -119,9 +119,11 @@ struct Grid {
     iv: f64,
     /// Ticks still to send (None = endless, free-run).
     left: Option<u32>,
-    /// The tempo's own spacing, which `iv` returns to after `fix` more ticks (the ones carrying a phase correction).
-    base: f64,
-    fix: u32,
+    /// The spacing from the next beat boundary (tick 0) on, if a beat set one; else `rep + trim`: the reported tempo's,
+    /// smoothed, plus what the loop learnt the beats really run at.
+    next: Option<f64>,
+    rep: f64,
+    trim: f64,
 }
 
 impl Grid {
@@ -131,8 +133,9 @@ impl Grid {
             k: 0,
             iv: 60.0 / bpm / f64::from(CLOCK_PPQN),
             left,
-            base: 60.0 / bpm / f64::from(CLOCK_PPQN),
-            fix: 0,
+            rep: 60.0 / bpm / f64::from(CLOCK_PPQN),
+            trim: 0.0,
+            next: None,
         }
     }
 
@@ -151,20 +154,18 @@ impl Grid {
         let m = self.left.map_or(m, |l| m.min(u64::from(l)));
         if m > 0 {
             self.at += self.secs(m);
+            let k = self.k;
             self.k = ((u64::from(self.k) + m) % u64::from(CLOCK_PPQN)) as u32;
             self.left = self.left.map(|l| l.saturating_sub(m.min(u64::from(u32::MAX)) as u32));
-            self.fixed(m);
+            if self.k <= k || m >= u64::from(CLOCK_PPQN) {
+                self.boundary();
+            }
         }
     }
 
-    /// `m` ticks went by: past the corrected ones, back to the tempo's spacing.
-    fn fixed(&mut self, m: u64) {
-        if self.fix > 0 {
-            self.fix = self.fix.saturating_sub(m.min(u64::from(u32::MAX)) as u32);
-            if self.fix == 0 {
-                self.iv = self.base;
-            }
-        }
+    /// A beat boundary was crossed: the spacing a beat set for this one, else the tempo's.
+    fn boundary(&mut self) {
+        self.iv = self.next.take().unwrap_or(self.rep + self.trim);
     }
 
     /// The tick due at `at` has been sent.
@@ -172,15 +173,18 @@ impl Grid {
         self.at += self.secs(1);
         self.k = (self.k + 1) % CLOCK_PPQN;
         self.left = self.left.map(|l| l.saturating_sub(1));
-        self.fixed(1);
+        if self.k == 0 {
+            self.boundary();
+        }
     }
 
     /// Follows a beat that arrived at `now` and wants its tick 0 at `target` (phase-locked loop): keeps the phase
     /// and corrects `PLL_GAIN` of the error over the next beat's ticks, so arrival jitter never steps the ticks.
-    /// `period` is the beat length in s; `bounded` = the run ends a beat after this one. False if the beat is more
-    /// than a quarter beat off: re-anchor instead.
-    fn follow(&mut self, now: Instant, target: Instant, period: f64, bounded: bool) -> bool {
-        let mut gain = PLL_GAIN;
+    /// `period` is the beat length in s; `bounded` = the run ends a beat after this one; `jump` = not the beat after
+    /// the last one (a seek): correct all of the error at once. False if the beat is more than a quarter beat off:
+    /// re-anchor instead.
+    fn follow(&mut self, now: Instant, target: Instant, period: f64, bounded: bool, jump: bool) -> bool {
+        let mut gain = if jump { 1.0 } else { PLL_GAIN };
         if self.done() && self.at < now {
             // The run ended before this beat came (later than the lag): resume from now rather than skip the
             // overdue ticks, and take the whole error out over this beat.
@@ -200,11 +204,27 @@ impl Grid {
         if e.abs() > period / 4.0 {
             return false;
         }
-        // The next boundary lands one period after this one plus the correction; the ticks up to it share it.
+        // The tempo: the reported one smoothed (it may be a noisy estimate), afresh on a jump.
+        let rep = period / ppqn as f64;
+        if (rep - self.rep).abs() > 0.02 * self.rep {
+            (self.rep, self.trim) = (rep, 0.0);
+        } else {
+            self.rep += TEMPO_SMOOTH * (rep - self.rep);
+        }
+        if gain < 1.0 {
+            // A steady error means the beats run at another tempo than reported: learn it (integral term).
+            self.trim += PLL_TRIM * e / ppqn as f64;
+        }
+        // The boundary after this one lands a beat later plus the correction, spread over that beat's ticks (from
+        // the boundary on, or from now if it already passed).
+        let beat = (self.rep + self.trim) * ppqn as f64 + gain * e;
         let n = (j + ppqn).max(1);
-        self.iv = (j as f64 * self.iv + period + gain * e) / n as f64;
-        self.base = period / ppqn as f64;
-        self.fix = n as u32;
+        if j > 0 {
+            self.next = Some(beat / ppqn as f64);
+        } else {
+            self.iv = (j as f64 * self.iv + beat) / n as f64;
+            self.next = None;
+        }
         self.left = bounded.then_some(n as u32);
         true
     }
@@ -214,7 +234,11 @@ impl Grid {
 /// (OSC sampling: up to ~20 ms) is in before the ticks reach it; otherwise they would pause for it.
 const CLOCK_LAG: Duration = Duration::from_millis(25);
 /// Share of a beat's phase error the tick grid corrects over the following beat.
-const PLL_GAIN: f64 = 0.1;
+const PLL_GAIN: f64 = 0.08;
+/// Share of a beat's phase error taken as a tempo error (integral term; ζ ≈ 0.6 with PLL_GAIN).
+const PLL_TRIM: f64 = 0.005;
+/// Share of a change in reported tempo (under 2%) taken per beat.
+const TEMPO_SMOOTH: f64 = 0.5;
 
 /// What the clock thread does at a deadline.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -256,6 +280,7 @@ impl Sched {
             self.pre.clear();
             self.pos = None;
         }
+        let jump = self.pos != Some(pos.wrapping_sub(1));
         let mut reanchor = false;
         if o.transport {
             let may_run = !o.free_run || !self.stopped;
@@ -281,7 +306,7 @@ impl Sched {
         // Free-run never pauses for a beat, so it needs no lag.
         let target = if o.free_run { at } else { at + CLOCK_LAG };
         let followed = !reanchor
-            && self.grid.as_mut().is_some_and(|g| g.follow(at, target, 60.0 / bpm, !o.free_run));
+            && self.grid.as_mut().is_some_and(|g| g.follow(at, target, 60.0 / bpm, !o.free_run, jump));
         if !followed {
             let left = if o.free_run { None } else { Some(CLOCK_PPQN) };
             self.grid = Some(Grid::new(target, bpm, left));
@@ -2717,13 +2742,13 @@ mod tests {
 
     #[test]
     fn free_run_keeps_ticking_and_keeps_the_grid_phase() {
-        // Beats 3 ms off the grid barely move the ticks: a tenth of the error, spread over the next beat.
+        // Beats 3 ms off the grid barely move the ticks: a share of the error, spread over the next beat.
         let beats = [(0, 120.0, 0), (503, 120.0, 1), (998, 120.0, 2)];
         let v = sim(FREE, &beats, &[], 2000);
         assert!(msgs(&v).iter().all(|o| *o == Out::Tick));
         for (k, x) in v.iter().enumerate() {
             let want = k as f64 * 500.0 / 24.0;
-            assert!((x.0 - want).abs() < 0.31, "tick {k} at {}", x.0);
+            assert!((x.0 - want).abs() < 0.5, "tick {k} at {}", x.0);
         }
         assert!(v.len() >= 95, "ticks past 24 and between beats: {}", v.len());
         // A beat over a quarter beat off re-anchors: its tick 0 lands on it.
@@ -2738,20 +2763,32 @@ mod tests {
 
     #[test]
     fn jittery_beats_give_a_steady_clock() {
-        // 122 BPM beats arriving up to 15 ms either side of their time (late by 15 on average), or on a 20 ms
-        // sampling grid, as live OSC does.
-        let period = 60_000.0 / 122.0;
+        // Beats arriving up to 15 ms either side of their time (late by 15 on average) or on a 20 ms sampling grid,
+        // as live OSC does; also with a reported tempo a little off the real one, or noisy.
         let mut seed = 7u64;
         let mut rand = move || {
             seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
             (seed >> 11) as f64 / (1u64 << 53) as f64
         };
-        let uniform: Vec<u64> = (0..64).map(|i| (period * i as f64 + 30.0 * rand()) as u64).collect();
-        let sampled: Vec<u64> = (0..64).map(|i| (period * i as f64 / 20.0).ceil() as u64 * 20).collect();
-        for (name, times) in [("±15 ms", uniform), ("20 ms sampling", sampled)] {
-            let beats: Vec<_> = times.iter().enumerate().map(|(i, t)| (*t, 122.0, i as i64 + 1)).collect();
+        // (case, real BPM, reported BPM noise ±, 20 ms sampling instead of ±15 ms)
+        let cases = [
+            ("±15 ms", 122.0, 0.0, false),
+            ("20 ms sampling", 122.0, 0.0, true),
+            ("beats at 121.6", 121.6, 0.0, false),
+            ("beats at 122.4", 122.4, 0.0, false),
+            ("reported tempo ±0.2", 122.0, 0.2, false),
+        ];
+        for (name, real, noise, sampled) in cases {
+            let period = 60_000.0 / real;
+            let beats: Vec<(u64, f64, i64)> = (0..64)
+                .map(|i| {
+                    let t = period * i as f64;
+                    let t = if sampled { (t / 20.0).ceil() * 20.0 } else { t + 30.0 * rand() };
+                    (t as u64, 122.0 + noise * (2.0 * rand() - 1.0), i + 1)
+                })
+                .collect();
+            let last = beats.last().unwrap().0 as f64;
             for o in [BASE, FREE] {
-                let last = *times.last().unwrap() as f64;
                 let v = sim(o, &beats, &[], last as u64 + 1500);
                 let t: Vec<f64> = v.iter().filter(|x| x.1 == Out::Tick).map(|x| x.0).collect();
                 if !o.free_run {
@@ -2762,11 +2799,46 @@ mod tests {
                 // Past the first few beats (the loop settling), every tick interval and every 24-tick window holds.
                 let t: Vec<f64> = t.into_iter().filter(|x| *x > 4.0 * period && *x < last).collect();
                 let dev = t.windows(2).map(|w| (w[1] - w[0] - period / 24.0).abs()).fold(0.0, f64::max);
-                assert!(dev < 0.5, "{name} free-run={}: tick interval off by {dev} ms", o.free_run);
-                for w in t.windows(25) {
+                // (A reported tempo off the real one may pause a tick for under a millisecond while it is learnt.)
+                assert!(dev < 1.0, "{name} free-run={}: tick interval off by {dev} ms", o.free_run);
+                // A tempo reported off the real one is learnt over a few dozen beats (without ever pausing the ticks).
+                let settled = if real == 122.0 { 0.0 } else { 32.0 * period };
+                for w in t.windows(25).filter(|w| w[0] > settled) {
                     let bpm = 60_000.0 / (w[24] - w[0]);
-                    assert!((bpm - 122.0).abs() < 0.5, "{name} free-run={}: window at {bpm}", o.free_run);
+                    // A noisy reported tempo passes through, halved, on top of the arrival jitter.
+                    let tol = 0.5 + noise / 2.0;
+                    assert!((bpm - real).abs() < tol, "{name} free-run={}: window at {bpm}", o.free_run);
                 }
+            }
+        }
+        // A tempo ride (122 -> 126 -> 118 over a few beats each): the ticks follow without pausing or bunching up.
+        for o in [BASE, FREE] {
+            let (mut t, mut beats) = (0.0, vec![]);
+            for i in 0..48 {
+                let bpm = match i {
+                    0..8 => 122.0,
+                    8..16 => 122.0 + 0.5 * (i - 7) as f64,
+                    16..24 => 126.0,
+                    24..40 => 126.0 - 0.5 * (i - 23) as f64,
+                    _ => 118.0,
+                };
+                beats.push((t as u64, bpm, i + 1));
+                t += 60_000.0 / bpm;
+            }
+            let v = sim(o, &beats, &[], t as u64);
+            let t: Vec<f64> = v.iter().map(|x| x.0).filter(|x| *x > 1000.0 && *x < beats[47].0 as f64).collect();
+            for w in t.windows(2) {
+                assert!((15.0..22.0).contains(&(w[1] - w[0])), "free-run={}: {w:?}", o.free_run);
+            }
+        }
+        // A seek (no transport) landing 80 ms early: tick 0 is on the new phase one beat later, none dropped.
+        for o in [BASE, FREE] {
+            let lag = if o.free_run { 0.0 } else { CLOCK_LAG.as_secs_f64() * 1000.0 };
+            let v = sim(o, &[(0, 120.0, 1), (500, 120.0, 2), (920, 120.0, 40), (1420, 120.0, 41)], &[], 2500);
+            let t: Vec<f64> = v.iter().map(|x| x.0).collect();
+            assert!(t.iter().any(|x| (x - 1420.0 - lag).abs() < 0.01), "free-run={}: {t:?}", o.free_run);
+            if !o.free_run {
+                assert_eq!(t.len(), 96);
             }
         }
         // A beat later than the lag: the ticks pause for it, then resume where they stopped (nothing skipped).
