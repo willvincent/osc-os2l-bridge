@@ -712,6 +712,8 @@
   .btns select { appearance: none; min-height: 28px; max-width: 16em; padding: var(--s1) 28px var(--s1) var(--s3); font: inherit; color: var(--text); background: var(--bg) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%238b93a3' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 10px center; border: 1px solid var(--line); border-radius: var(--r); text-overflow: ellipsis; cursor: pointer; }
   .btns select:hover { border-color: var(--accent); }
   .btns code { align-self: center; min-width: 10em; }
+  .btns { align-items: center; }
+  .btns input.narrow { width: 6em; height: 28px; padding: 0 var(--s2); }
 
   .off { padding: var(--s2) var(--s3); border-radius: var(--r); background: var(--card); border: 1px dashed var(--line); }
   .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s4); }
