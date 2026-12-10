@@ -20,6 +20,24 @@ pub enum Transport {
     Stopped,
 }
 
+/// The most recent note or CC message (channel 0-based), for the status line.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum LastMsg {
+    NoteOn { ch: u8, note: u8, vel: u8 },
+    NoteOff { ch: u8, note: u8 },
+    Cc { ch: u8, cc: u8, val: u8 },
+}
+
+impl std::fmt::Display for LastMsg {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match *self {
+            LastMsg::NoteOn { ch, note, vel } => write!(f, "note on {note} vel{vel} ch{}", ch + 1),
+            LastMsg::NoteOff { ch, note } => write!(f, "note off {note} ch{}", ch + 1),
+            LastMsg::Cc { ch, cc, val } => write!(f, "CC {cc}={val} ch{}", ch + 1),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Monitor {
     pub ticks: u64,
@@ -30,7 +48,11 @@ pub struct Monitor {
     pub transport: Option<Transport>,
     transport_now: Option<u64>,
     pub spp: Option<u16>,
+    pub notes: u64,
+    pub ccs: u64,
+    last: Option<LastMsg>,
     pub other: u64,
+    last_other: u8,
     /// Rolling-range window in us of tick time; 0 means the default (so `Monitor::default()` works).
     window_us: u64,
     /// (tick timestamp us, 24-tick BPM) for each tick inside the window.
@@ -117,7 +139,24 @@ impl Monitor {
             [0xFB] => self.set_transport(Transport::Running, now),
             [0xFC] => self.set_transport(Transport::Stopped, now),
             [0xF2, lsb, msb] => self.spp = Some(decode_spp(*lsb, *msb)),
-            _ => self.other += 1,
+            // midir delivers whole messages, so no running status to handle. Note on with velocity 0 is note off.
+            [st @ 0x80..=0x9F, note, vel] => {
+                let ch = st & 0x0F;
+                self.notes += 1;
+                self.last = Some(if *st >= 0x90 && *vel > 0 {
+                    LastMsg::NoteOn { ch, note: *note, vel: *vel }
+                } else {
+                    LastMsg::NoteOff { ch, note: *note }
+                });
+            }
+            [st @ 0xB0..=0xBF, cc, val] => {
+                self.ccs += 1;
+                self.last = Some(LastMsg::Cc { ch: st & 0x0F, cc: *cc, val: *val });
+            }
+            _ => {
+                self.other += 1;
+                self.last_other = msg.first().copied().unwrap_or(0);
+            }
         }
     }
 
@@ -135,7 +174,20 @@ impl Monitor {
         self.last_tick_now.map(|t| now.saturating_sub(t)).filter(|&d| d > NO_CLOCK_US)
     }
 
+    /// One status line; if it is over 100 columns, drop sd/max first, then the 4-beat BPM.
     pub fn render(&self, now: u64) -> String {
+        let full = self.render_with(now, true, true);
+        if full.len() <= 100 {
+            return full;
+        }
+        let no_sd = self.render_with(now, false, true);
+        if no_sd.len() <= 100 {
+            return no_sd;
+        }
+        self.render_with(now, false, false)
+    }
+
+    fn render_with(&self, now: u64, with_sd: bool, with_4b: bool) -> String {
         let iv: Vec<u64> = self.intervals.iter().copied().collect();
         let mut parts = Vec::new();
         // On silence the last BPM and range stay on screen (frozen at the last tick) next to NO CLOCK.
@@ -148,6 +200,7 @@ impl Monitor {
             parts.push("waiting for clock".to_string());
         } else if let Some(s) = interval_stats(&iv, TICKS_PER_BEAT) {
             let slow = interval_stats(&iv, 4 * TICKS_PER_BEAT)
+                .filter(|_| with_4b)
                 .map(|l| format!(" (4b {:.1})", l.bpm))
                 .unwrap_or_default();
             let range = self
@@ -156,7 +209,9 @@ impl Monitor {
                 .unwrap_or_default();
             parts.push(format!("{:.1} BPM{}{}", s.bpm, range, slow));
             nc(&mut parts);
-            parts.push(format!("sd {:.1} max {:.1} ms", s.sd_ms, s.max_dev_ms));
+            if with_sd {
+                parts.push(format!("sd {:.1} max {:.1} ms", s.sd_ms, s.max_dev_ms));
+            }
         } else {
             parts.push("measuring...".to_string());
             nc(&mut parts);
@@ -175,8 +230,12 @@ impl Monitor {
         if let Some(v) = self.spp {
             parts.push(format!("SPP {} (bar {})", v, v / 16 + 1));
         }
+        if let Some(l) = self.last {
+            parts.push(format!("notes {} cc {}", self.notes, self.ccs));
+            parts.push(format!("last: {l}"));
+        }
         if self.other > 0 {
-            parts.push(format!("other {}", self.other));
+            parts.push(format!("other {} (0x{:02X})", self.other, self.last_other));
         }
         parts.join(" | ")
     }
@@ -190,7 +249,9 @@ USAGE:
   midi-clock-monitor --virtual [NAME]       create a virtual input port (default \"MIDI Clock Monitor\"); macOS/Linux only
   midi-clock-monitor --window SECONDS       rolling BPM range window, 1-60 (default 5): shows [min-max /5s]
 
-With exactly one input present, --port is optional. Stop with Ctrl-C.";
+With exactly one input present, --port is optional. Stop with Ctrl-C.
+
+Notes and CCs are counted and the latest is shown (notes 12 cc 74 | last: CC 102=64 ch1); other messages show as other N.";
 
 fn list(midi_in: &MidiInput) {
     for (i, p) in midi_in.ports().iter().enumerate() {
@@ -399,8 +460,43 @@ mod tests {
         assert_eq!(m.state(), Transport::Stopped);
         m.feed(0, 0, &[0xFB]);
         assert_eq!(m.state(), Transport::Running);
-        m.feed(0, 0, &[0x90, 60, 100]);
-        assert_eq!(m.other, 1);
+        assert_eq!((m.notes, m.ccs, m.other), (0, 0, 0));
+        assert!(!m.render(0).contains("notes"));
+    }
+
+    #[test]
+    fn notes_cc_and_other() {
+        let mut m = Monitor::default();
+        m.feed(0, 0, &[0x90, 3, 127]);
+        assert_eq!(m.last, Some(LastMsg::NoteOn { ch: 0, note: 3, vel: 127 }));
+        assert!(m.render(0).contains("notes 1 cc 0 | last: note on 3 vel127 ch1"));
+        m.feed(0, 0, &[0x92, 3, 0]); // velocity 0 is note off
+        assert_eq!(m.last, Some(LastMsg::NoteOff { ch: 2, note: 3 }));
+        m.feed(0, 0, &[0x80, 4, 64]);
+        assert!(m.render(0).contains("last: note off 4 ch1"));
+        m.feed(0, 0, &[0xB0, 102, 64]);
+        assert!(m.render(0).contains("notes 3 cc 1 | last: CC 102=64 ch1"));
+        assert_eq!(m.other, 0);
+        m.feed(0, 0, &[0xE0, 0, 64]); // pitch bend
+        m.feed(0, 0, &[0xFE]);
+        m.feed(0, 0, &[0x90, 1]); // truncated
+        assert_eq!(m.other, 3);
+        let r = m.render(0);
+        assert!(r.contains("other 3 (0x90)") && r.contains("notes 3 cc 1"), "{r}");
+    }
+
+    #[test]
+    fn clock_unaffected_by_notes_and_long_line_drops_sd() {
+        let mut m = Monitor::default();
+        m.feed(0, 0, &[0xFA]);
+        feed_ticks(&mut m, &[20_833; 100]);
+        let t = 1_000_000 + 100 * 20_833;
+        m.feed(t, t, &[0xB0, 102, 64]);
+        m.feed(t, t, &[0xF2, 0x7F, 0x7F]);
+        m.feed(t, t, &[0x90, 60, 100]);
+        assert_eq!(m.ticks, 101);
+        let r = m.render(t);
+        assert!(!r.contains("sd ") && !r.contains("4b") && r.contains("RUNNING") && r.contains("last: note on 60"), "{r}");
     }
 
     #[test]
