@@ -273,7 +273,7 @@ Issues are public: remove file paths, folder and volume names and any track titl
 
 ## Building the manual
 
-`docs/manual/` builds a PDF user manual (US Letter, about 40 pages) from hand-written HTML chapters.
+`docs/manual/` builds a PDF user manual (US Letter, about 50 pages) from hand-written HTML chapters.
 
 ```
 python3 docs/manual/build.py              # -> docs/manual/build/manual.pdf (not committed)
