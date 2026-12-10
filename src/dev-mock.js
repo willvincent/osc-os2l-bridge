@@ -4,7 +4,7 @@ const q = new URLSearchParams(location.search);
 let settings = { ...structuredClone(DEFAULTS), decks: Number(q.get("decks")) || 4 };
 // ?demo: a MIDI setup filled in (the manual's screenshots use it).
 if (q.has("demo")) {
-  Object.assign(settings, { midiEnabled: true, midiClock: true, groupEaseMs: 500, pauseHotkey: "CmdOrCtrl+Shift+P", pauseMidiPort: "Launchpad", pauseMidiNote: 36, pauseMidiChannel: 0, midiOutput: { name: "USB MIDI Interface", id: "102" } });
+  Object.assign(settings, { midiEnabled: true, midiClock: true, midiTransport: true, midiClockFreeRun: true, groupEaseMs: 500, pauseHotkey: "CmdOrCtrl+Shift+P", pauseMidiPort: "Launchpad", pauseMidiNote: 36, pauseMidiChannel: 0, midiOutput: { name: "USB MIDI Interface", id: "102" } });
   settings.sectionLevels = { ...settings.sectionLevels, Verse: { bank: 1, groups: [100, 60, 0, 0], loops: [] }, Chorus: { bank: 2, groups: [100, 100, 100, 0], loops: [1, 2, 3, 4, 9, 10, 11, 12] }, Drop: { bank: 4, groups: [100, 100, 100, 100], loops: [] } };
 }
 let running = q.has("running") || q.has("state");
