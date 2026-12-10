@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 const TICKS_PER_BEAT: usize = 24;
 const NO_CLOCK_US: u64 = 1_000_000;
+const DEFAULT_WINDOW_S: u64 = 5;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Transport {
@@ -30,6 +31,10 @@ pub struct Monitor {
     transport_now: Option<u64>,
     pub spp: Option<u16>,
     pub other: u64,
+    /// Rolling-range window in us of tick time; 0 means the default (so `Monitor::default()` works).
+    window_us: u64,
+    /// (tick timestamp us, 24-tick BPM) for each tick inside the window.
+    bpm_hist: VecDeque<(u64, f64)>,
 }
 
 pub struct Stats {
@@ -60,6 +65,21 @@ pub fn decode_spp(lsb: u8, msb: u8) -> u16 {
 }
 
 impl Monitor {
+    pub fn with_window(secs: u64) -> Self {
+        Monitor { window_us: secs * 1_000_000, ..Default::default() }
+    }
+
+    fn window_s(&self) -> u64 {
+        if self.window_us == 0 { DEFAULT_WINDOW_S } else { self.window_us / 1_000_000 }
+    }
+
+    /// (min, max) BPM over the window; None until a full 24-tick figure exists.
+    pub fn bpm_range(&self) -> Option<(f64, f64)> {
+        let mut it = self.bpm_hist.iter().map(|&(_, b)| b);
+        let first = it.next()?;
+        Some(it.fold((first, first), |(lo, hi), b| (lo.min(b), hi.max(b))))
+    }
+
     /// `ts` is the midir timestamp (us, arbitrary origin, used for intervals); `now` is our own
     /// monotonic clock in us (used for "x s ago").
     pub fn feed(&mut self, ts: u64, now: u64, msg: &[u8]) {
@@ -67,15 +87,34 @@ impl Monitor {
             [0xF8] => {
                 self.ticks += 1;
                 if let Some(prev) = self.last_tick_ts {
-                    if self.intervals.len() == 4 * TICKS_PER_BEAT {
-                        self.intervals.pop_front();
+                    if ts.saturating_sub(prev) > NO_CLOCK_US {
+                        // Clock gap: the old tempo history says nothing about what comes next, and the gap is not a tick interval.
+                        self.intervals.clear();
+                        self.bpm_hist.clear();
+                    } else {
+                        if self.intervals.len() == 4 * TICKS_PER_BEAT {
+                            self.intervals.pop_front();
+                        }
+                        self.intervals.push_back(ts.saturating_sub(prev));
+                        if let Some(s) = interval_stats(self.intervals.make_contiguous(), TICKS_PER_BEAT) {
+                            self.bpm_hist.push_back((ts, s.bpm));
+                        }
+                        let window = self.window_s() * 1_000_000;
+                        while self.bpm_hist.front().is_some_and(|&(t, _)| t + window < ts) {
+                            self.bpm_hist.pop_front();
+                        }
                     }
-                    self.intervals.push_back(ts.saturating_sub(prev));
                 }
                 self.last_tick_ts = Some(ts);
                 self.last_tick_now = Some(now);
             }
-            [0xFA] | [0xFB] => self.set_transport(Transport::Running, now),
+            [0xFA] => {
+                // Start: a new run, so the tempo history starts afresh.
+                self.intervals.clear();
+                self.bpm_hist.clear();
+                self.set_transport(Transport::Running, now);
+            }
+            [0xFB] => self.set_transport(Transport::Running, now),
             [0xFC] => self.set_transport(Transport::Stopped, now),
             [0xF2, lsb, msb] => self.spp = Some(decode_spp(*lsb, *msb)),
             _ => self.other += 1,
@@ -99,20 +138,30 @@ impl Monitor {
     pub fn render(&self, now: u64) -> String {
         let iv: Vec<u64> = self.intervals.iter().copied().collect();
         let mut parts = Vec::new();
+        // On silence the last BPM and range stay on screen (frozen at the last tick) next to NO CLOCK.
+        let nc = |p: &mut Vec<String>| {
+            if let Some(d) = self.no_clock_for(now) {
+                p.push(format!("NO CLOCK (last {:.1} s ago)", d as f64 / 1e6));
+            }
+        };
         if self.last_tick_now.is_none() {
             parts.push("waiting for clock".to_string());
-        } else if let Some(d) = self.no_clock_for(now) {
-            parts.push(format!("NO CLOCK (last {:.1} s ago)", d as f64 / 1e6));
         } else if let Some(s) = interval_stats(&iv, TICKS_PER_BEAT) {
             let slow = interval_stats(&iv, 4 * TICKS_PER_BEAT)
                 .map(|l| format!(" (4b {:.1})", l.bpm))
                 .unwrap_or_default();
-            parts.push(format!("{:.1} BPM{}", s.bpm, slow));
+            let range = self
+                .bpm_range()
+                .map(|(lo, hi)| format!(" [{:.1}-{:.1} /{}s]", lo, hi, self.window_s()))
+                .unwrap_or_default();
+            parts.push(format!("{:.1} BPM{}{}", s.bpm, range, slow));
+            nc(&mut parts);
             parts.push(format!("sd {:.1} max {:.1} ms", s.sd_ms, s.max_dev_ms));
         } else {
             parts.push("measuring...".to_string());
+            nc(&mut parts);
         }
-        parts.push(format!("ticks {} (beat {})", self.ticks, self.ticks / TICKS_PER_BEAT as u64));
+        parts.push(format!("ticks {}", self.ticks));
         let state = match self.state() {
             Transport::Running => "RUNNING",
             Transport::Stopped => "STOPPED",
@@ -124,7 +173,7 @@ impl Monitor {
             None => parts.push(state.to_string()),
         }
         if let Some(v) = self.spp {
-            parts.push(format!("SPP {} (beat {}, bar {})", v, v / 4, v / 16 + 1));
+            parts.push(format!("SPP {} (bar {})", v, v / 16 + 1));
         }
         if self.other > 0 {
             parts.push(format!("other {}", self.other));
@@ -139,6 +188,7 @@ USAGE:
   midi-clock-monitor --list                 list MIDI input ports and exit
   midi-clock-monitor [--port SUBSTR|INDEX]  listen on that input (case-insensitive name part, or index)
   midi-clock-monitor --virtual [NAME]       create a virtual input port (default \"MIDI Clock Monitor\"); macOS/Linux only
+  midi-clock-monitor --window SECONDS       rolling BPM range window, 1-60 (default 5): shows [min-max /5s]
 
 With exactly one input present, --port is optional. Stop with Ctrl-C.";
 
@@ -152,13 +202,17 @@ fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut midi_in = MidiInput::new("midi-clock-monitor").map_err(|e| e.to_string())?;
     midi_in.ignore(Ignore::None); // deliver clock, transport, SPP, sysex, active sensing
-    let (mut port, mut virt, mut do_list) = (None, None, false);
+    let (mut port, mut virt, mut do_list, mut window) = (None, None, false, DEFAULT_WINDOW_S);
     let mut it = args.iter().peekable();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--help" | "-h" => return Ok(println!("{HELP}")),
             "--list" => do_list = true,
             "--port" => port = Some(it.next().ok_or("--port needs a value")?.clone()),
+            "--window" => {
+                let v = it.next().ok_or("--window needs a value")?;
+                window = v.parse().ok().filter(|w| (1..=60).contains(w)).ok_or("--window must be a whole number of seconds, 1-60")?;
+            }
             "--virtual" => {
                 let name = it.next_if(|n| !n.starts_with("--")).cloned();
                 virt = Some(name.unwrap_or_else(|| "MIDI Clock Monitor".into()));
@@ -170,7 +224,7 @@ fn run() -> Result<(), String> {
         return Ok(list(&midi_in));
     }
 
-    let state = Arc::new(Mutex::new(Monitor::default()));
+    let state = Arc::new(Mutex::new(Monitor::with_window(window)));
     let start = Instant::now();
     let st = Arc::clone(&state);
     let cb = move |ts: u64, msg: &[u8], _: &mut ()| {
@@ -255,7 +309,7 @@ mod tests {
         let s = interval_stats(&iv, 24).unwrap();
         assert!((s.bpm - 120.0).abs() < 0.05, "{}", s.bpm);
         assert!(s.sd_ms < 1e-9 && s.max_dev_ms < 1e-9);
-        assert!(m.render(1_000_000 + 100 * 20_833).contains("120.0 BPM (4b 120.0)"));
+        assert!(m.render(1_000_000 + 100 * 20_833).contains("120.0 BPM [120.0-120.0 /5s] (4b 120.0)"));
     }
 
     #[test]
@@ -266,6 +320,61 @@ mod tests {
         assert!((s.bpm - 125.0).abs() < 1e-9);
         assert!((s.sd_ms - 1.0).abs() < 1e-9 && (s.max_dev_ms - 1.0).abs() < 1e-9);
         assert!(interval_stats(&iv[..10], 24).is_none());
+    }
+
+    fn range_of(m: &Monitor) -> (f64, f64) {
+        m.bpm_range().unwrap()
+    }
+
+    #[test]
+    fn range_steady_and_step() {
+        let mut m = Monitor::default();
+        assert!(m.bpm_range().is_none());
+        feed_ticks(&mut m, &[20_833; 100]);
+        let (lo, hi) = range_of(&m);
+        assert!((lo - 120.0).abs() < 0.05 && (hi - 120.0).abs() < 0.05, "{lo} {hi}");
+        // 126 BPM = 19841 us/tick; continue the same stream with the faster tempo
+        for i in 0..100 {
+            m.feed(1_000_000 + 100 * 20_833 + (i + 1) * 19_841, 0, &[0xF8]);
+        }
+        let (lo, hi) = range_of(&m);
+        assert!((lo - 120.0).abs() < 0.05 && (hi - 126.0).abs() < 0.05, "{lo} {hi}");
+    }
+
+    #[test]
+    fn range_samples_expire() {
+        let mut m = Monitor::with_window(2);
+        feed_ticks(&mut m, &[20_833; 200]); // ~4.2 s at 120
+        let mut t = 1_000_000 + 200 * 20_833;
+        for _ in 0..200 {
+            t += 19_841; // 126 BPM for ~4 s, longer than the 2 s window
+            m.feed(t, t, &[0xF8]);
+        }
+        let (lo, hi) = range_of(&m);
+        assert!((hi - 126.0).abs() < 0.05 && lo > 125.0, "{lo} {hi}");
+        assert!(m.render(t).contains("/2s]"));
+    }
+
+    #[test]
+    fn stop_and_silence_keep_last_values_then_new_run_resets() {
+        let mut m = Monitor::default();
+        feed_ticks(&mut m, &[20_833; 100]);
+        let t = 1_000_000 + 100 * 20_833;
+        m.feed(t, t, &[0xFC]);
+        let frozen = m.render(t + 30_000_000); // far beyond any window: nothing expires without ticks
+        assert!(frozen.contains("120.0 BPM [120.0-120.0 /5s]") && frozen.contains("NO CLOCK") && frozen.contains("STOPPED"), "{frozen}");
+        // clock resumes at 126 BPM after the gap: fresh range, nothing from the old run
+        let t2 = t + 3_000_000;
+        m.feed(t2, t2, &[0xF8]);
+        assert!(m.bpm_range().is_none());
+        for i in 1..=30 {
+            m.feed(t2 + i * 19_841, 0, &[0xF8]);
+        }
+        let (lo, hi) = range_of(&m);
+        assert!((lo - 126.0).abs() < 0.05 && (hi - 126.0).abs() < 0.05, "{lo} {hi}");
+        // Start also begins a fresh range
+        m.feed(0, 0, &[0xFA]);
+        assert!(m.bpm_range().is_none());
     }
 
     #[test]
