@@ -35,13 +35,22 @@
 <p>Work through these in order.</p>
 <ol>
 <li>In Settings &gt; MIDI turn on <span class="ui">Send MIDI Clock</span> and pick the Wolfmix as the <span class="ui">MIDI output</span>. The default virtual port does not reach it. Press <span class="ui">Refresh</span> if it is not listed.</li>
-<li>A deck must be playing. The clock only runs from the deck driving the lights (the "Driving lights" badge on the deck card), unless your version has the option "Keep the clock running between beats" and it is on.</li>
+<li>A deck must be playing. The clock only runs from the deck driving the lights (the "Driving lights" badge on the deck card), unless <span class="ui">Keep the clock running between beats</span> is on (then it keeps ticking at the last tempo between beats).</li>
 <li>On the Wolfmix, the effects and groups must be set to BPM sync. Per the Wolfmix reference manual the BPM source is chosen automatically when a MIDI clock signal is detected; effects must be in BPM mode, and the Clock / BPM / Audio pulse selection can be checked per group.</li>
 <li>Turn off or ignore other BPM sources that may take priority on the Wolfmix: tap tempo, and OS2L or Ableton Link BPM from WTOOLS (consider <span class="ui">MIDI only</span> mode in the bridge).</li>
-<li>Use a MIDI monitor (for example MIDI Monitor on macOS) on the same output and confirm that F8 clock bytes arrive, 24 per beat.</li>
-<li>Some receivers wait for transport messages. If your version has "Send Start / Stop / Continue and Song Position", turn it on.</li>
+<li>Verify with the clock monitor (see "Checking the MIDI clock" below), or a MIDI monitor such as MIDI Monitor on macOS, on the same output: F8 clock bytes should arrive, 24 per beat. Press <span class="ui">Test MIDI Clock</span> in Settings &gt; MIDI &gt; Test / learn to send 8 beats at a known tempo; the Wolfmix should show it.</li>
+<li>Some receivers wait for transport messages. Turn on <span class="ui">Send Start / Stop / Continue and Song Position</span> (Settings &gt; MIDI).</li>
 </ol>
 <p>Not verified against real Wolfmix hardware: which BPM source wins when several are present.</p>
+
+<h3>Checking the MIDI clock</h3>
+<p>The repository includes <code>tools/midi-clock-monitor</code>, a small command-line receiver that shows one live line: BPM, jitter (standard deviation and worst deviation of the tick spacing), tick count, RUNNING or STOPPED, the last Song Position and how long ago the last transport message arrived. It says <code>NO CLOCK</code> after one second without a tick. Its README has the commands (<code>--list</code>, <code>--virtual</code>, <code>--port</code>).</p>
+<ol>
+<li>Run the monitor with <code>--virtual</code> (macOS and Linux; it creates an input called "MIDI Clock Monitor"). On Windows, route the bridge to a loopMIDI port and use <code>--port</code> with that port's name.</li>
+<li>In Settings &gt; MIDI pick that input as the <span class="ui">MIDI output</span> and turn on <span class="ui">Send MIDI Clock</span>.</li>
+<li>Press <span class="ui">Test MIDI Clock</span> with a BPM, or play a track. The monitor should show that BPM with low jitter.</li>
+</ol>
+<p>It sees only what reaches its own input. A hardware receiver is not an input for it, so to check one, monitor the same stream through a loopback as above.</p>
 
 <h2>Reporting a problem</h2>
 <p>Bugs and feature requests go to the project's issue tracker: <a href="https://github.com/willvincent/osc-os2l-bridge/issues">github.com/willvincent/osc-os2l-bridge/issues</a> (choose <b>New issue</b>). Search the open and closed issues first, since your problem may already have an answer. A GitHub account is needed to post.</p>

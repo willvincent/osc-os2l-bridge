@@ -1,31 +1,43 @@
 <header data-hero="">
 <h1 id="test-learn">Test and Learn</h1>
-<p class="lead">Send a single controller or note on demand, so SoundSwitch or another device can learn it.</p>
+<p class="lead">Send a single controller, note or a test clock on demand, so SoundSwitch or another device can learn or check it.</p>
 </header>
 
 <h2>The Test / learn card</h2>
-<p>At the bottom of Settings &gt; MIDI, the <b>Test / learn</b> card has buttons that each send one message now. They work even while the lighting is paused and even while the bridge is stopped, but need the MIDI port open (section lighting or MIDI Clock turned on). If it is not, the card shows "The MIDI port isn't open".</p>
+<p>At the bottom of Settings &gt; MIDI, the <b>Test / learn</b> card has buttons that each send one message (or one short test) now. They work even while the lighting is paused and even while the bridge is stopped, but need the MIDI port open (section lighting or MIDI Clock turned on). If it is not, the card shows "The MIDI port isn't open".</p>
 <figure class="anno w55">
 <div class="pic"><img src="../images/settings-test.jpg" alt=""><div class="pins">
-<span class="pin" style="left:11.4%;top:27%">1</span>
-<span class="pin" style="left:16%;top:52.8%">2</span>
+<span class="pin" style="left:11.4%;top:17.8%">1</span>
+<span class="pin" style="left:34%;top:29.1%">2</span>
+<span class="pin" style="left:44%;top:44.4%">3</span>
+<span class="pin" style="left:16%;top:68.8%">4</span>
 </div></div>
 <ol class="legend">
 <li><b>Group buttons.</b> Group 1 to 4: each sends its controller (CC 102 to 105) at 100%.</li>
+<li><b>Override Scripted Tracks.</b> Sends note 0 on channel 2 (SoundSwitch's override toggle).</li>
+<li><b>MIDI Clock test.</b> A BPM field and the Test MIDI Clock button.</li>
 <li><b>Bank slot buttons.</b> Four banks of 32 buttons, laid out as SoundSwitch's autoloop grid (4 columns of 8). Each sends that slot's note once.</li>
 </ol>
 <figcaption>The top of the Test / learn card (Bank 2 to 4 follow the same layout).</figcaption>
 </figure>
 <ul>
 <li>A group button sends the controller at 100% on channel 1. Hover for its CC number.</li>
+<li><b>Override Scripted Tracks</b> sends note on (velocity 127) then note off, note 0 on channel 2. It toggles SoundSwitch's Override Scripted Tracks, so map it with Learn like the others.</li>
 <li>A bank slot button sends note on (velocity 127) immediately followed by note off, on channel 1. Bank <i>b</i>, slot <i>s</i> is note 32 x (b - 1) + s - 1, so Bank 1 slot 1 is note 0 and Bank 4 slot 32 is note 127. Hover for the note number.</li>
 </ul>
 
 <h2>Learning in SoundSwitch</h2>
 <ol class="steps">
 <li>Turn on section lighting (or MIDI Clock) so the port is open, and make sure SoundSwitch has the bridge's MIDI input enabled.</li>
-<li>In SoundSwitch right-click the control you want to map (an autoloop button, a Group intensity fader) and choose Map.</li>
+<li>In SoundSwitch right-click the control you want to map (an autoloop button, a Group intensity fader, Override Scripted Tracks) and choose Map.</li>
 <li>Click the matching button in the Test / learn card. SoundSwitch learns the message.</li>
 </ol>
-<p>Doing this for 128 autoloops is tedious: the <a href="#mapping">ready-made mapping export</a> maps all of them in one go. The Test / learn buttons are for single controls, for checking that SoundSwitch is seeing the port, and for other devices that learn MIDI (sent to the port you picked as the MIDI output).</p>
-<div class="note"><p><b class="k">Note</b> The Override Scripted Tracks control (note 0, channel 2) has no button here; it is mapped by the export.</p></div>
+<p>Every control the bridge uses has a button here, so the <a href="#mapping">ready-made mapping export</a> is optional. It maps all 128 autoloops in one go, which is tedious by hand; for single controls, for checking that SoundSwitch is seeing the port, and for other devices that learn MIDI (sent to the port you picked as the MIDI output), the buttons are enough.</p>
+
+<h2>Testing the MIDI clock</h2>
+<p>Under <b>MIDI Clock</b> on the card, type a tempo in the <b>BPM</b> field (20 to 300, default 120) and press <span class="ui">Test MIDI Clock</span>. The bridge sends 8 beats at that tempo (4 seconds at 120 BPM) and the button reads "Sending ... BPM" until it finishes. With <span class="ui">Send Start / Stop / Continue and Song Position</span> on, a Start is sent before the test and a Stop after it.</p>
+<ul>
+<li>The receiver should show the BPM you typed. If it shows something else, the problem is between the bridge and the receiver (wrong port, a competing BPM source), not in the track data.</li>
+<li>It needs an open port: turn on Send MIDI Clock or section lighting first. The tempo is for the test only; it is not saved.</li>
+<li>To see exactly what arrives, run the clock monitor (Troubleshooting, "Checking the MIDI clock").</li>
+</ul>

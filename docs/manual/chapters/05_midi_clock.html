@@ -1,18 +1,48 @@
 <header data-hero="">
 <h1 id="midi-clock">MIDI Clock</h1>
-<p class="lead">24 ticks per beat on the MIDI output, locked to the beats the bridge sends to SoundSwitch.</p>
+<p class="lead">24 ticks per beat on the MIDI output, locked to the beats the bridge sends to SoundSwitch, with optional transport messages.</p>
 </header>
 
 <h2>Turning it on</h2>
-<p>Tick <span class="ui">Send MIDI Clock</span> in Settings &gt; MIDI &gt; MIDI output (off by default). It sends the standard clock message (0xF8) 24 times per beat (24 PPQN) on the same output port as section lighting, for gear that follows MIDI clock: drum machines, samplers, effects, other software.</p>
+<p>Tick <span class="ui">Send MIDI Clock</span> in Settings &gt; MIDI &gt; MIDI output (off by default). It sends the standard clock message (0xF8) 24 times per beat (24 PPQN) on the same output port as section lighting, for gear that follows MIDI clock: drum machines, samplers, lighting desks, effects, other software.</p>
+<p>Two more options sit under it. Both are off by default and both need Send MIDI Clock (they are greyed out without it):</p>
+<ul>
+<li><span class="ui">Send Start / Stop / Continue and Song Position</span> tells a clock follower when to play and stop, and where in the track to resume.</li>
+<li><span class="ui">Keep the clock running between beats</span> keeps ticking at the last tempo instead of going quiet when beats stop.</li>
+</ul>
 
-<h2>How it behaves</h2>
+<h2>How the clock behaves</h2>
 <ul>
 <li><b>Synced to the driving deck.</b> The clock follows the beats the bridge sends for the deck that drives the beat clock, so it shares the <a href="#how-it-works">light timing offset</a>. Tick 0 of each 24 lands on a beat, and it is re-aligned on every beat, so a tempo change is followed within a beat.</li>
 <li><b>Works alone.</b> It needs only djay's OSC, not SoundSwitch, and works with or without section lighting; the port opens for either. It also works with <span class="ui">MIDI only</span> on (Settings &gt; Connection), where the bridge does not connect to SoundSwitch at all.</li>
-<li><b>Stops when the beats stop.</b> With no deck driving, a stopped deck or the bridge off, the clock stops within a beat.</li>
+<li><b>Stops when the beats stop.</b> By default each beat sends one beat's worth of ticks, so with no deck driving, a stopped deck or the bridge off, the clock stops within a beat.</li>
 <li><b>Not affected by the pause.</b> Pausing the lighting does not stop the clock.</li>
-<li><b>No transport.</b> Start, Stop and Continue are not sent. Gear that waits for a Start message must be started by hand and will then follow the tick stream.</li>
+</ul>
+
+<h2>Start, Stop, Continue and Song Position</h2>
+<p>With <span class="ui">Send Start / Stop / Continue and Song Position</span> on, the bridge also sends the MIDI transport messages, so a receiver that waits for them (many drum machines, sequencers and some lighting desks) starts and stops with the music.</p>
+<table>
+<tr><th>Message</th><th>Bytes</th><th>When it is sent</th></tr>
+<tr><td>Timing Clock</td><td><code>F8</code></td><td>24 per beat, whenever the clock runs.</td></tr>
+<tr><td>Start</td><td><code>FA</code></td><td>At the first beat, when the track position is under one beat (the track has just started).</td></tr>
+<tr><td>Song Position Pointer</td><td><code>F2</code> + 14-bit value</td><td>At the first beat when the track is already further in (for example you jumped to the chorus), and after every seek or jump. Sent immediately before tick 0 of the beat.</td></tr>
+<tr><td>Continue</td><td><code>FB</code></td><td>Straight after each Song Position Pointer, so the receiver resumes from that point.</td></tr>
+<tr><td>Stop</td><td><code>FC</code></td><td>Once, when the beats stop (a quarter of a beat, but at least 50 ms, after the next beat was due); when the deck stops playing (with Keep the clock running); and when the clock is turned off, the MIDI output is changed or the bridge stops.</td></tr>
+</table>
+<ul>
+<li><b>Song Position units.</b> The 14-bit value counts MIDI beats, that is sixteenth notes: 6 clock ticks, a quarter of a beat of the track. Position 0 is the start of the track. A track at beat 32 sends 128.</li>
+<li><b>Seeks.</b> If you jump within the track while it plays, the bridge sends Stop, Song Position and Continue, so the receiver lands on the new position.</li>
+<li><b>Followers without Song Position.</b> One that ignores it simply continues on the next beat.</li>
+</ul>
+
+<h2>Keeping the clock running</h2>
+<p>Without <span class="ui">Keep the clock running between beats</span>, the clock goes quiet whenever beats stop arriving. Some receivers then lose the tempo or show it flickering. With the option on, the bridge keeps ticking at the last tempo between beats and re-aligns to each real beat. When the deck stops playing, the clock stops (and a Stop is sent if the transport option is on).</p>
+
+<h2>Receivers such as the Wolfmix</h2>
+<ul>
+<li>Most receivers need only the clock. Turn the transport option on for gear that waits for Start, or that should jump to the song position.</li>
+<li>A receiver with several BPM sources (tap tempo, Ableton Link, OS2L, audio) may prefer another source over MIDI clock. Check its source setting.</li>
+<li>Use <b>Test MIDI Clock</b> in Test and Learn to send 8 beats at a tempo you choose and see whether the receiver shows it, and the command-line clock monitor (see Troubleshooting) to see exactly what arrives.</li>
 </ul>
 <div class="note"><p><b class="k">Wolfmix</b> If a Wolfmix does not follow the BPM, work through the checklist in Troubleshooting (MIDI).</p></div>
 <div class="note"><p><b class="k">Tip</b> Turn off section lighting and tick only Send MIDI Clock to use the bridge as a plain "djay to MIDI clock" converter. Pick the hardware (a USB MIDI device or a MIDI interface) in the MIDI output card.</p></div>

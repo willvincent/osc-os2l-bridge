@@ -15,7 +15,17 @@
 <tr><td>Bank 3 Smooth</td><td>Notes 64 to 95 (autoloops 65 to 96), channel 1</td></tr>
 <tr><td>Bank 4 Random</td><td>Notes 96 to 127 (autoloops 97 to 128), channel 1</td></tr>
 <tr><td>Override Scripted Tracks (toggle)</td><td>Note 0, channel 2; note on velocity 127, then note off</td></tr>
-<tr><td>MIDI Clock</td><td>0xF8, 24 per beat; no Start, Stop or Continue</td></tr>
+</table>
+
+<h2>Clock and transport</h2>
+<p>Real-time and system messages have no channel. Start, Continue, Stop and Song Position are sent only with <span class="ui">Send Start / Stop / Continue and Song Position</span> on.</p>
+<table>
+<tr><th>Message</th><th>Bytes</th><th>Notes</th></tr>
+<tr><td>Timing Clock</td><td><code>F8</code></td><td>24 per beat. Tick 0 lands on each beat.</td></tr>
+<tr><td>Start</td><td><code>FA</code></td><td>At the first beat when the track position is under one beat.</td></tr>
+<tr><td>Continue</td><td><code>FB</code></td><td>After each Song Position, before tick 0 of the beat.</td></tr>
+<tr><td>Stop</td><td><code>FC</code></td><td>Once, when beats stop or the deck stops (free-run), and when the clock is turned off, the port changes or the bridge stops.</td></tr>
+<tr><td>Song Position Pointer</td><td><code>F2 lsb msb</code></td><td>14-bit position in MIDI beats (sixteenth notes, 6 ticks each): at the first beat when the track is further in than one beat, and after a seek.</td></tr>
 </table>
 
 <h2>How messages are sent</h2>

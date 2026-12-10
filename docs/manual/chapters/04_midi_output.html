@@ -21,12 +21,14 @@
 </ul>
 <figure class="anno w55">
 <div class="pic"><img src="../images/settings-midi.jpg" alt=""><div class="pins">
-<span class="pin" style="left:6%;top:15.5%">1</span>
-<span class="pin" style="left:42%;top:33.8%">2</span>
-<span class="pin" style="left:42%;top:52.9%">3</span>
-<span class="pin" style="left:45%;top:67.8%">4</span>
-<span class="pin" style="left:6%;top:74.7%">5</span>
-<span class="pin" style="left:21%;top:93.5%">6</span>
+<span class="pin" style="left:6%;top:13.6%">1</span>
+<span class="pin" style="left:42%;top:29.7%">2</span>
+<span class="pin" style="left:42%;top:46.1%">3</span>
+<span class="pin" style="left:42%;top:59.2%">4</span>
+<span class="pin" style="left:6%;top:65.2%">5</span>
+<span class="pin" style="left:6%;top:72.2%">6</span>
+<span class="pin" style="left:6%;top:77.9%">7</span>
+<span class="pin" style="left:21%;top:94.3%">8</span>
 </div></div>
 <ol class="legend">
 <li><b>Send MIDI on section change.</b> Turns on section lighting and opens the port.</li>
@@ -34,6 +36,8 @@
 <li><b>Group fader easing.</b> Glide time for the group faders.</li>
 <li><b>MIDI output.</b> The port the bridge sends to; Refresh rescans.</li>
 <li><b>Send MIDI Clock.</b> 24 ticks per beat.</li>
+<li><b>Send Start / Stop / Continue and Song Position.</b> Transport messages for clock followers (see MIDI Clock).</li>
+<li><b>Keep the clock running between beats.</b> Free-run (see MIDI Clock).</li>
 <li><b>Export SoundSwitch mapping.</b> A ready-made mapping file.</li>
 </ol>
 <figcaption>Settings &gt; MIDI. The Test / learn card continues below this picture.</figcaption>
@@ -42,4 +46,4 @@
 <h2>Hardware interfaces and IAC</h2>
 <p>To drive a hardware controller or lighting desk, for a device that is not a USB MIDI device, plug a MIDI interface into the computer, pick it as the MIDI output and connect its MIDI OUT to the device's MIDI IN with a 5-pin DIN cable. Devices that are class-compliant USB MIDI devices need no interface: connect them with a USB cable and pick them. On macOS you can also pick the <b>IAC Driver</b> bus (enable it in Audio MIDI Setup &gt; MIDI Studio) to feed another program on the same Mac.</p>
 <div class="note"><p><b class="k">Wolfmix</b> With the latest Wolfmix firmware the Wolfmix is a class-compliant USB MIDI device. Connect it to the computer with a USB cable, press <span class="ui">Refresh</span> in Settings &gt; MIDI &gt; MIDI output and pick it; the default virtual port reaches nothing physical. For older firmware, or any controller that is not a USB MIDI device (or is a USB host), use a MIDI interface or adapter instead; the bridge opens whatever port the interface shows up as. If the Wolfmix does not follow the tempo, see Troubleshooting.</p></div>
-<div class="note"><p><b class="k">Note</b> Section lighting sends SoundSwitch-specific notes and controllers (see the MIDI Message Reference). Sending them to other gear only makes sense if that gear is mapped to the same messages. MIDI Clock is universal.</p></div>
+<div class="note"><p><b class="k">Note</b> Section lighting sends SoundSwitch-specific notes and controllers (see the MIDI Message Reference). Sending them to other gear only makes sense if that gear is mapped to the same messages. MIDI Clock, Start, Stop, Continue and Song Position are standard messages that any clock follower understands.</p></div>
