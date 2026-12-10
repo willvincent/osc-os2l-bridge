@@ -550,7 +550,11 @@ impl Engine {
 
         let (tx_in, rx_in) = mpsc::sync_channel(4096);
         let (tx_out, rx_out) = mpsc::sync_channel(4096);
-        let reader = osc::spawn_reader(sock, tx_in, drops.clone(), Instant::now(), stop.clone());
+        let epoch = Instant::now();
+        if let Some(tr) = bridge::trace::init() {
+            tr.set_osc_epoch(epoch); // the clock `Event::t` counts from
+        }
+        let reader = osc::spawn_reader(sock, tx_in, drops.clone(), epoch, stop.clone());
         let clock_thread = {
             let (hub, stop) = (guard(&tap).hub.clone(), stop.clone());
             std::thread::spawn(move || hub.run_clock(&stop))
@@ -1716,6 +1720,57 @@ mod tests {
         assert!(snap.last_osc_age_secs.is_some());
         assert!(!e.failed());
         assert_eq!(e.stop(), None);
+    }
+
+    /// Drives the real engine (OSC socket, bridge, OS2L to a mock SoundSwitch, MIDI clock to a mock port) with a
+    /// simulated djay deck: 124 BPM, position samples at 50 Hz with 0-4 ms send jitter. For the timing trace:
+    /// `OSC_OS2L_TRACE=/tmp/t.csv TRACE_SECONDS=20 TRACE_OFFSET_MS=0 cargo test trace_demo -- --ignored`, then
+    /// `tools/trace-report`. Ignored: the env var is process-wide and would trace every other test too.
+    #[test]
+    #[ignore]
+    fn trace_demo() {
+        let env = |k: &str, d: f64| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+        let (secs, offset, bpm) = (env("TRACE_SECONDS", 15.0), env("TRACE_OFFSET_MS", 0.0), 124.0);
+        let mock = MockSoundSwitch::start();
+        let probe = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+        let (open, _log, _) = mock::opener();
+        let hub = Arc::new(Hub::new(open));
+        let s = Settings {
+            osc_port: port,
+            decks: 2,
+            target: Target::Manual,
+            manual_addr: mock.addr().to_string(),
+            db_path: "/nonexistent/db".into(), // no index to wait for
+            midi_enabled: true,
+            midi_clock: true,
+            light_offset_ms: offset as i16,
+            ..Default::default()
+        };
+        hub.apply(&s);
+        let e = Engine::start(&s, hub.clone()).unwrap();
+        osc_send(port, "/djay/turntable1/song/bpm", OscType::Float(bpm as f32));
+        osc_send(port, "/djay/turntable1/playback/bpm", OscType::Float(bpm as f32));
+        osc_send(port, "/djay/turntable1/playback/playing", OscType::Float(1.0));
+        let (t0, mut rng) = (Instant::now(), 0x2545_f491_u64);
+        for i in 0.. {
+            let due = t0 + Duration::from_millis(20 * i);
+            rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let jitter = Duration::from_micros((rng >> 33) % 4000);
+            std::thread::sleep((due + jitter).saturating_duration_since(Instant::now()));
+            let el = t0.elapsed().as_secs_f64();
+            if el > secs {
+                break;
+            }
+            let g = 0.5 + el * bpm / 60.0;
+            osc_send(port, "/djay/turntable1/playback/time", OscType::Float(el as f32));
+            osc_send(port, "/djay/turntable1/playback/bar", OscType::Float((g / 4.0).floor() as f32 + 1.0));
+            osc_send(port, "/djay/turntable1/playback/barPhase", OscType::Float((g % 4.0) as f32));
+        }
+        std::thread::sleep(Duration::from_millis(300)); // the trace writer flushes every 50 ms
+        assert!(!e.failed());
+        e.stop();
     }
 
     #[test]

@@ -228,7 +228,11 @@ fn main() {
         exit(1);
     });
     let (tx, rx) = mpsc::sync_channel(4096);
-    let reader = osc::spawn_reader(sock, tx, b.osc_drops.clone(), Instant::now(), stop.clone());
+    let epoch = Instant::now();
+    if let Some(tr) = bridge::trace::init() {
+        tr.set_osc_epoch(epoch);
+    }
+    let reader = osc::spawn_reader(sock, tx, b.osc_drops.clone(), epoch, stop.clone());
     let stop2 = stop.clone();
     let worker = std::thread::spawn(move || b.run(&rx, &stop2));
     let mut last = Instant::now();

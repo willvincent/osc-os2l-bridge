@@ -65,6 +65,9 @@ Messages  notes 14  cc 36  other 0   last: note off 69 ch1</pre>
 <p><b>If the BPM bounces.</b> A range of a BPM or so and a lock that holds one value is normal: the lock is the tempo to trust. If the lock itself keeps moving or the range is wide, check that the track's tempo is steady (a live or tempo-drifting track really does change), that no other program is sending clock to the same port, and compare with <span class="ui">Test MIDI Clock</span>, which is perfectly steady. If the test is steady but a track is not, the beats from djay are what vary; try <span class="ui">Keep the clock running between beats</span>.</p>
 <p>It sees only what reaches its own input. A hardware receiver is not an input for it, so to check one, monitor the same stream through a loopback as above.</p>
 
+<h3>Comparing OSC, OS2L and MIDI clock timing</h3>
+<p>If the lights or a clock-following device seem off the beat, start the app from a terminal with the environment variable <code>OSC_OS2L_TRACE</code> set to a file name. It then records every beat djay reports, every OS2L beat sent to SoundSwitch and every MIDI clock beat, all on one clock. <code>tools/trace-report</code> in the repository compares the BPM and the beat times of the three and explains the expected gaps (the light offset, and the clock's 25 ms lag). The repository's README has the exact commands. Without the variable nothing is recorded.</p>
+
 <h2>Reporting a problem</h2>
 <p>Bugs and feature requests go to the project's issue tracker: <a href="https://github.com/willvincent/osc-os2l-bridge/issues">github.com/willvincent/osc-os2l-bridge/issues</a> (choose <b>New issue</b>). Search the open and closed issues first, since your problem may already have an answer. A GitHub account is needed to post.</p>
 <p>A good issue lets someone reproduce the problem without asking you questions. Please include:</p>

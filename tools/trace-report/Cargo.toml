@@ -1,0 +1,10 @@
+[package]
+name = "trace-report"
+version = "0.1.0"
+edition = "2021"
+description = "Compares djay's OSC beats, the OS2L beats and the MIDI clock in an OSC_OS2L_TRACE file"
+
+# Not a member of the repo's workspaces.
+[workspace]
+
+[dependencies]

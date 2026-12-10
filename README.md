@@ -228,6 +228,44 @@ cargo run --release --manifest-path tools/midi-clock-monitor/Cargo.toml -- --por
 
 With `--virtual` (macOS and Linux) the monitor creates an input called "MIDI Clock Monitor". In the bridge, pick it as the MIDI output in Settings > MIDI, turn on Send MIDI Clock and press Test MIDI Clock with a BPM. `--port` takes part of an input's name (or its number from `--list`); with a single input it can be left out. Hardware such as the Wolfmix receives from the bridge, so it is not an input here: to monitor it, route the bridge to a loopback (IAC bus on macOS, loopMIDI on Windows) and use that as `--port`, or use `--virtual` as above. Windows has no `--virtual`.
 
+**Comparing OSC, OS2L and MIDI clock timing.** Start the app (or the CLI, live) with `OSC_OS2L_TRACE` set to a file and it writes a CSV of, on one monotonic clock: each beat djay's OSC shows for the driving deck (`osc_beat`: when the sample showing it arrived, the interpolated beat time in `ref_us`, djay's last `playback/bpm`), every `playback/bpm` djay sends (`osc_bpm`), each OS2L beat as it is handed to the OS2L connection (`os2l_beat`, with the BPM it carries) and tick 0 of each MIDI clock beat as it is written (`midi_tick0`: write time, scheduled time in `ref_us`, the tick spacing as BPM). Columns: `t_us,source,event,deck,bpm,pos,ref_us,note`; `# light_offset_ms=` and `# dropped=` lines record the light offset (and every change) and rows lost if the writer fell behind. Unset, nothing is traced and nothing changes; set, recording never blocks the bridge or the clock thread. `tools/trace-report` summarises it (`--per-beat` adds a table, `--csv-out FILE` writes the matched beats, `--watch` redraws the summary every second while the file grows):
+
+```
+OSC_OS2L_TRACE=$HOME/trace.csv "/Applications/OSC to OS2L Bridge.app/Contents/MacOS/osc-os2l-bridge"
+cargo run --release --manifest-path tools/trace-report/Cargo.toml -- ~/trace.csv
+```
+
+On Windows: `set OSC_OS2L_TRACE=%USERPROFILE%\trace.csv` in a Command Prompt, then start the app's .exe from it. A run against a simulated deck (124 BPM, position samples every 20 ms plus 0-4 ms jitter; maintainers: `OSC_OS2L_TRACE=/tmp/t.csv cargo test trace_demo -- --ignored` in `src-tauri`, `TRACE_OFFSET_MS` and `TRACE_SECONDS` optional):
+
+```
+beats: osc 41  os2l 41  midi tick0 41  dropped rows 0  light offset 0 ms
+BPM                       n     mean      sd      min      max     p95
+osc deck 1 (djay)        41   124.00    0.00   124.00   124.00  124.00
+                      24-beat means 124.00..124.00
+os2l (sent)              41   124.00    0.00   124.00   124.00  124.00
+                      24-beat means 124.00..124.00
+midi tick spacing        41   123.98    0.14   123.66   124.18  124.17
+                      24-beat means 123.97..123.99
+midi measured 4 beats    37   123.98    0.05   123.88   124.06  124.06
+                      24-beat means 123.98..123.99
+midi measured 16         25   123.98    0.01   123.96   124.01  124.00
+                      24-beat means 123.98..123.98
+BPM difference            n     mean      sd      min      max     p95
+os2l - osc               41     0.00    0.00     0.00     0.00    0.00
+midi 4 - osc             37    -0.02    0.05    -0.12     0.06    0.10
+midi 16 - osc            25    -0.02    0.01    -0.04     0.01    0.03
+Beat timing (ms)          n     mean      sd      min      max     p95
+os2l - osc arrival       41     0.18    0.12     0.04     0.69    0.41
+midi - osc arrival       41    24.86    6.41     9.66    34.60   33.26
+midi - os2l              41    24.68    6.42     9.46    34.46   33.12
+midi - osc beat          41    35.33    1.29    31.62    37.57   37.17
+osc arrival - beat       41    10.47    6.24     1.02    24.58   20.48
+midi write - sched       41     0.03    0.09     0.00     0.59    0.03
+matched: os2l 41/41  midi 41/41
+```
+
+`p95` is the 95th percentile of the absolute value. "osc arrival" is when the OSC sample that showed the beat arrived, "osc beat" the interpolated moment of the beat (a few ms earlier: "osc arrival - beat" is that sampling lag). OS2L beats go out at the arrival with offset 0, or at beat time plus the offset otherwise, so "os2l - osc" includes the light offset. Without "Keep the clock running between beats" the MIDI clock runs a fixed 25 ms behind the beats it is given, so it is ready for one that arrives late; its phase-locked loop smooths the arrival jitter, so "midi - osc beat" has a much smaller spread than "midi - os2l". The OS2L time is when the beat is queued for the connection's writer thread (well under 1 ms before the socket write), and SoundSwitch adds its own network and processing delay, which the trace cannot see. Only the driving deck's beats are traced: the other decks produce none.
+
 **Discovery finds nothing.** Check that the Local Network permission is allowed for the app, that both computers are on the same network, and that SoundSwitch is running with VirtualDJ selected. If it still finds nothing, switch to Manual and enter SoundSwitch's address and port.
 
 **"Another app is using OSC port 8000."** The app shows "Another app is using OSC port 8000. Close it or pick a different port in Settings." The CLI prints `error: cannot bind UDP port 8000: ...`. Another program (or a second copy of the bridge, or the CLI) is already listening on that UDP port. Close it, or change the port here and in djay.

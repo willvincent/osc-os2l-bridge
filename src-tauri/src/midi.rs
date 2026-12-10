@@ -1480,8 +1480,25 @@ impl Hub {
                     while Instant::now() < t {
                         std::hint::spin_loop();
                     }
+                    // checked before `fire`, which advances the grid; the bpm is this tick's spacing
+                    let tick0 = match (bridge::trace::get(), d, sched.grid) {
+                        (Some(_), Due::Tick, Some(g)) if g.k == 0 => Some(60.0 / (g.iv * f64::from(CLOCK_PPQN))),
+                        _ => None,
+                    };
                     let outs = sched.fire(d);
                     self.emit(&outs);
+                    if let (Some(tr), Some(bpm)) = (bridge::trace::get(), tick0) {
+                        tr.record(bridge::trace::Rec {
+                            t_us: tr.now_us(),
+                            source: "midi",
+                            event: "midi_tick0",
+                            deck: 0,
+                            bpm,
+                            pos: sched.pos.unwrap_or(bridge::trace::NONE),
+                            ref_us: tr.us(t),
+                            note: if self.free_run_on.load(Ordering::Relaxed) { "free_run" } else { "" },
+                        });
+                    }
                     continue;
                 }
                 Some((t, _)) => (t - now - slack).min(POLL),

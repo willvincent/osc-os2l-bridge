@@ -11,7 +11,7 @@
 use crate::{
     djaylib::{Lookup, PathResolver},
     scripted::{self, NIL_ID},
-    Event,
+    trace, Event,
 };
 use os2l::{Client, Message};
 use std::collections::VecDeque;
@@ -141,6 +141,9 @@ pub struct Bridge {
     pub ready: Arc<AtomicBool>,
     /// Decks whose lookup was held back by `ready`.
     pending: [bool; 4],
+    /// Trace only: the offset last traced, and djay's last `playback/bpm` per deck.
+    traced_offset: i32,
+    djay_bpm: [f64; 4],
 }
 
 impl Drop for Bridge {
@@ -179,6 +182,8 @@ impl Bridge {
             placeholder_paths: true,
             ready: Arc::new(AtomicBool::new(true)),
             pending: [false; 4],
+            traced_offset: i32::MIN,
+            djay_bpm: [f64::NAN; 4],
         }
     }
 
@@ -260,14 +265,32 @@ impl Bridge {
     }
 
     fn send_beat(&mut self, msg: Message) {
-        if let Message::Beat { bpm, pos, .. } = &msg {
-            lock(&self.status).bpm = *bpm;
+        let beat = match &msg {
+            Message::Beat { bpm, pos, .. } => Some((*bpm, *pos)),
+            _ => None,
+        };
+        if let Some((bpm, pos)) = beat {
+            lock(&self.status).bpm = bpm;
             if let Some(f) = &self.on_beat {
-                f(*bpm, *pos);
+                f(bpm, pos);
             }
         }
-        if self.client.send(msg) {
+        let sent = self.client.send(msg);
+        if sent {
             lock(&self.status).beats_sent += 1;
+        }
+        if let (Some(tr), Some((bpm, pos))) = (trace::get(), beat) {
+            // handed to the OS2L writer thread (queued), not the socket write itself
+            tr.record(trace::Rec {
+                t_us: tr.now_us(),
+                source: "os2l",
+                event: "os2l_beat",
+                deck: 0,
+                bpm,
+                pos,
+                ref_us: trace::NONE,
+                note: if sent { "" } else { "not_queued" },
+            });
         }
     }
 
@@ -275,6 +298,10 @@ impl Bridge {
     /// lookahead so the send queue can hit the exact time); returns it in seconds.
     fn apply_offset(&mut self) -> f64 {
         let ms = self.offset_ms.load(Ordering::Relaxed).clamp(-1000, 1000);
+        if let Some(tr) = trace::get().filter(|_| ms != self.traced_offset) {
+            self.traced_offset = ms;
+            tr.offset(ms);
+        }
         self.translator.lead = if ms < 0 {
             -ms as f64 / 1000.0 + 0.025
         } else {
@@ -357,6 +384,23 @@ impl Bridge {
             .unwrap_or(0);
         if loaded.is_some() {
             self.delayed.clear_deck(deck); // no stale beats after an eject or a new load
+        }
+        if let Some(tr) = trace::get() {
+            if let (1..=4, Some(Arg::F(v))) = (deck, e.args.first()) {
+                if e.address.ends_with("/playback/bpm") {
+                    self.djay_bpm[deck - 1] = *v as f64;
+                    tr.record(trace::Rec {
+                        t_us: tr.osc_us(e.t),
+                        source: "osc",
+                        event: "osc_bpm",
+                        deck: deck as u8,
+                        bpm: *v as f64,
+                        pos: trace::NONE,
+                        ref_us: trace::NONE,
+                        note: "",
+                    });
+                }
+            }
         }
         let outs = self.translator.handle(e.t, &e.address, &e.args);
         self.emit_at(outs, Some((e.t, deck, offset)));
@@ -447,6 +491,31 @@ impl Bridge {
         // (`snapshot` + `wiggle`), while `begin_lookup` re-sends the path and tag.
         let ready = self.ready.load(Ordering::SeqCst);
         for o in outs {
+            if let (
+                Some(tr),
+                Output::Beat {
+                    at,
+                    msg: Message::Beat { pos, .. },
+                },
+                Some((t, deck, _)),
+            ) = (trace::get(), &o, ev)
+            {
+                // t = arrival of the sample that showed the beat; ref = the interpolated beat time
+                tr.record(trace::Rec {
+                    t_us: tr.osc_us(t),
+                    source: "osc",
+                    event: "osc_beat",
+                    deck: deck as u8,
+                    bpm: self
+                        .djay_bpm
+                        .get(deck.wrapping_sub(1))
+                        .copied()
+                        .unwrap_or(f64::NAN),
+                    pos: *pos,
+                    ref_us: tr.osc_us(*at),
+                    note: "",
+                });
+            }
             match o {
                 Output::Beat { .. } | Output::Changed(_) if !ready => {}
                 Output::Beat { at, msg } => match ev {
