@@ -1,4 +1,4 @@
-//! MIDI clock monitor: one live status line for what a clock receiver would see.
+//! MIDI clock monitor: a live status block (or one line with --oneline) for what a clock receiver would see.
 //!
 //! Ctrl-C: std has no signal handling and we take no extra crates, so the process just dies and the
 //! status line stays on screen (the shell prompt then starts on the next line after you press Enter).
@@ -174,6 +174,44 @@ impl Monitor {
         self.last_tick_now.map(|t| now.saturating_sub(t)).filter(|&d| d > NO_CLOCK_US)
     }
 
+    /// The 4-line block (BPM, jitter, transport, messages); always 4 lines so it can be redrawn in place.
+    pub fn render_lines(&self, now: u64) -> Vec<String> {
+        let iv: Vec<u64> = self.intervals.iter().copied().collect();
+        let stats = interval_stats(&iv, TICKS_PER_BEAT);
+        let mut l1 = match (&stats, self.last_tick_now) {
+            (_, None) => "BPM  waiting for clock".to_string(),
+            (None, _) => "BPM  measuring...".to_string(),
+            (Some(s), _) => {
+                let mut l = format!("BPM  {:.1}", s.bpm);
+                if let Some((lo, hi)) = self.bpm_range() {
+                    l += &format!("  range {:.1}-{:.1} /{}s", lo, hi, self.window_s());
+                }
+                if let Some(b) = interval_stats(&iv, 4 * TICKS_PER_BEAT) {
+                    l += &format!("   4-beat {:.1}", b.bpm);
+                }
+                l
+            }
+        };
+        if let Some(d) = self.no_clock_for(now) {
+            l1 += &format!("   NO CLOCK (last {:.1} s ago)", d as f64 / 1e6);
+        }
+        let jit = stats.map_or("-".to_string(), |s| format!("sd {:.1} ms  max {:.1} ms", s.sd_ms, s.max_dev_ms));
+        let l2 = format!("Jitter  {jit}   ticks {} (beat {})", self.ticks, self.ticks / TICKS_PER_BEAT as u64);
+        let state = match self.state() {
+            Transport::Running => "RUNNING",
+            Transport::Stopped => "STOPPED",
+            Transport::Unknown if self.ticks > 0 => "clock only",
+            Transport::Unknown => "UNKNOWN",
+        };
+        let since = self.transport_now.map_or(String::new(), |t| format!(" {:.1}s", now.saturating_sub(t) as f64 / 1e6));
+        let spp = self.spp.map_or("-".to_string(), |v| format!("{} (bar {})", v, v / 16 + 1));
+        let l3 = format!("Transport  {state}{since}   SPP {spp}");
+        let other = if self.other > 0 { format!("{} (0x{:02X})", self.other, self.last_other) } else { "0".into() };
+        let last = self.last.map_or("-".to_string(), |l| l.to_string());
+        let l4 = format!("Messages  notes {}  cc {}  other {other}   last: {last}", self.notes, self.ccs);
+        vec![l1, l2, l3, l4]
+    }
+
     /// One status line; if it is over 100 columns, drop sd/max first, then the 4-beat BPM.
     pub fn render(&self, now: u64) -> String {
         let full = self.render_with(now, true, true);
@@ -247,11 +285,13 @@ USAGE:
   midi-clock-monitor --list                 list MIDI input ports and exit
   midi-clock-monitor [--port SUBSTR|INDEX]  listen on that input (case-insensitive name part, or index)
   midi-clock-monitor --virtual [NAME]       create a virtual input port (default \"MIDI Clock Monitor\"); macOS/Linux only
+  midi-clock-monitor --oneline              one status line instead of the 4-line block (for logs / narrow terminals)
   midi-clock-monitor --window SECONDS       rolling BPM range window, 1-60 (default 5): shows [min-max /5s]
 
 With exactly one input present, --port is optional. Stop with Ctrl-C.
 
-Notes and CCs are counted and the latest is shown (notes 12 cc 74 | last: CC 102=64 ch1); other messages show as other N.";
+The default display is a 4-line block redrawn in place (BPM, Jitter, Transport, Messages); it needs a terminal at least 80 columns wide.
+Notes and CCs are counted and the latest is shown (last: CC 102=64 ch1); other messages show as other N.";
 
 fn list(midi_in: &MidiInput) {
     for (i, p) in midi_in.ports().iter().enumerate() {
@@ -263,12 +303,13 @@ fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut midi_in = MidiInput::new("midi-clock-monitor").map_err(|e| e.to_string())?;
     midi_in.ignore(Ignore::None); // deliver clock, transport, SPP, sysex, active sensing
-    let (mut port, mut virt, mut do_list, mut window) = (None, None, false, DEFAULT_WINDOW_S);
+    let (mut port, mut virt, mut do_list, mut window, mut oneline) = (None, None, false, DEFAULT_WINDOW_S, false);
     let mut it = args.iter().peekable();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--help" | "-h" => return Ok(println!("{HELP}")),
             "--list" => do_list = true,
+            "--oneline" => oneline = true,
             "--port" => port = Some(it.next().ok_or("--port needs a value")?.clone()),
             "--window" => {
                 let v = it.next().ok_or("--window needs a value")?;
@@ -334,9 +375,24 @@ fn run() -> Result<(), String> {
     };
 
     let mut out = std::io::stdout();
+    let mut first = true;
     loop {
-        let line = state.lock().unwrap().render(start.elapsed().as_micros() as u64);
-        let _ = write!(out, "\r{line}\x1b[K");
+        let now = start.elapsed().as_micros() as u64;
+        if oneline {
+            let line = state.lock().unwrap().render(now);
+            let _ = write!(out, "\r{line}\x1b[K");
+        } else {
+            let lines = state.lock().unwrap().render_lines(now);
+            let mut frame = String::new();
+            if !first {
+                frame += &format!("\x1b[{}A", lines.len());
+            }
+            for l in &lines {
+                frame += &format!("\r{l}\x1b[K\n");
+            }
+            first = false;
+            let _ = out.write_all(frame.as_bytes());
+        }
         let _ = out.flush();
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -507,5 +563,33 @@ mod tests {
         assert!(m.no_clock_for(5_900_000).is_none());
         assert_eq!(m.no_clock_for(8_200_000), Some(3_200_000));
         assert!(m.render(8_200_000).contains("NO CLOCK (last 3.2 s ago)"));
+    }
+
+    #[test]
+    fn lines_steady_stopped_no_clock_and_messages() {
+        let mut m = Monitor::default();
+        let l = m.render_lines(0);
+        assert_eq!(l.len(), 4);
+        assert_eq!(l[0], "BPM  waiting for clock");
+        assert_eq!(l[1], "Jitter  -   ticks 0 (beat 0)");
+        assert_eq!(l[2], "Transport  UNKNOWN   SPP -");
+        assert_eq!(l[3], "Messages  notes 0  cc 0  other 0   last: -");
+        m.feed(0, 0, &[0xFA]);
+        feed_ticks(&mut m, &[20_833; 100]);
+        let t = 1_000_000 + 100 * 20_833;
+        m.feed(t, t, &[0xF2, 0x04, 0x00]);
+        let l = m.render_lines(t);
+        assert_eq!(l[0], "BPM  120.0  range 120.0-120.0 /5s   4-beat 120.0");
+        assert_eq!(l[1], "Jitter  sd 0.0 ms  max 0.0 ms   ticks 101 (beat 4)");
+        assert!(l[2].starts_with("Transport  RUNNING ") && l[2].ends_with("   SPP 4 (bar 1)"), "{}", l[2]);
+        m.feed(t, t, &[0x80, 69, 0]);
+        m.feed(t, t, &[0xB0, 1, 2]);
+        m.feed(t, t, &[0xFE]);
+        assert_eq!(m.render_lines(t)[3], "Messages  notes 1  cc 1  other 1 (0xFE)   last: CC 1=2 ch1");
+        m.feed(t, t, &[0xFC]);
+        let l = m.render_lines(t + 3_200_000);
+        assert!(l[0].starts_with("BPM  120.0  range 120.0-120.0 /5s") && l[0].ends_with("NO CLOCK (last 3.2 s ago)"), "{}", l[0]);
+        assert!(l[2].starts_with("Transport  STOPPED 3.2s"), "{}", l[2]);
+        assert!(l.iter().all(|s| s.len() < 80), "{l:?}");
     }
 }
