@@ -278,7 +278,7 @@ fn test_midi_override(state: State<App>) -> Result<(), String> {
     state.midi.test_override()
 }
 
-/// Blocks for the ~4 s the test takes, so it runs off the main thread.
+/// Blocks for the about 16 s the test takes, so it runs off the main thread.
 #[tauri::command]
 async fn test_midi_clock(state: State<'_, App>, bpm: Option<f64>) -> Result<(), String> {
     let hub = state.midi.clone();

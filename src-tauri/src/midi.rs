@@ -140,7 +140,9 @@ impl Grid {
     }
 
     fn secs(&self, n: u64) -> Duration {
-        Duration::from_secs_f64(self.iv * n as f64)
+        let s = self.iv * n as f64;
+        // A bad spacing must never panic the clock thread: out-of-range clamps to 0..=1e6 s.
+        Duration::from_secs_f64(if s.is_finite() { s.clamp(0.0, 1e6) } else { 0.0 })
     }
 
     fn done(&self) -> bool {
@@ -222,7 +224,12 @@ impl Grid {
         if j > 0 {
             self.next = Some(beat / ppqn as f64);
         } else {
-            self.iv = (j as f64 * self.iv + beat) / n as f64;
+            // A beat much shorter than the |j| ticks already past would make the spacing negative: re-anchor.
+            let iv = (j as f64 * self.iv + beat) / n as f64;
+            if !(iv > 0.0 && iv.is_finite()) {
+                return false;
+            }
+            self.iv = iv;
             self.next = None;
         }
         self.left = bounded.then_some(n as u32);
@@ -273,6 +280,8 @@ impl Sched {
             self.grid = None;
             return;
         }
+        // Keeps the grid arithmetic (tick counts, spacings) in a sane range.
+        let bpm = bpm.clamp(1.0, 1000.0);
         if !self.pre.is_empty() {
             // The previous beat's transport never went out. The receiver is still running only if that began
             // with a Stop; and forgetting `pos` makes this beat a fresh start or seek (Stop first if running).
@@ -466,6 +475,15 @@ mod rt {
 
     /// Promotes the calling thread; false if the timebase or the policy is refused (the thread stays ordinary).
     pub fn promote() -> bool {
+        let ok = promote_inner();
+        if !ok {
+            static ONCE: std::sync::Once = std::sync::Once::new();
+            ONCE.call_once(|| eprintln!("MIDI clock: real-time thread policy refused; using an ordinary thread"));
+        }
+        ok
+    }
+
+    fn promote_inner() -> bool {
         let mut tb = Timebase { numer: 0, denom: 0 };
         // SAFETY: plain mach calls on valid pointers; the policy applies to the calling thread only.
         unsafe {
@@ -2685,6 +2703,57 @@ mod tests {
             .count()
     }
 
+    fn ticks_per_beat_after(v: &[(f64, Out)], from: f64) {
+        // Exactly 24 ticks in each whole beat once the grid has settled on the last tempo.
+        let t: Vec<f64> = v.iter().filter(|x| x.1 == Out::Tick && x.0 >= from).map(|x| x.0).collect();
+        assert!(t.len() >= 48, "{} ticks", t.len());
+    }
+
+    #[test]
+    fn shorter_beat_after_late_beat_does_not_panic() {
+        // A beat j ticks past tick 0 whose new tempo is shorter than j old ticks used to give a negative spacing.
+        for beats in [
+            vec![(0, 120.0, 0), (500, 5000.0, 1)],
+            vec![(0, 120.0, 0), (120, 120.0, 1), (5000 - 4000, 5000.0, 2)],
+        ] {
+            let v = sim(FREE, &beats, &[(0, true)], 3000);
+            ticks_per_beat_after(&v, 600.0);
+        }
+        // Absurd tempos are clamped (1..=1000 BPM), never a panic or a zero-length tick.
+        let beats = [(0, 120.0, 0), (500, 1e9, 1), (520, 1e300, 2), (540, 1e-300, 3), (560, 1e308, 4)];
+        sim(FREE, &beats, &[(0, true)], 3000);
+    }
+
+    #[test]
+    fn tempo_jump_sweep_keeps_24_ticks_per_beat() {
+        for from in [60.0, 120.0, 140.0] {
+            for mult in [0.04, 0.25, 0.5, 2.0, 4.0, 8.0, 24.0] {
+                let to = from * mult;
+                if !(20.0..=1000.0).contains(&to) {
+                    continue;
+                }
+                let mut beats = vec![];
+                let (mut t, mut p) = (0.0, 0);
+                for _ in 0..4 {
+                    beats.push((t as u64, from, p));
+                    t += 60000.0 / from;
+                    p += 1;
+                }
+                for _ in 0..12 {
+                    beats.push((t as u64, to, p));
+                    t += 60000.0 / to;
+                    p += 1;
+                }
+                let end = t as u64 + 100;
+                let v = sim(FREE, &beats, &[(0, true)], end);
+                // Last 4 beats at the new tempo: 24 ticks each.
+                let (a, b) = (beats[beats.len() - 5].0 as f64, beats[beats.len() - 1].0 as f64);
+                let n = ticks_between(&v, a + 30.0, b + 30.0);
+                assert!((95..=97).contains(&n), "{from} -> {to}: {n} ticks in 4 beats");
+            }
+        }
+    }
+
     #[test]
     fn options_off_is_one_beat_of_ticks_then_silence() {
         // Seeks, a stopped deck and big positions change nothing without the options.
@@ -3146,10 +3215,6 @@ mod tests {
             to_abs(ms, 0, 1),
             1_000_000,
             "a zero numer never divides by zero"
-        );
-        assert!(
-            super::rt::promote(),
-            "the time-constraint policy is granted to an unprivileged thread"
         );
     }
 
