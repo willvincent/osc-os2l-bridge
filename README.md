@@ -202,6 +202,16 @@ The app icon is generated from `assets/app-icon.png`: `npx tauri icon assets/app
 
 **The Wolfmix doesn't follow the BPM.** Check in order: (1) Settings > MIDI: "Send MIDI Clock" on and the Wolfmix picked as MIDI output (the default virtual port doesn't reach it; press Refresh if it isn't listed). (2) A deck is playing: the clock only runs from the deck with the "Driving lights" badge, unless your version has the option "Keep the clock running between beats" and it is on. (3) On the Wolfmix, effects/groups must be in BPM sync mode; per the Wolfmix reference manual the BPM source is chosen automatically when a MIDI clock is detected, and each group can choose Clock, BPM or Audio pulse. (4) Turn off or ignore other BPM sources that may take priority: tap tempo, and OS2L / Ableton Link BPM from WTOOLS (consider MIDI only mode). (5) Use a MIDI monitor (e.g. MIDI Monitor on macOS) on the same output and confirm F8 bytes arrive, 24 per beat. (6) If your version has "Send Start / Stop / Continue and Song Position", turn it on for receivers that wait for transport messages. Not verified against real Wolfmix hardware: which source wins when several are present.
 
+**Checking the MIDI clock.** `tools/midi-clock-monitor` is a small command-line receiver that shows one live line: BPM, jitter (standard deviation and worst deviation of the tick spacing), tick count, RUNNING / STOPPED, the last Song Position and how long ago the last transport message came. It says `NO CLOCK` after 1 s without a tick. It listens on a MIDI *input*, so it sees what a receiver would see only if the bridge's MIDI output reaches that input.
+
+```
+cargo run --release --manifest-path tools/midi-clock-monitor/Cargo.toml -- --list
+cargo run --release --manifest-path tools/midi-clock-monitor/Cargo.toml -- --virtual
+cargo run --release --manifest-path tools/midi-clock-monitor/Cargo.toml -- --port wolfmix
+```
+
+With `--virtual` (macOS and Linux) the monitor creates an input called "MIDI Clock Monitor". In the bridge, pick it as the MIDI output in Settings > MIDI, turn on Send MIDI Clock and press Test MIDI Clock with a BPM. `--port` takes part of an input's name (or its number from `--list`); with a single input it can be left out. Hardware such as the Wolfmix receives from the bridge, so it is not an input here: to monitor it, route the bridge to a loopback (IAC bus on macOS, loopMIDI on Windows) and use that as `--port`, or use `--virtual` as above. Windows has no `--virtual`.
+
 **Discovery finds nothing.** Check that the Local Network permission is allowed for the app, that both computers are on the same network, and that SoundSwitch is running with VirtualDJ selected. If it still finds nothing, switch to Manual and enter SoundSwitch's address and port.
 
 **"Another app is using OSC port 8000."** The app shows "Another app is using OSC port 8000. Close it or pick a different port in Settings." The CLI prints `error: cannot bind UDP port 8000: ...`. Another program (or a second copy of the bridge, or the CLI) is already listening on that UDP port. Close it, or change the port here and in djay.

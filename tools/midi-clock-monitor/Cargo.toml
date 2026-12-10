@@ -1,0 +1,11 @@
+[package]
+name = "midi-clock-monitor"
+version = "0.1.0"
+edition = "2021"
+description = "Command-line MIDI clock monitor: shows BPM, jitter and transport as a receiver sees them"
+
+# Not a member of the repo's workspaces.
+[workspace]
+
+[dependencies]
+midir = "0.11.2"
