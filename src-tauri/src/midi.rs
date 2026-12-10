@@ -329,12 +329,120 @@ mod timer_res {
     }
 }
 
+/// What the clock thread holds while a beat window is active: the raised timer resolution (Windows), the App Nap
+/// opt-out (macOS).
+#[cfg(target_os = "macos")]
+use rt::Awake;
+#[cfg(windows)]
+use timer_res::Res as Awake;
+
 /// How long before a tick's deadline the clock thread stops sleeping and spins: wider on Windows, where a wake-up
 /// can still be late by a millisecond or so even at 1 ms timer resolution.
 #[cfg(windows)]
 const CLOCK_SLACK: Duration = Duration::from_millis(2);
 #[cfg(not(windows))]
 const CLOCK_SLACK: Duration = Duration::from_millis(1);
+
+/// Makes the calling thread real-time where that is available (macOS) and returns how long before a deadline it
+/// must stop sleeping and spin.
+fn promote_clock_thread() -> Duration {
+    #[cfg(target_os = "macos")]
+    if rt::promote() {
+        return rt::RT_SLACK;
+    }
+    CLOCK_SLACK
+}
+
+/// macOS: puts the clock thread under the real-time (time-constraint) policy that audio threads use. An ordinary
+/// thread's timed waits wake up to ~9 ms late (timer coalescing, ordinary priority); a real-time one wakes within
+/// ~0.1 ms, so it needs only `RT_SLACK` of spin. Measured receiver-side through the virtual port (see the commit).
+#[cfg(target_os = "macos")]
+mod rt {
+    use std::ffi::c_void;
+    use std::time::Duration;
+
+    /// Spin before a deadline once promoted.
+    pub const RT_SLACK: Duration = Duration::from_micros(300);
+
+    #[repr(C)]
+    struct Timebase {
+        numer: u32,
+        denom: u32,
+    }
+    /// `thread_time_constraint_policy_data_t`, in mach absolute-time units.
+    #[repr(C)]
+    struct Constraint {
+        period: u32,
+        computation: u32,
+        constraint: u32,
+        preemptible: i32,
+    }
+    const THREAD_TIME_CONSTRAINT_POLICY: u32 = 2;
+    extern "C" {
+        fn mach_timebase_info(info: *mut Timebase) -> i32;
+        fn pthread_self() -> *mut c_void;
+        fn pthread_mach_thread_np(t: *mut c_void) -> u32;
+        fn thread_policy_set(thread: u32, flavor: u32, info: *mut Constraint, count: u32) -> i32;
+    }
+
+    /// `d` in mach absolute-time units for a timebase where ticks * numer / denom = nanoseconds.
+    pub(super) fn to_abs(d: Duration, numer: u32, denom: u32) -> u32 {
+        let t = d.as_nanos() * u128::from(denom) / u128::from(numer.max(1));
+        t.min(u128::from(u32::MAX)) as u32
+    }
+
+    /// Promotes the calling thread; false if the timebase or the policy is refused (the thread stays ordinary).
+    pub fn promote() -> bool {
+        let mut tb = Timebase { numer: 0, denom: 0 };
+        // SAFETY: plain mach calls on valid pointers; the policy applies to the calling thread only.
+        unsafe {
+            if mach_timebase_info(&mut tb) != 0 || tb.numer == 0 || tb.denom == 0 {
+                return false;
+            }
+            let abs = |ms: u64| to_abs(Duration::from_millis(ms), tb.numer, tb.denom);
+            // Aperiodic; each wake-up runs well under 3 ms (a spin of `RT_SLACK` plus a send).
+            let mut c = Constraint {
+                period: 0,
+                computation: abs(3),
+                constraint: abs(5),
+                preemptible: 1,
+            };
+            let count = (std::mem::size_of::<Constraint>() / std::mem::size_of::<u32>()) as u32;
+            thread_policy_set(
+                pthread_mach_thread_np(pthread_self()),
+                THREAD_TIME_CONSTRAINT_POLICY,
+                &mut c,
+                count,
+            ) == 0
+        }
+    }
+
+    /// Keeps App Nap (which coalesces timers and lowers priority once the window is hidden) off while alive.
+    pub struct Awake(
+        objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn objc2_foundation::NSObjectProtocol>>,
+    );
+    impl Awake {
+        pub fn new() -> Self {
+            use objc2_foundation::{ns_string, NSActivityOptions as O, NSProcessInfo};
+            let o = O::UserInitiatedAllowingIdleSystemSleep | O::LatencyCritical;
+            // A pool: the clock thread is long-lived and has none of its own.
+            objc2::rc::autoreleasepool(|_| {
+                Awake(
+                    NSProcessInfo::processInfo()
+                        .beginActivityWithOptions_reason(o, ns_string!("MIDI clock")),
+                )
+            })
+        }
+    }
+    impl Drop for Awake {
+        fn drop(&mut self) {
+            // SAFETY: the token `beginActivity` returned, ended once.
+            objc2::rc::autoreleasepool(|_| unsafe {
+                objc2_foundation::NSProcessInfo::processInfo().endActivity(&self.0)
+            });
+        }
+    }
+}
 
 /// The open port; dropping it removes the port.
 pub type Sink = Box<dyn MidiSink + Send>;
@@ -1210,17 +1318,23 @@ impl Hub {
         #[cfg(windows)]
         let _res = timer_res::Res::new(); // as in `run_clock`: sleeps must wake near their deadline
         let transport = self.transport_on.load(Ordering::SeqCst);
-        let mut g = Grid::new(Instant::now(), bpm, Some(BEATS * CLOCK_PPQN));
-        let mut open = !transport || write(&[Out::Start]);
-        while open && !g.done() {
-            wait_until(g.at, CLOCK_SLACK);
-            open = write(&[Out::Tick]);
-            g.advance();
-        }
-        if transport {
-            wait_until(g.at, CLOCK_SLACK); // the Stop lands where tick 192 would be
-            write(&[Out::Stop]);
-        }
+        // On a thread of its own, promoted as in `run_clock`: never promote the caller (a pooled thread).
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let slack = promote_clock_thread();
+                let mut g = Grid::new(Instant::now(), bpm, Some(BEATS * CLOCK_PPQN));
+                let mut open = !transport || write(&[Out::Start]);
+                while open && !g.done() {
+                    wait_until(g.at, slack);
+                    open = write(&[Out::Tick]);
+                    g.advance();
+                }
+                if transport {
+                    wait_until(g.at, slack); // the Stop lands where tick 192 would be
+                    write(&[Out::Stop]);
+                }
+            });
+        });
         Ok(())
     }
 
@@ -1239,19 +1353,19 @@ impl Hub {
         self.emit(&[Out::Tick]);
     }
 
-    /// The clock thread's body, until `stop`: sleeps to about 1 ms (2 ms on Windows) before each deadline, then spins
-    /// to it. Ticks are not logged (24 a beat would flood the log).
-    /// shortcut: sleep granularity is the OS timer's (about 15 ms on older Windows), so ticks may jitter there;
-    /// upgrade by raising the timer resolution if a clock-following device complains.
+    /// The clock thread's body, until `stop`: sleeps to about 1 ms (2 ms on Windows, 0.3 ms on macOS once the thread
+    /// is real-time) before each deadline, then spins to it. Ticks are not logged (24 a beat would flood the log).
+    /// shortcut: Windows and Linux threads keep ordinary priority, so a wake-up can still be late under load there;
+    /// upgrade with a raised thread priority (Windows: MMCSS "Pro Audio") if a clock-following device complains.
     pub fn run_clock(&self, stop: &AtomicBool) {
-        const SLACK: Duration = CLOCK_SLACK;
+        let slack = promote_clock_thread();
         const POLL: Duration = Duration::from_millis(25);
         let mut sched = self.sched.lock().unwrap_or_else(|e| e.into_inner());
-        #[cfg(windows)]
-        let mut res: Option<timer_res::Res> = None; // raised only while a beat window is active
+        #[cfg(any(windows, target_os = "macos"))]
+        let mut res: Option<Awake> = None; // held only while a beat window is active
         while !stop.load(Ordering::SeqCst) {
             if !self.clock_on.load(Ordering::SeqCst) {
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 {
                     res = None;
                 }
@@ -1262,12 +1376,12 @@ impl Hub {
             }
             let now = Instant::now();
             let due = sched.poll(now, self.opts());
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             {
-                res = due.map(|_| res.take().unwrap_or_else(timer_res::Res::new));
+                res = due.map(|_| res.take().unwrap_or_else(Awake::new));
             }
             let wait = match due {
-                Some((t, d)) if t <= now + SLACK => {
+                Some((t, d)) if t <= now + slack => {
                     while Instant::now() < t {
                         std::hint::spin_loop();
                     }
@@ -1275,7 +1389,7 @@ impl Hub {
                     self.emit(&outs);
                     continue;
                 }
-                Some((t, _)) => (t - now - SLACK).min(POLL),
+                Some((t, _)) => (t - now - slack).min(POLL),
                 None => POLL,
             };
             sched = self
@@ -2847,6 +2961,25 @@ mod tests {
         assert!(
             (12..=24).contains(&n),
             "one beat's worth, then silence: {n}"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mach_timebase_conversion() {
+        use super::rt::to_abs;
+        let ms = Duration::from_millis(1);
+        assert_eq!(to_abs(ms, 1, 1), 1_000_000, "Intel: ticks are nanoseconds");
+        assert_eq!(to_abs(ms, 125, 3), 24_000, "Apple silicon: 24 MHz");
+        assert_eq!(to_abs(Duration::from_secs(10), 1, 1), u32::MAX, "saturates");
+        assert_eq!(
+            to_abs(ms, 0, 1),
+            1_000_000,
+            "a zero numer never divides by zero"
+        );
+        assert!(
+            super::rt::promote(),
+            "the time-constraint policy is granted to an unprivileged thread"
         );
     }
 

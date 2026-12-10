@@ -26,6 +26,11 @@ translator = { path = "../crates/translator" }
 midir = "0.11.2"
 tauri-plugin-global-shortcut = "2"
 
+# Already in the tree through tauri: only what the MIDI clock's App Nap guard needs.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSObject", "NSProcessInfo", "NSString"] }
+
 [target.'cfg(windows)'.dependencies]
 libloading = { version = "0.8", optional = true }
 

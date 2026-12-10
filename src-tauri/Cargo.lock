@@ -2510,6 +2510,8 @@ dependencies = [
  "bridge",
  "libloading 0.8.9",
  "midir",
+ "objc2",
+ "objc2-foundation",
  "os2l",
  "plist",
  "rosc",
