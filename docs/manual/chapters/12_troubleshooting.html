@@ -27,9 +27,21 @@
 <dt>Test / learn says the port isn't open</dt><dd>Turn on Send MIDI on section change or Send MIDI Clock first.</dd>
 <dt>Autoloops do nothing</dt><dd>All 128 notes must be mapped in SoundSwitch: import the exported mapping (see The SoundSwitch Mapping).</dd>
 <dt>The pause hotkey does not work</dt><dd>Another app may own the combination: record a different one. It must include Ctrl, Alt or Cmd.</dd>
-<dt>A hardware device does nothing</dt><dd>Check the cable direction (interface OUT to device IN) and that the device is mapped to the messages the bridge sends. For a Wolfmix, see MIDI Output.</dd>
+<dt>A hardware device does nothing</dt><dd>Check the cable direction (interface OUT to device IN) and that the device is mapped to the messages the bridge sends. For a Wolfmix, see MIDI Output and the checklist below.</dd>
 <dt>No MIDI while a track plays</dt><dd>Check the main window button: "Paused" or "Paused (scripted track)". Sections on non-driving decks are ignored.</dd>
 </dl>
+
+<h3>Wolfmix: if it doesn't follow the BPM</h3>
+<p>Work through these in order.</p>
+<ol>
+<li>In Settings &gt; MIDI turn on <span class="ui">Send MIDI Clock</span> and pick the Wolfmix as the <span class="ui">MIDI output</span>. The default virtual port does not reach it. Press <span class="ui">Refresh</span> if it is not listed.</li>
+<li>A deck must be playing. The clock only runs from the deck driving the lights (the "Driving lights" badge on the deck card), unless your version has the option "Keep the clock running between beats" and it is on.</li>
+<li>On the Wolfmix, the effects and groups must be set to BPM sync. Per the Wolfmix reference manual the BPM source is chosen automatically when a MIDI clock signal is detected; effects must be in BPM mode, and the Clock / BPM / Audio pulse selection can be checked per group.</li>
+<li>Turn off or ignore other BPM sources that may take priority on the Wolfmix: tap tempo, and OS2L or Ableton Link BPM from WTOOLS (consider <span class="ui">MIDI only</span> mode in the bridge).</li>
+<li>Use a MIDI monitor (for example MIDI Monitor on macOS) on the same output and confirm that F8 clock bytes arrive, 24 per beat.</li>
+<li>Some receivers wait for transport messages. If your version has "Send Start / Stop / Continue and Song Position", turn it on.</li>
+</ol>
+<p>Not verified against real Wolfmix hardware: which BPM source wins when several are present.</p>
 
 <h2>Reporting a problem</h2>
 <p>Bugs and feature requests go to the project's issue tracker: <a href="https://github.com/willvincent/osc-os2l-bridge/issues">github.com/willvincent/osc-os2l-bridge/issues</a> (choose <b>New issue</b>). Search the open and closed issues first, since your problem may already have an answer. A GitHub account is needed to post.</p>

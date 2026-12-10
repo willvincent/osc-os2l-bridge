@@ -36,7 +36,7 @@ Only needed for Settings > MIDI > "Send MIDI on section change". Windows program
 3. **Keep loopMIDI running** (it can sit in the tray) whenever you use the bridge's MIDI feature. Closing it removes the port.
 4. In the bridge, turn on Settings > MIDI > "Send MIDI on section change". If the port was missing when you did, create it, then save the MIDI settings again.
 5. In SoundSwitch > Settings > MIDI, enable the input named `OSC to OS2L Bridge`.
-6. Optional: to send to a hardware MIDI interface or another virtual port instead of loopMIDI, pick it in Settings > MIDI > **MIDI output** (loopMIDI is then not needed).
+6. Optional: to send to a hardware MIDI interface or another virtual port instead of loopMIDI, pick it in Settings > MIDI > **MIDI output** (loopMIDI is then not needed). A Wolfmix with the latest firmware is a USB MIDI device: connect it with a USB cable, press Refresh and pick it. Older firmware or controllers that are not USB MIDI devices need a MIDI interface or adapter.
 7. Use Settings > MIDI > **Export SoundSwitch mapping** in the bridge and follow the on-screen steps (on Windows the SoundSwitch project folder is usually under Documents > SoundSwitch).
 
 ## Troubleshooting
