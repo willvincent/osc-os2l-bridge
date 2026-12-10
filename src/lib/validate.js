@@ -102,6 +102,12 @@ function sectionsError(table) {
 const tenth = (v) => Math.round(v * 10) / 10;
 const bound = (v) => (v === null || v === undefined || v === "" ? null : Number(v));
 
+/** Beats a MIDI Clock test sends at `bpm`: about 16 s (a receiver's tempo lock needs ~10 s), at least 8. Same as
+ *  `test_beats` in src-tauri/src/midi.rs. */
+export function testBeats(bpm) {
+  return Math.max(8, Math.round((Number(bpm) * 16) / 60));
+}
+
 /** The Test MIDI Clock tempo: 20-300 BPM, at most one decimal. Returns an error text or "". */
 export function testBpmError(v) {
   const n = typeof v === "string" && v.trim() === "" ? NaN : Number(v);

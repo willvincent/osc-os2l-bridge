@@ -411,6 +411,11 @@ const CLOCK_SLACK: Duration = Duration::from_millis(2);
 #[cfg(not(windows))]
 const CLOCK_SLACK: Duration = Duration::from_millis(1);
 
+/// Beats in a clock test at `bpm`: about 16 s, at least 8 (as `testBeats` in the UI's validate.js).
+fn test_beats(bpm: f64) -> u32 {
+    ((bpm * 16.0 / 60.0).round() as u32).max(8)
+}
+
 /// Makes the calling thread real-time where that is available (macOS) and returns how long before a deadline it
 /// must stop sleeping and spin.
 fn promote_clock_thread() -> Duration {
@@ -1350,11 +1355,15 @@ impl Hub {
         Ok(())
     }
 
-    /// Test send from Settings: 8 beats of clock at `bpm` (192 ticks), between Start and Stop when transport is on.
-    /// Blocks until done. Needs the open port but not the clock option; refused while another test or the real
+    /// Test send from Settings: `test_beats(bpm)` beats of clock at `bpm` (about 16 s, long enough for a receiver's
+    /// tempo lock to settle), between Start and Stop when transport is on. Blocks until done. Needs the open port but not the clock option; refused while another test or the real
     /// clock is running. Real beats are ignored meanwhile, so the live schedule is untouched.
     pub fn test_clock(&self, bpm: f64) -> Result<(), String> {
-        const BEATS: u32 = 8;
+        self.clock_test(bpm, test_beats(bpm))
+    }
+
+    /// `test_clock` with a set number of beats (unit tests keep it short).
+    fn clock_test(&self, bpm: f64, beats: u32) -> Result<(), String> {
         if !(bpm.is_finite() && (20.0..=300.0).contains(&bpm)) {
             return Err("Tempo must be 20 to 300 BPM".into());
         }
@@ -1390,7 +1399,7 @@ impl Hub {
         std::thread::scope(|s| {
             s.spawn(|| {
                 let slack = promote_clock_thread();
-                let mut g = Grid::new(Instant::now(), bpm, Some(BEATS * CLOCK_PPQN));
+                let mut g = Grid::new(Instant::now(), bpm, Some(beats * CLOCK_PPQN));
                 let mut open = !transport || write(&[Out::Start]);
                 while open && !g.done() {
                     wait_until(g.at, slack);
@@ -2996,8 +3005,8 @@ mod tests {
             assert!(e.contains("20 to 300"), "{bad}: {e}");
         }
         assert!(take(&log).is_empty());
-        // 192 ticks at 300 BPM take 1.6 s: the quickest the test allows.
-        hub.test_clock(300.0).unwrap();
+        // The real test runs about 16 s; 8 beats at 300 BPM (1.6 s) here.
+        hub.clock_test(300.0, 8).unwrap();
         let m = take(&log);
         assert_eq!(m.len(), 192);
         assert!(m.iter().all(|x| *x == [0xF8, 0, 0]), "no transport: ticks only");
@@ -3005,7 +3014,7 @@ mod tests {
             midi_transport: true,
             ..on()
         });
-        hub.test_clock(300.0).unwrap();
+        hub.clock_test(300.0, 8).unwrap();
         let m = take(&log);
         assert_eq!((m[0], m[193], m.len()), ([0xFA, 0, 0], [0xFC, 0, 0], 194));
         assert!(m[1..193].iter().all(|x| *x == [0xF8, 0, 0]));
@@ -3013,9 +3022,13 @@ mod tests {
     }
 
     #[test]
-    fn test_clock_schedule_is_8_beats_at_the_chosen_tempo() {
+    fn test_clock_schedule_is_about_16_s_at_the_chosen_tempo() {
+        assert_eq!(test_beats(128.0), 34, "128 * 16 / 60 = 34.1");
+        assert_eq!(test_beats(300.0), 80);
+        assert_eq!(test_beats(20.0), 8, "at least 8 beats (5.3 rounds to 5)");
+        assert_eq!(test_beats(126.0), 34, "33.6 rounds up");
         let t0 = Instant::now();
-        let mut g = Grid::new(t0, 128.0, Some(8 * CLOCK_PPQN));
+        let mut g = Grid::new(t0, 128.0, Some(test_beats(128.0) * CLOCK_PPQN));
         let iv = 60.0 / (24.0 * 128.0);
         let mut n = 0;
         while !g.done() {
@@ -3024,9 +3037,9 @@ mod tests {
             g.advance();
             n += 1;
         }
-        assert_eq!(n, 192);
+        assert_eq!(n, 816);
         let end = (g.at - t0).as_secs_f64();
-        assert!((end - 8.0 * 60.0 / 128.0).abs() < 1e-6, "8 beats long");
+        assert!((end - 34.0 * 60.0 / 128.0).abs() < 1e-6, "34 beats long (15.9 s)");
     }
 
     #[test]

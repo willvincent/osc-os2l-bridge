@@ -8,7 +8,7 @@
   import { onMount, onDestroy } from "svelte";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import Segmented from "./Segmented.svelte";
-  import { DEFAULTS, validate, levelError, bpmRangesError, testBpmError } from "./validate.js";
+  import { DEFAULTS, validate, levelError, bpmRangesError, testBpmError, testBeats } from "./validate.js";
   import { SECTIONS, sectionColor } from "./sections.js";
   import { bankNote } from "./bankNote.js";
 
@@ -481,7 +481,7 @@
           <span>BPM</span>
           <button class="tst" onclick={testClock} disabled={clockTesting || !!bpmBad}>{clockTesting ? `Sending ${clockBpm} BPM...` : "Test MIDI Clock"}</button>
         </div>
-        <p class="help">Sends 8 beats at this tempo: the receiver should display this BPM{bpmBad ? "" : ` (${(480 / testBpm).toFixed(1)} s)`}. Turn on Send MIDI Clock or section lighting so the port is open.</p>
+        <p class="help">Sends about 16 s of clock at this tempo{bpmBad ? "" : ` (${testBeats(testBpm)} beats, ${((testBeats(testBpm) * 60) / testBpm).toFixed(1)} s)`}: the receiver should settle on this BPM. Turn on Send MIDI Clock or section lighting so the port is open.</p>
         <h3 class="sub">Banks</h3>
         {#each [1, 2, 3, 4] as b}
           <h4 class="sub">Bank {b}</h4>

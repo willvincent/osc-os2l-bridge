@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { pruneDismissed } from "./notices.js";
 import { SECTIONS } from "./sections.js";
-import { addrError, testBpmError, easeError, bankError, bpmRangesError, levelError, loopsError, offsetError, portError, sectionNameError, validate, DEFAULTS } from "./validate.js";
+import { addrError, testBpmError, testBeats, easeError, bankError, bpmRangesError, levelError, loopsError, offsetError, portError, sectionNameError, validate, DEFAULTS } from "./validate.js";
 
 describe("validate", () => {
   test("ports", () => {
@@ -50,6 +50,13 @@ describe("validate", () => {
   test("test clock tempo is 20-300 with one decimal", () => {
     for (const ok of [20, 120, 128.5, 300, "99.9"]) expect(testBpmError(ok)).toBe("");
     for (const bad of [19.9, 300.1, 0, -5, NaN, "", null, 120.25, "abc"]) expect(testBpmError(bad)).toBeTruthy();
+  });
+  test("test clock runs about 16 s, at least 8 beats (as test_beats in midi.rs)", () => {
+    expect(testBeats(128)).toBe(34);
+    expect(testBeats(126)).toBe(34);
+    expect(testBeats(300)).toBe(80);
+    expect(testBeats(20)).toBe(8);
+    expect(testBeats("120")).toBe(32);
   });
   test("settings", () => {
     expect(validate(DEFAULTS)).toEqual({});
