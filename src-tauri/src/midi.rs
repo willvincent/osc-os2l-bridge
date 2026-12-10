@@ -208,9 +208,11 @@ impl Sched {
         }
         let mut reanchor = !o.free_run;
         if !self.pre.is_empty() {
-            // The previous beat's transport never went out: start over from silence.
+            // The previous beat's transport never went out. The receiver is still running only if that began
+            // with a Stop; and forgetting `pos` makes this beat a fresh start or seek (Stop first if running).
+            self.running = self.pre.first() == Some(&Out::Stop);
             self.pre.clear();
-            self.running = false;
+            self.pos = None;
         }
         if o.transport {
             let may_run = !o.free_run || !self.stopped;
@@ -954,8 +956,13 @@ impl Hub {
         st.ease = Duration::from_millis(u64::from(s.group_ease_ms));
         st.clock = s.midi_clock;
         self.transport_on.store(s.midi_transport, Ordering::SeqCst);
-        self.free_run_on
-            .store(s.midi_clock_free_run, Ordering::SeqCst);
+        if self.free_run_on.swap(s.midi_clock_free_run, Ordering::SeqCst) && !s.midi_clock_free_run
+        {
+            // Free-run off: an endless grid would tick forever with no beats. Let it finish its beat.
+            if let Some(g) = sc.grid.as_mut().filter(|g| g.left.is_none()) {
+                g.left = Some(CLOCK_PPQN - g.k);
+            }
+        }
         if self.clock_on.swap(s.midi_clock, Ordering::SeqCst) != s.midi_clock {
             self.wake.notify_all(); // the thread clears the schedule when it sees the clock off
         }
@@ -1200,6 +1207,8 @@ impl Hub {
         let write = |outs: &[Out]| {
             self.lock().sink.as_mut().map(|s| outs.iter().for_each(|o| o.write(s))).is_some()
         };
+        #[cfg(windows)]
+        let _res = timer_res::Res::new(); // as in `run_clock`: sleeps must wake near their deadline
         let transport = self.transport_on.load(Ordering::SeqCst);
         let mut g = Grid::new(Instant::now(), bpm, Some(BEATS * CLOCK_PPQN));
         let mut open = !transport || write(&[Out::Start]);
@@ -1283,14 +1292,17 @@ impl Hub {
 
     /// Forgets the last section, so a stopped bridge's section is never re-sent and a new run starts fresh.
     pub fn clear_last(&self) {
-        {
-            let mut st = self.lock();
-            st.last = None;
-            st.sent = None;
-            st.pending = None;
-            st.finish_ramps();
-        }
+        self.forget_section();
         self.clear_clock();
+    }
+
+    /// `clear_last` without touching the clock.
+    pub fn forget_section(&self) {
+        let mut st = self.lock();
+        st.last = None;
+        st.sent = None;
+        st.pending = None;
+        st.finish_ramps();
     }
 
     /// Stops a running transport (best effort), forgets the clock's beat and wakes its thread (so it notices a stop
@@ -2633,6 +2645,71 @@ mod tests {
         take(&log);
         hub.clear_clock();
         assert_eq!(take(&log), [[0xFC, 0, 0]], "bridge stop");
+    }
+
+    #[test]
+    fn unticking_free_run_winds_the_grid_down_and_stops_the_transport() {
+        let (open, log, _) = mock::opener();
+        let hub = Hub::new(open);
+        let s = Settings {
+            midi_clock: true,
+            midi_transport: true,
+            midi_clock_free_run: true,
+            ..Default::default()
+        };
+        hub.apply(&s);
+        take(&log);
+        hub.beat(120.0, 8, Instant::now());
+        fire_one(&hub);
+        assert!(hub.sched.lock().unwrap().grid.unwrap().left.is_none());
+        hub.apply(&Settings {
+            midi_clock_free_run: false,
+            ..s
+        });
+        assert!(hub.sched.lock().unwrap().grid.unwrap().left.is_some(), "bounded");
+        // No beats ever come: the ticks end and the silence rule sends the Stop.
+        let far = Instant::now() + Duration::from_secs(30);
+        let mut sc = hub.sched.lock().unwrap();
+        let (_, d) = sc.poll(far, hub.opts()).unwrap();
+        assert_eq!(d, Due::Stop);
+        assert_eq!(sc.fire(d), [Out::Stop]);
+    }
+
+    #[test]
+    fn index_release_leaves_the_clock_alone() {
+        let (open, log, _) = mock::opener();
+        let hub = Hub::new(open);
+        hub.apply(&Settings {
+            midi_clock: true,
+            midi_transport: true,
+            ..Default::default()
+        });
+        take(&log);
+        hub.beat(120.0, 8, Instant::now());
+        fire_one(&hub);
+        take(&log);
+        hub.forget_section(); // what the engine's release() does
+        assert!(take(&log).is_empty(), "no Stop");
+        assert!(hub.sched.lock().unwrap().running && hub.sched.lock().unwrap().grid.is_some());
+        hub.clear_last(); // bridge start / stop still reset it
+        assert_eq!(take(&log), [[0xFC, 0, 0]]);
+    }
+
+    #[test]
+    fn a_beat_arriving_before_queued_transport_went_out_stays_consistent() {
+        let t0 = Instant::now();
+        // Start never sent (receiver stopped): the next beat starts afresh, with no Stop.
+        let mut s = Sched::default();
+        s.on_beat(t0, 120.0, 8, TRANSPORT);
+        s.on_beat(t0, 120.0, 9, TRANSPORT);
+        assert_eq!(s.pre, [Out::Spp(36), Out::Continue]);
+        // A queued seek (Stop first): the receiver is still running, so the new beat is a seek again.
+        let mut s = Sched::default();
+        s.on_beat(t0, 120.0, 8, TRANSPORT);
+        s.fire(Due::Tick);
+        s.on_beat(t0, 120.0, 40, TRANSPORT);
+        s.on_beat(t0, 120.0, 41, TRANSPORT);
+        assert_eq!(s.pre, [Out::Stop, Out::Spp(164), Out::Continue]);
     }
 
     #[test]

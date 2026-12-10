@@ -193,7 +193,7 @@ impl Tap {
     fn release(&mut self) {
         self.held = false;
         self.hub.nudge(); // what `App::start` skips while preparing
-        self.hub.clear_last();
+        self.hub.forget_section(); // not the clock: beats may be flowing already
         if let Some(i) = self.driver {
             self.hub.set_tempo(self.decks[i].effective_bpm());
         }
@@ -533,7 +533,9 @@ impl Engine {
         let offset_ms = b.offset_ms.clone();
         // MIDI Clock follows the beats the bridge sends, so it shares their light-timing offset and driving deck.
         let beat_hub = hub.clone();
-        b.on_beat = Some(Box::new(move |bpm, pos| beat_hub.beat(bpm, pos, Instant::now())));
+        b.on_beat = Some(Box::new(move |bpm, pos| {
+            beat_hub.beat(bpm, pos, Instant::now())
+        }));
         let status = b.status();
         let drops: Arc<AtomicU64> = b.osc_drops.clone();
         let stop = Arc::new(AtomicBool::new(false));
