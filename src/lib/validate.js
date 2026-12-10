@@ -4,7 +4,7 @@ import { SECTIONS } from "./sections.js";
 // Every section starts at 100% on all four groups with no bank, as in Settings::default().
 // Clone before putting it in state (structuredClone): the nested table must never be shared.
 export const DEFAULTS = {
-  oscPort: 8000, decks: 4, target: "auto", serviceFilter: "", manualAddr: "", midiOnly: false, dbPath: "", autoStart: false, midiEnabled: false, midiOutput: null, midiClock: false, lightingPaused: false, pauseHotkey: "", pauseMidiPort: "", pauseMidiNote: null, pauseMidiChannel: null, skipScriptedTracks: true, placeholderPaths: true, titleLengthMatch: true, lightOffsetMs: 0, groupEaseMs: 0,
+  oscPort: 8000, decks: 4, target: "auto", serviceFilter: "", manualAddr: "", midiOnly: false, dbPath: "", autoStart: false, midiEnabled: false, midiOutput: null, midiClock: false, midiTransport: false, midiClockFreeRun: false, lightingPaused: false, pauseHotkey: "", pauseMidiPort: "", pauseMidiNote: null, pauseMidiChannel: null, skipScriptedTracks: true, placeholderPaths: true, titleLengthMatch: true, lightOffsetMs: 0, groupEaseMs: 0,
   sectionLevels: Object.fromEntries(SECTIONS.map((n) => [n, { bank: null, groups: [100, 100, 100, 100] }])),
   bpmRanges: [],
 };
@@ -101,6 +101,13 @@ function sectionsError(table) {
 
 const tenth = (v) => Math.round(v * 10) / 10;
 const bound = (v) => (v === null || v === undefined || v === "" ? null : Number(v));
+
+/** The Test MIDI Clock tempo: 20-300 BPM, at most one decimal. Returns an error text or "". */
+export function testBpmError(v) {
+  const n = typeof v === "string" && v.trim() === "" ? NaN : Number(v);
+  if (!Number.isFinite(n) || n < 20 || n > 300 || tenth(n) !== n) return "Tempo must be 20 to 300 BPM (one decimal at most)";
+  return "";
+}
 
 /** One BPM range: bounds 1-999 (a blank end is open, at least one set), From below To, valid section table. */
 export function bpmRangeError(r) {

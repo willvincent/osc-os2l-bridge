@@ -8,7 +8,7 @@
   import { onMount, onDestroy } from "svelte";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import Segmented from "./Segmented.svelte";
-  import { DEFAULTS, validate, levelError, bpmRangesError } from "./validate.js";
+  import { DEFAULTS, validate, levelError, bpmRangesError, testBpmError } from "./validate.js";
   import { SECTIONS, sectionColor } from "./sections.js";
   import { bankNote } from "./bankNote.js";
 
@@ -96,6 +96,17 @@
     } catch (e) {
       testError = String(e);
     }
+  }
+  // Test MIDI Clock: a per-session tempo, not a setting. The command returns when the test is over.
+  let testBpm = $state(120);
+  let clockTesting = $state(false);
+  let clockBpm = $state(120);
+  const bpmBad = $derived(testBpmError(testBpm));
+  async function testClock() {
+    clockBpm = Number(testBpm);
+    clockTesting = true;
+    await testSend("test_midi_clock", { bpm: clockBpm });
+    clockTesting = false;
   }
   function setCfg(name, bank, g, v, picked) {
     const cur = table?.[name];
@@ -416,7 +427,17 @@
           <input type="checkbox" bind:checked={settings.midiClock} onchange={commit} />
           <span>Send MIDI Clock</span>
         </label>
-        <p class="help">24 clock ticks per beat, in step with the lights, from the deck that drives the beat clock. Works without section lighting. No Start or Stop is sent.</p>
+        <p class="help">24 clock ticks per beat, in step with the lights, from the deck that drives the beat clock. Works without section lighting. Each beat sends one beat's worth of ticks, so the clock goes quiet when beats stop unless you keep it running below.</p>
+        <label class="check">
+          <input type="checkbox" bind:checked={settings.midiTransport} onchange={commit} disabled={!settings.midiClock} />
+          <span>Send Start / Stop / Continue and Song Position</span>
+        </label>
+        <p class="help">Tells a clock follower (a lighting desk, a drum machine) when to play and stop, and where in the track to resume. Stop is sent when the beats end.</p>
+        <label class="check">
+          <input type="checkbox" bind:checked={settings.midiClockFreeRun} onchange={commit} disabled={!settings.midiClock} />
+          <span>Keep the clock running between beats</span>
+        </label>
+        <p class="help">Keeps ticking at the last tempo and re-syncs on each beat, instead of going quiet when beats stop. With Start / Stop on, Stop is sent when the deck stops playing.</p>
       </div>
 
       <h2>SoundSwitch mapping</h2>
@@ -449,6 +470,18 @@
             <button class="tst" onclick={() => testSend("test_midi_group", { group: g, percent: 100 })} aria-label="Send Group {g + 1} at 100% (CC {102 + g})" title="CC {102 + g}"><svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M9 1 3 9h4l-1 6 7-9H9z" fill="currentColor"/></svg> Group {g + 1}</button>
           {/each}
         </div>
+        <h3 class="sub">Override Scripted Tracks</h3>
+        <div class="btns">
+          <button class="tst" onclick={() => testSend("test_midi_override")}>Override Scripted Tracks</button>
+        </div>
+        <p class="help">Toggles SoundSwitch's Override Scripted Tracks; map it with Learn.</p>
+        <h3 class="sub">MIDI Clock</h3>
+        <div class="btns">
+          <input type="number" class="narrow" min="20" max="300" step="0.1" bind:value={testBpm} aria-label="Test tempo in BPM" aria-invalid={!!bpmBad} title={bpmBad} disabled={clockTesting} />
+          <span>BPM</span>
+          <button class="tst" onclick={testClock} disabled={clockTesting || !!bpmBad}>{clockTesting ? `Sending ${clockBpm} BPM...` : "Test MIDI Clock"}</button>
+        </div>
+        <p class="help">Sends 8 beats at this tempo: the receiver should display this BPM{bpmBad ? "" : ` (${(480 / testBpm).toFixed(1)} s)`}. Turn on Send MIDI Clock or section lighting so the port is open.</p>
         <h3 class="sub">Banks</h3>
         {#each [1, 2, 3, 4] as b}
           <h4 class="sub">Bank {b}</h4>

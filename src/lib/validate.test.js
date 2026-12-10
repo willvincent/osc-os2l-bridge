@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { pruneDismissed } from "./notices.js";
 import { SECTIONS } from "./sections.js";
-import { addrError, easeError, bankError, bpmRangesError, levelError, loopsError, offsetError, portError, sectionNameError, validate, DEFAULTS } from "./validate.js";
+import { addrError, testBpmError, easeError, bankError, bpmRangesError, levelError, loopsError, offsetError, portError, sectionNameError, validate, DEFAULTS } from "./validate.js";
 
 describe("validate", () => {
   test("ports", () => {
@@ -42,6 +42,15 @@ describe("validate", () => {
   test("placeholder paths are on by default", () => expect(DEFAULTS.placeholderPaths).toBe(true));
   test("title and length matching is on by default", () => expect(DEFAULTS.titleLengthMatch).toBe(true));
   test("lighting is not paused by default", () => expect(DEFAULTS.lightingPaused).toBe(false));
+  test("MIDI clock options are off by default", () => {
+    expect(DEFAULTS.midiClock).toBe(false);
+    expect(DEFAULTS.midiTransport).toBe(false);
+    expect(DEFAULTS.midiClockFreeRun).toBe(false);
+  });
+  test("test clock tempo is 20-300 with one decimal", () => {
+    for (const ok of [20, 120, 128.5, 300, "99.9"]) expect(testBpmError(ok)).toBe("");
+    for (const bad of [19.9, 300.1, 0, -5, NaN, "", null, 120.25, "abc"]) expect(testBpmError(bad)).toBeTruthy();
+  });
   test("settings", () => {
     expect(validate(DEFAULTS)).toEqual({});
     expect(validate({ ...DEFAULTS, decks: 3 }).decks).toBeTruthy();
