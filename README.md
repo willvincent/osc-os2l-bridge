@@ -48,7 +48,7 @@ A PDF user manual with these screens in detail can be built from `docs/manual/` 
 
 ### Install
 
-Download the latest `.dmg` from the [Releases page](https://github.com/willvincent/osc-os2l-bridge/releases), open it, and drag the app to Applications. Releases are unsigned pre-releases for now, so macOS will block the first launch: see [Opening an unsigned build](#opening-an-unsigned-build).
+Download the latest `.dmg` from the [Releases page](https://github.com/willvincent/osc-os2l-bridge/releases), open it, and drag the app to Applications. macOS builds are signed and notarized.
 
 ### Steps
 
@@ -74,22 +74,6 @@ Download the latest `.dmg` from the [Releases page](https://github.com/willvince
 ### Local Network permission
 
 The first time the app browses for SoundSwitch, that is, when you press Start in Auto-discover mode, macOS asks whether the app may find devices on your local network. Allow it. Without it, discovery finds nothing. Manual mode never browses, so it does not prompt. You can change this later in System Settings > Privacy & Security > Local Network.
-
-### Opening an unsigned build
-
-Until a notarized build exists, macOS Gatekeeper will refuse the first launch.
-
-1. Try to open the app once, then dismiss the warning.
-2. Open System Settings > Privacy & Security, scroll to the message about the app, and click **Open Anyway**.
-3. Older route: right-click the app in Finder and choose **Open**.
-
-If macOS says the app is "damaged" or "can't be opened" after download, remove the download quarantine flag in Terminal:
-
-```sh
-xattr -dr com.apple.quarantine "/Applications/OSC to OS2L Bridge.app"
-```
-
-This only clears the flag macOS adds to downloaded files, so Gatekeeper stops checking the app. Only do it for software you trust.
 
 ## Scripted songs
 
